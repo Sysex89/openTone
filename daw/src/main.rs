@@ -253,8 +253,10 @@ impl eframe::App for MyApp {
                                 let new_x = pointer_pos.x - self.drag_offset_samples as f32 * samples_to_pixels;
                                 let new_start_samples_relative = ((new_x - rect.min.x) / samples_to_pixels).round() as i64;
 
-                                let new_start_samples = (new_start_samples_relative + self.view_offset_samples) as u64;
+                                let new_start_samples = new_start_samples_relative + self.view_offset_samples;
 
+                                // Clamp the new start position to be non-negative
+                                let new_start_samples = if new_start_samples < 0 { 0 } else { new_start_samples as u64 };
 
                                 self.engine_handle.send(EngineMessage::MoveClip {
                                     clip_id: clip.id,

@@ -7,12 +7,14 @@ pub enum TimeUnit {
     Samples,
 }
 
+#[derive(Debug)]
 pub struct SoundFormat {
     pub sample_rate: u32,
     pub channels: u16,
     pub bits_per_sample: u16,
 }
 
+#[derive(Debug)]
 pub struct Sound {
     pub name: String,
     pub format: SoundFormat,
@@ -23,7 +25,7 @@ pub struct Sound {
 }
 
 impl Sound {
-    pub fn new(name: String, format: SoundFormat, loaded: bool, path: String, length_samples: u64, tags: Vec<(String, String)>) -> Self {
+    pub fn new(name: String, format: SoundFormat, _loaded: bool, path: String, length_samples: u64, tags: Vec<(String, String)>) -> Self {
         Self {
             name,
             format,

@@ -18,12 +18,13 @@ pub enum EngineMessage {
     Play,
     Pause,
     Stop,
-    LoadSound(String), // Now just carries the path
+    LoadSound(String),
     MoveClip {
         clip_id: u64,
         new_start_samples: u64,
     },
     Seek(u64),
+    DeleteClip(u64),
 }
 
 /// A simplified representation of a SoundClip for the UI.
@@ -123,6 +124,7 @@ impl AudioEngine {
     /// This is the heart of the audio engine. It's called repeatedly by the audio hardware.
     fn process_block(&mut self, data: &mut [f32]) {
         // First, handle any incoming messages from the UI thread.
+        let mut needs_clip_update = false;
         while let Some(message) = self.receiver.pop() {
             match message {
                 EngineMessage::Play => self.timeline.is_playing = true,
@@ -136,7 +138,7 @@ impl AudioEngine {
                         clip.output_frames_consumed = 0;
                         clip.resampled_buffer.iter_mut().for_each(|ch| ch.clear());
                     }
-                    self.send_clips_update();
+                    needs_clip_update = true;
                 }
                 EngineMessage::LoadSound(path) => {
                     // Check if the sound is already loaded. If not, load it and process it.
@@ -203,14 +205,13 @@ impl AudioEngine {
                         output_frames_consumed: 0,
                     });
 
-                    self.send_clips_update();
+                    needs_clip_update = true;
                 }
                 EngineMessage::MoveClip { clip_id, new_start_samples } => {
                     if let Some(clip) = self.timeline.clips.iter_mut().find(|c| c.id == clip_id) {
                         clip.start_time_samples = new_start_samples;
                     }
-                    // We need to send an update back to the UI to confirm the change
-                    self.send_clips_update();
+                    needs_clip_update = true;
                 }
                 EngineMessage::Seek(position) => {
                     self.timeline.playhead = position;
@@ -243,7 +244,15 @@ impl AudioEngine {
                     // Send an update to the UI so the playhead visually updates immediately
                     let _ = self.sender.push(UIEvent::UpdatePlayhead(self.timeline.playhead));
                 }
+                EngineMessage::DeleteClip(clip_id) => {
+                    self.timeline.clips.retain(|c| c.id != clip_id);
+                    needs_clip_update = true;
+                }
             }
+        }
+
+        if needs_clip_update {
+            self.send_clips_update();
         }
 
         // Zero out the buffer to start with silence.

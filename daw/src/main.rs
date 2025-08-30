@@ -16,6 +16,7 @@ struct MyApp {
     drag_offset_samples: i64,
     zoom: f32, // Zoom level (pixels per second)
     view_offset_samples: i64, // Horizontal scroll position in samples
+    selected_clip_id: Option<u64>,
 }
 
 impl Default for MyApp {
@@ -32,6 +33,7 @@ impl Default for MyApp {
             drag_offset_samples: 0,
             zoom: 50.0, // Start with 50 pixels per second
             view_offset_samples: 0,
+            selected_clip_id: None,
         }
     }
 }
@@ -47,6 +49,14 @@ impl eframe::App for MyApp {
                 UIEvent::ClipsUpdated(clips) => {
                     self.clips = clips;
                 }
+            }
+        }
+
+        // Handle delete key press
+        if let Some(clip_id) = self.selected_clip_id {
+            if ctx.input(|i| i.key_pressed(egui::Key::Delete)) {
+                self.engine_handle.send(EngineMessage::DeleteClip(clip_id));
+                self.selected_clip_id = None; // Deselect after deletion
             }
         }
 
@@ -196,7 +206,11 @@ impl eframe::App for MyApp {
                     egui::pos2(start_x, rect.min.y + ruler_height + 5.0),
                     egui::pos2(end_x, rect.max.y - 5.0),
                 );
-                let clip_response = ui.interact(clip_rect, ui.id().with(i), egui::Sense::drag());
+                let clip_response = ui.interact(clip_rect, ui.id().with(i), egui::Sense::click_and_drag());
+
+                if clip_response.clicked() {
+                    self.selected_clip_id = Some(clip.id);
+                }
 
                 // Draw the main clip
                 let clip_color = if self.dragging_clip == Some(i) {
@@ -206,6 +220,11 @@ impl eframe::App for MyApp {
                     egui::Color32::from_rgb(100, 100, 150)
                 };
                 painter.rect_filled(clip_rect, 5.0, clip_color);
+
+                // Draw selection border
+                if self.selected_clip_id == Some(clip.id) {
+                    painter.rect_stroke(clip_rect, 5.0, egui::Stroke::new(2.0, egui::Color32::YELLOW), egui::StrokeKind::Middle);
+                }
 
                 painter.text(
                     clip_rect.left_center() + egui::vec2(5.0, 0.0),

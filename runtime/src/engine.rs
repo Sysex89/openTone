@@ -23,6 +23,7 @@ pub enum EngineMessage {
         clip_id: u64,
         new_start_samples: u64,
     },
+    Seek(u64),
 }
 
 /// A simplified representation of a SoundClip for the UI.
@@ -210,6 +211,37 @@ impl AudioEngine {
                     }
                     // We need to send an update back to the UI to confirm the change
                     self.send_clips_update();
+                }
+                EngineMessage::Seek(position) => {
+                    self.timeline.playhead = position;
+                    
+                    for clip in self.timeline.clips.iter_mut() {
+                        // Reset transient state for all clips
+                        clip.output_frames_consumed = 0;
+                        clip.resampled_buffer.iter_mut().for_each(|ch| ch.clear());
+
+                        let source_rate = clip.shared_data.source.get_format().sample_rate;
+                        let target_rate = self.timeline.sample_rate;
+                        let ratio = target_rate as f64 / source_rate as f64;
+                        
+                        let clip_input_len = clip.shared_data.resampler_input.get(0).map_or(0, |ch| ch.len());
+
+                        if position < clip.start_time_samples {
+                            // Playhead is before this clip starts. Reset its consumption.
+                            clip.input_frames_consumed = 0;
+                        } else {
+                            // Playhead is within or after this clip.
+                            let position_within_clip_output = position - clip.start_time_samples;
+                            
+                            // Convert the output sample position to an input sample position.
+                            let position_within_clip_input = (position_within_clip_output as f64 / ratio).round() as usize;
+
+                            // Clamp to the total length of the clip's source audio.
+                            clip.input_frames_consumed = std::cmp::min(position_within_clip_input, clip_input_len);
+                        }
+                    }
+                    // Send an update to the UI so the playhead visually updates immediately
+                    let _ = self.sender.push(UIEvent::UpdatePlayhead(self.timeline.playhead));
                 }
             }
         }

@@ -115,6 +115,22 @@ impl eframe::App for MyApp {
             }
 
             // --- Draw Time Ruler ---
+            let ruler_height = 25.0;
+            let ruler_rect = egui::Rect::from_min_size(rect.min, egui::vec2(rect.width(), ruler_height));
+            let ruler_response = ui.interact(ruler_rect, ui.id().with("ruler"), egui::Sense::drag());
+
+            if ruler_response.is_pointer_button_down_on() || ruler_response.dragged() {
+                if let Some(pos) = ruler_response.hover_pos() {
+                    let x_in_widget = pos.x - rect.min.x;
+                    let samples_per_pixel = self.sample_rate as f32 / self.zoom;
+                    let new_playhead_pos = self.view_offset_samples as f64 + (x_in_widget * samples_per_pixel) as f64;
+                    if new_playhead_pos >= 0.0 {
+                        self.engine_handle.send(EngineMessage::Seek(new_playhead_pos as u64));
+                    }
+                }
+            }
+
+
             let seconds_to_pixels = self.zoom;
             let samples_per_second = self.sample_rate as f64;
             let view_start_seconds = self.view_offset_samples as f64 / samples_per_second;
@@ -138,7 +154,7 @@ impl eframe::App for MyApp {
                 let tick_x = rect.min.x + ((current_tick_time - view_start_seconds) * seconds_to_pixels as f64) as f32;
                 if tick_x >= rect.min.x {
                     painter.line_segment(
-                        [egui::pos2(tick_x, rect.top()), egui::pos2(tick_x, rect.top() + 5.0)],
+                        [egui::pos2(tick_x, ruler_rect.top()), egui::pos2(tick_x, ruler_rect.top() + 5.0)],
                         egui::Stroke::new(1.0, egui::Color32::from_gray(100)),
                     );
                 }
@@ -152,13 +168,13 @@ impl eframe::App for MyApp {
                 let tick_x = rect.min.x + ((current_tick_time - view_start_seconds) * seconds_to_pixels as f64) as f32;
                  if tick_x >= rect.min.x {
                     painter.line_segment(
-                        [egui::pos2(tick_x, rect.top()), egui::pos2(tick_x, rect.top() + 10.0)],
+                        [egui::pos2(tick_x, ruler_rect.top()), egui::pos2(tick_x, ruler_rect.top() + 10.0)],
                         egui::Stroke::new(1.0, egui::Color32::from_gray(150)),
                     );
                     let minutes = (current_tick_time / 60.0) as u64;
                     let seconds = (current_tick_time % 60.0) as u64;
                     painter.text(
-                        egui::pos2(tick_x, rect.top() + 12.0),
+                        egui::pos2(tick_x, ruler_rect.top() + 12.0),
                         egui::Align2::CENTER_TOP,
                         format!("{:02}:{:02}", minutes, seconds),
                         egui::FontId::proportional(10.0),
@@ -177,11 +193,20 @@ impl eframe::App for MyApp {
                 let start_x = rect.min.x + (clip.start_time_samples as i64 - self.view_offset_samples) as f32 * samples_to_pixels;
                 let end_x = start_x + clip.length_samples as f32 * samples_to_pixels;
                 let clip_rect = egui::Rect::from_min_max(
-                    egui::pos2(start_x, rect.min.y + 5.0),
+                    egui::pos2(start_x, rect.min.y + ruler_height + 5.0),
                     egui::pos2(end_x, rect.max.y - 5.0),
                 );
                 let clip_response = ui.interact(clip_rect, ui.id().with(i), egui::Sense::drag());
-                painter.rect_filled(clip_rect, 5.0, egui::Color32::from_rgb(100, 100, 150));
+
+                // Draw the main clip
+                let clip_color = if self.dragging_clip == Some(i) {
+                    // Make the original clip slightly transparent while dragging
+                    egui::Color32::from_rgba_unmultiplied(100, 100, 150, 180)
+                } else {
+                    egui::Color32::from_rgb(100, 100, 150)
+                };
+                painter.rect_filled(clip_rect, 5.0, clip_color);
+
                 painter.text(
                     clip_rect.left_center() + egui::vec2(5.0, 0.0),
                     egui::Align2::LEFT_CENTER,
@@ -203,9 +228,23 @@ impl eframe::App for MyApp {
                 if let Some(drag_idx) = self.dragging_clip {
                     if drag_idx == i {
                         if clip_response.dragged() {
-                            // While dragging, we can visualize the new position, but we don't update the state yet.
-                            // The actual update happens on release.
-                            // For simplicity, we'll just update on release.
+                            // --- Draw Ghost Clip ---
+                            if let Some(pointer_pos) = ui.input(|i| i.pointer.hover_pos()) {
+                                let new_x = pointer_pos.x - self.drag_offset_samples as f32 * samples_to_pixels;
+                                let new_start_samples_relative = ((new_x - rect.min.x) / samples_to_pixels).round() as i64;
+                                
+                                let new_start_samples = new_start_samples_relative + self.view_offset_samples;
+                                let new_start_samples = if new_start_samples < 0 { 0 } else { new_start_samples };
+
+                                let ghost_start_x = rect.min.x + (new_start_samples - self.view_offset_samples) as f32 * samples_to_pixels;
+                                let ghost_end_x = ghost_start_x + clip.length_samples as f32 * samples_to_pixels;
+
+                                let ghost_rect = egui::Rect::from_min_max(
+                                    egui::pos2(ghost_start_x, rect.min.y + ruler_height + 5.0),
+                                    egui::pos2(ghost_end_x, rect.max.y - 5.0),
+                                );
+                                painter.rect_filled(ghost_rect, 5.0, egui::Color32::from_rgba_unmultiplied(150, 150, 200, 100));
+                            }
                         }
 
                         // The drag is released when the response is no longer being dragged but was the one being dragged.

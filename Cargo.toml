@@ -1,0 +1,7 @@
+[workspace]
+members = [
+    "runtime",
+    "daw",
+    "file_format",
+]
+resolver = "3"

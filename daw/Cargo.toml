@@ -1,0 +1,9 @@
+[package]
+name = "daw"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+egui = "0.32.1"
+eframe = "0.32.1"
+runtime = { path = "../runtime" }

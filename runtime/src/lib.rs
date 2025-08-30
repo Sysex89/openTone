@@ -1,39 +1,46 @@
-pub mod sound;
-pub mod engine;
-
-use self::engine::{AudioEngine, EngineMessage};
 use cpal::traits::{DeviceTrait, HostTrait};
-use ringbuf::{HeapProducer, HeapRb};
-use std::thread;
+use ringbuf::{HeapConsumer, HeapProducer, HeapRb};
 
+pub mod engine;
+pub mod sound;
 
-/// The handle to the audio engine, used by the UI to send messages.
+use engine::{AudioEngine, EngineMessage, UIEvent};
+
+/// Starts the audio engine on a new thread and returns a handle to it.
+pub fn start_audio_engine() -> AudioEngineHandle {
+    let (tx, rx) = HeapRb::<EngineMessage>::new(1024).split();
+    let (ui_tx, ui_rx) = HeapRb::<UIEvent>::new(4096).split();
+
+    let host = cpal::default_host();
+    let device = host.default_output_device().expect("no output device available");
+    let config = device.default_output_config().expect("no default output config");
+    let sample_rate = config.sample_rate().0;
+
+    std::thread::spawn(move || {
+        let engine = AudioEngine::new(rx, ui_tx, sample_rate);
+        engine.run();
+    });
+
+    AudioEngineHandle { sender: tx, receiver: ui_rx }
+}
+
+/// A handle to the audio engine, allowing the UI to send messages to it
+/// and receive events from it.
 pub struct AudioEngineHandle {
-    producer: HeapProducer<EngineMessage>,
+    sender: HeapProducer<EngineMessage>,
+    receiver: HeapConsumer<UIEvent>,
 }
 
 impl AudioEngineHandle {
     pub fn send(&mut self, message: EngineMessage) {
-        self.producer.push(message).unwrap();
+        self.sender.push(message).unwrap();
     }
-}
 
-/// Starts the audio engine on a new thread.
-/// Returns a handle for the UI to communicate with it.
-pub fn start_audio_engine() -> AudioEngineHandle {
-    let rb = HeapRb::<EngineMessage>::new(1024);
-    let (producer, consumer) = rb.split();
-
-    thread::spawn(move || {
-        // We need to get the sample rate from the device to initialize the engine.
-        let host = cpal::default_host();
-        let device = host.default_output_device().expect("no output device available");
-        let config = device.default_output_config().expect("no default output config");
-        let sample_rate = config.sample_rate().0;
-
-        let engine = AudioEngine::new(consumer, sample_rate);
-        engine.run();
-    });
-
-    AudioEngineHandle { producer }
+    pub fn receive(&mut self) -> Vec<UIEvent> {
+        let mut events = Vec::new();
+        while let Some(event) = self.receiver.pop() {
+            events.push(event);
+        }
+        events
+    }
 }

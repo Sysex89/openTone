@@ -11,7 +11,11 @@ struct MyApp {
     is_playing: bool,
     playhead_position: u64,
     clips: Vec<ClipInfo>,
-    sample_rate: u32, // Add sample rate to the UI state
+    sample_rate: u32,
+    dragging_clip: Option<usize>,
+    drag_offset_samples: i64,
+    zoom: f32, // Zoom level (pixels per second)
+    view_offset_samples: i64, // Horizontal scroll position in samples
 }
 
 impl Default for MyApp {
@@ -24,6 +28,10 @@ impl Default for MyApp {
             playhead_position: 0,
             clips: Vec::new(),
             sample_rate,
+            dragging_clip: None,
+            drag_offset_samples: 0,
+            zoom: 50.0, // Start with 50 pixels per second
+            view_offset_samples: 0,
         }
     }
 }
@@ -72,25 +80,107 @@ impl eframe::App for MyApp {
             let timeline_height = 100.0;
             let (response, painter) = ui.allocate_painter(
                 egui::Vec2::new(ui.available_width(), timeline_height),
-                egui::Sense::hover(),
+                egui::Sense::click_and_drag(), // Sense clicks and drags for panning
             );
 
             let rect = response.rect;
             painter.rect_filled(rect, 0.0, egui::Color32::from_gray(40));
 
-            // Conversion factors
-            let seconds_to_pixels = 50.0;
-            let samples_to_seconds = 1.0 / self.sample_rate as f32;
-            let samples_to_pixels = samples_to_seconds * seconds_to_pixels;
+            // --- Zoom and Pan ---
+            if response.hovered() {
+                let scroll_delta = ui.input(|i| i.raw_scroll_delta);
+                if scroll_delta.y != 0.0 {
+                    // Zoom logic
+                    let old_zoom = self.zoom;
+                    let zoom_factor = 1.0 - scroll_delta.y * 0.1;
+                    self.zoom = (self.zoom * zoom_factor).max(10.0).min(1000.0); // Clamp zoom
 
-            // Draw clips
-            for clip in &self.clips {
-                let start_x = rect.min.x + clip.start_time_samples as f32 * samples_to_pixels;
+                    // Zoom towards cursor
+                    if let Some(mouse_pos) = response.hover_pos() {
+                        let mouse_x_in_widget = mouse_pos.x - rect.min.x;
+                        let samples_under_mouse = self.view_offset_samples + (mouse_x_in_widget / (old_zoom / self.sample_rate as f32)) as i64;
+                        self.view_offset_samples = samples_under_mouse - (mouse_x_in_widget / (self.zoom / self.sample_rate as f32)) as i64;
+                    }
+                }
+            }
+            
+            if response.dragged_by(egui::PointerButton::Middle) {
+                let samples_per_pixel = self.sample_rate as f32 / self.zoom;
+                self.view_offset_samples -= (response.drag_delta().x * samples_per_pixel) as i64;
+            }
+            
+            // Ensure offset is not negative
+            if self.view_offset_samples < 0 {
+                self.view_offset_samples = 0;
+            }
+
+            // --- Draw Time Ruler ---
+            let seconds_to_pixels = self.zoom;
+            let samples_per_second = self.sample_rate as f64;
+            let view_start_seconds = self.view_offset_samples as f64 / samples_per_second;
+            let view_end_seconds = view_start_seconds + (rect.width() as f64 / seconds_to_pixels as f64);
+
+            // Determine tick interval based on zoom
+            let (major_tick_interval, minor_tick_interval) = if self.zoom > 150.0 {
+                (1.0, 0.25) // Major every sec, minor every 250ms
+            } else if self.zoom > 50.0 {
+                (1.0, 0.5) // Major every sec, minor every 500ms
+            } else if self.zoom > 15.0 {
+                (5.0, 1.0) // Major every 5s, minor every 1s
+            } else {
+                (10.0, 5.0) // Major every 10s, minor every 5s
+            };
+
+            // Draw minor ticks
+            let first_minor_tick = (view_start_seconds / minor_tick_interval).ceil() * minor_tick_interval;
+            let mut current_tick_time = first_minor_tick;
+            while current_tick_time < view_end_seconds {
+                let tick_x = rect.min.x + ((current_tick_time - view_start_seconds) * seconds_to_pixels as f64) as f32;
+                if tick_x >= rect.min.x {
+                    painter.line_segment(
+                        [egui::pos2(tick_x, rect.top()), egui::pos2(tick_x, rect.top() + 5.0)],
+                        egui::Stroke::new(1.0, egui::Color32::from_gray(100)),
+                    );
+                }
+                current_tick_time += minor_tick_interval;
+            }
+
+            // Draw major ticks and labels
+            let first_major_tick = (view_start_seconds / major_tick_interval).ceil() * major_tick_interval;
+            let mut current_tick_time = first_major_tick;
+            while current_tick_time < view_end_seconds {
+                let tick_x = rect.min.x + ((current_tick_time - view_start_seconds) * seconds_to_pixels as f64) as f32;
+                 if tick_x >= rect.min.x {
+                    painter.line_segment(
+                        [egui::pos2(tick_x, rect.top()), egui::pos2(tick_x, rect.top() + 10.0)],
+                        egui::Stroke::new(1.0, egui::Color32::from_gray(150)),
+                    );
+                    let minutes = (current_tick_time / 60.0) as u64;
+                    let seconds = (current_tick_time % 60.0) as u64;
+                    painter.text(
+                        egui::pos2(tick_x, rect.top() + 12.0),
+                        egui::Align2::CENTER_TOP,
+                        format!("{:02}:{:02}", minutes, seconds),
+                        egui::FontId::proportional(10.0),
+                        egui::Color32::from_gray(180),
+                    );
+                }
+                current_tick_time += major_tick_interval;
+            }
+
+
+            // Conversion factors
+            let samples_to_pixels = self.zoom / self.sample_rate as f32;
+
+            // Draw and interact with clips
+            for (i, clip) in self.clips.iter().enumerate() {
+                let start_x = rect.min.x + (clip.start_time_samples as i64 - self.view_offset_samples) as f32 * samples_to_pixels;
                 let end_x = start_x + clip.length_samples as f32 * samples_to_pixels;
                 let clip_rect = egui::Rect::from_min_max(
                     egui::pos2(start_x, rect.min.y + 5.0),
                     egui::pos2(end_x, rect.max.y - 5.0),
                 );
+                let clip_response = ui.interact(clip_rect, ui.id().with(i), egui::Sense::drag());
                 painter.rect_filled(clip_rect, 5.0, egui::Color32::from_rgb(100, 100, 150));
                 painter.text(
                     clip_rect.left_center() + egui::vec2(5.0, 0.0),
@@ -99,22 +189,76 @@ impl eframe::App for MyApp {
                     egui::FontId::proportional(14.0),
                     egui::Color32::WHITE,
                 );
+
+                // Handle drag events
+                if clip_response.drag_started() {
+                    self.dragging_clip = Some(i);
+                    // Store the initial position of the clip when dragging starts
+                    let pointer_pos = ui.input(|i| i.pointer.hover_pos()).unwrap_or_default();
+                    let drag_start_x = pointer_pos.x;
+                    let clip_start_x = rect.min.x + (clip.start_time_samples as i64 - self.view_offset_samples) as f32 * samples_to_pixels;
+                    self.drag_offset_samples = ((drag_start_x - clip_start_x) / samples_to_pixels).round() as i64;
+                }
+
+                if let Some(drag_idx) = self.dragging_clip {
+                    if drag_idx == i {
+                        if clip_response.dragged() {
+                            // While dragging, we can visualize the new position, but we don't update the state yet.
+                            // The actual update happens on release.
+                            // For simplicity, we'll just update on release.
+                        }
+
+                        // The drag is released when the response is no longer being dragged but was the one being dragged.
+                        if !clip_response.dragged() && ui.input(|i| i.pointer.any_released()) {
+                            if let Some(pointer_pos) = ui.input(|i| i.pointer.hover_pos()) {
+                                let new_x = pointer_pos.x - self.drag_offset_samples as f32 * samples_to_pixels;
+                                let new_start_samples_relative = ((new_x - rect.min.x) / samples_to_pixels).round() as i64;
+
+                                let new_start_samples = (new_start_samples_relative + self.view_offset_samples) as u64;
+
+
+                                self.engine_handle.send(EngineMessage::MoveClip {
+                                    clip_id: clip.id,
+                                    new_start_samples,
+                                });
+                            }
+                            self.dragging_clip = None;
+                        }
+                    }
+                }
             }
 
             // Draw playhead
-            let playhead_x = rect.min.x + self.playhead_position as f32 * samples_to_pixels;
+            let playhead_x = rect.min.x + (self.playhead_position as i64 - self.view_offset_samples) as f32 * samples_to_pixels;
             painter.line_segment(
                 [egui::pos2(playhead_x, rect.top()), egui::pos2(playhead_x, rect.bottom())],
                 egui::Stroke::new(2.0, egui::Color32::RED),
             );
             // --- END TIMELINE WIDGET ---
 
-            ui.label(format!("Playhead: {}", self.playhead_position));
+            ui.label(format!("Playhead: {}", format_time(self.playhead_position, self.sample_rate)));
         });
 
         // Request a repaint to keep the playhead updated
         ctx.request_repaint();
     }
+}
+
+fn format_time(samples: u64, sample_rate: u32) -> String {
+    if sample_rate == 0 {
+        return "00:00:00:000".to_string();
+    }
+    let total_seconds = samples as f64 / sample_rate as f64;
+
+    let hours = (total_seconds / 3600.0) as u64;
+    let minutes = ((total_seconds % 3600.0) / 60.0) as u64;
+    let seconds = (total_seconds % 60.0) as u64;
+    let milliseconds = (total_seconds.fract() * 1000.0) as u64;
+
+    format!(
+        "{:02}:{:02}:{:02}:{:03}",
+        hours, minutes, seconds, milliseconds
+    )
 }
 
 fn main() -> Result<(), eframe::Error> {

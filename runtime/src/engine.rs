@@ -19,6 +19,10 @@ pub enum EngineMessage {
     Pause,
     Stop,
     LoadSound(String), // Now just carries the path
+    MoveClip {
+        clip_id: u64,
+        new_start_samples: u64,
+    },
 }
 
 /// A simplified representation of a SoundClip for the UI.
@@ -198,6 +202,13 @@ impl AudioEngine {
                         output_frames_consumed: 0,
                     });
 
+                    self.send_clips_update();
+                }
+                EngineMessage::MoveClip { clip_id, new_start_samples } => {
+                    if let Some(clip) = self.timeline.clips.iter_mut().find(|c| c.id == clip_id) {
+                        clip.start_time_samples = new_start_samples;
+                    }
+                    // We need to send an update back to the UI to confirm the change
                     self.send_clips_update();
                 }
             }

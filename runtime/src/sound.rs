@@ -1,4 +1,4 @@
-use hound;
+use hound::WavReader;
 use std::path::Path;
 
 pub enum TimeUnit {
@@ -7,24 +7,25 @@ pub enum TimeUnit {
     Samples,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct SoundFormat {
     pub sample_rate: u32,
     pub channels: u16,
     pub bits_per_sample: u16,
 }
 
-#[derive(Debug)]
-pub struct Sound {
-    pub name: String,
-    pub format: SoundFormat,
-    pub path: String,
+/// A source of audio data, loaded from a file. This data is shared between clips.
+#[derive(Debug, Clone)]
+pub struct SoundSource {
+    name: String,
+    format: SoundFormat,
+    path: String,
     samples: Option<Vec<i16>>,
     length_samples: u64,
     tags: Vec<(String, String)>,
 }
 
-impl Sound {
+impl SoundSource {
     pub fn new(name: String, format: SoundFormat, _loaded: bool, path: String, length_samples: u64, tags: Vec<(String, String)>) -> Self {
         Self {
             name,
@@ -36,26 +37,22 @@ impl Sound {
         }
     }
 
-    pub fn from_wav(path_str: &str) -> Result<Self, String> {
-        let path = Path::new(path_str);
-        if !path.exists() {
-            return Err(format!("File not found: {}", path_str));
-        }
-
-        let reader = hound::WavReader::open(path).map_err(|e| e.to_string())?;
+    pub fn from_wav<P: AsRef<Path>>(path: P) -> Result<Self, hound::Error> {
+        let reader = WavReader::open(path.as_ref())?;
         let spec = reader.spec();
-        let format = SoundFormat {
-            sample_rate: spec.sample_rate,
-            channels: spec.channels,
-            bits_per_sample: spec.bits_per_sample,
-        };
+        let path_str = path.as_ref().to_str().unwrap_or_default().to_string();
+        let name = path.as_ref().file_name().unwrap().to_str().unwrap().to_string();
 
         Ok(Self {
-            name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(),
-            format,
-            path: path_str.to_string(),
-            samples: None,
-            length_samples: reader.len() as u64,
+            name,
+            format: SoundFormat {
+                channels: spec.channels,
+                bits_per_sample: spec.bits_per_sample,
+                sample_rate: spec.sample_rate,
+            },
+            path: path_str,
+            samples: None, // Samples are loaded on demand
+            length_samples: reader.duration() as u64,
             tags: Vec::new(),
         })
     }

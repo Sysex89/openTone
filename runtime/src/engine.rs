@@ -1,7 +1,16 @@
-use crate::sound::Sound;
+use crate::sound::SoundSource;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use ringbuf::{HeapConsumer, HeapProducer};
 use rubato::{Resampler, SincFixedIn, SincInterpolationParameters, SincInterpolationType};
+use std::collections::HashMap;
+use std::sync::Arc;
+
+/// Data that can be shared between multiple clips using the same audio source.
+struct SharedClipData {
+    source: SoundSource,
+    // The de-interleaved f32 samples, ready for the resampler. This is calculated once and shared.
+    resampler_input: Vec<Vec<f32>>,
+}
 
 /// Messages sent from the UI thread to the audio engine.
 #[derive(Debug)]
@@ -9,24 +18,32 @@ pub enum EngineMessage {
     Play,
     Pause,
     Stop,
-    LoadSound(Sound),
+    LoadSound(String), // Now just carries the path
+}
+
+/// A simplified representation of a SoundClip for the UI.
+#[derive(Debug, Clone)]
+pub struct ClipInfo {
+    pub id: u64,
+    pub name: String,
+    pub start_time_samples: u64,
+    pub length_samples: u64,
 }
 
 /// Events sent from the audio engine back to the UI thread.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum UIEvent {
     UpdatePlayhead(u64),
+    ClipsUpdated(Vec<ClipInfo>),
 }
 
 /// A sound clip on the timeline, holding the sound data and its resampler.
 struct SoundClip {
-    _sound: Sound,
+    id: u64,
+    shared_data: Arc<SharedClipData>,
     start_time_samples: u64,
-    ratio: f64,
     // Each clip has its own resampler to convert its audio to the engine's sample rate.
     resampler: SincFixedIn<f32>,
-    // The de-interleaved audio data required by the resampler.
-    resampler_input: Vec<Vec<f32>>,
     // A buffer to hold resampled audio that hasn't been sent to the output yet.
     // This is crucial for handling the boundaries between processing blocks correctly.
     resampled_buffer: Vec<Vec<f32>>,
@@ -41,12 +58,14 @@ struct SoundClip {
 pub struct AudioEngine {
     receiver: HeapConsumer<EngineMessage>,
     sender: HeapProducer<UIEvent>,
+    sound_sources: HashMap<String, Arc<SharedClipData>>,
     timeline: Timeline,
 }
 
 /// Represents the project's timeline, containing all audio data and playback state.
 struct Timeline {
     clips: Vec<SoundClip>,
+    id_counter: u64,
     playhead: u64, // Position in samples
     is_playing: bool,
     sample_rate: u32,
@@ -61,8 +80,10 @@ impl AudioEngine {
         Self {
             receiver,
             sender,
+            sound_sources: HashMap::new(),
             timeline: Timeline {
                 clips: Vec::new(),
+                id_counter: 0,
                 playhead: 0,
                 is_playing: false,
                 sample_rate,
@@ -110,19 +131,43 @@ impl AudioEngine {
                         clip.output_frames_consumed = 0;
                         clip.resampled_buffer.iter_mut().for_each(|ch| ch.clear());
                     }
+                    self.send_clips_update();
                 }
-                EngineMessage::LoadSound(mut sound) => {
-                    if !sound.is_loaded() {
-                        sound.load().unwrap();
-                    }
-                    println!("Audio engine received sound: {}", sound.get_name());
+                EngineMessage::LoadSound(path) => {
+                    // Check if the sound is already loaded. If not, load it and process it.
+                    if !self.sound_sources.contains_key(&path) {
+                        let mut source = SoundSource::from_wav(&path).unwrap();
+                        source.load().unwrap();
+                        
+                        // This expensive processing now happens only ONCE per sound source.
+                        let source_channels = source.get_format().channels as usize;
+                        let samples_i16 = source.get_samples().unwrap();
+                        let samples_f32: Vec<f32> =
+                            samples_i16.iter().map(|&s| s as f32 / i16::MAX as f32).collect();
+                        
+                        let mut resampler_input = Vec::with_capacity(source_channels);
+                        for i in 0..source_channels {
+                            resampler_input.push(
+                                samples_f32
+                                    .iter()
+                                    .skip(i)
+                                    .step_by(source_channels)
+                                    .cloned()
+                                    .collect(),
+                            );
+                        }
 
-                    let source_rate = sound.get_format().sample_rate;
+                        let shared_data = Arc::new(SharedClipData { source, resampler_input });
+                        self.sound_sources.insert(path.clone(), shared_data);
+                    }
+                    let shared_data = self.sound_sources.get(&path).unwrap().clone();
+
+                    let source_rate = shared_data.source.get_format().sample_rate;
                     let target_rate = self.timeline.sample_rate;
-                    let source_channels = sound.get_format().channels as usize;
+                    let source_channels = shared_data.source.get_format().channels as usize;
                     let ratio = target_rate as f64 / source_rate as f64;
 
-                    // Create the resampler
+                    // Create the resampler (each clip still needs its own)
                     let resampler = SincFixedIn::<f32>::new(
                         ratio,
                         2.0, // Sinc len, not critical for now
@@ -138,36 +183,22 @@ impl AudioEngine {
                     )
                     .unwrap();
 
-                    // De-interleave the source samples for the resampler
-                    let samples_i16 = sound.get_samples().unwrap();
-                    let samples_f32: Vec<f32> =
-                        samples_i16.iter().map(|&s| s as f32 / i16::MAX as f32).collect();
-                    
-                    let mut resampler_input = Vec::with_capacity(source_channels);
-                    for i in 0..source_channels {
-                        resampler_input.push(
-                            samples_f32
-                                .iter()
-                                .skip(i)
-                                .step_by(source_channels)
-                                .cloned()
-                                .collect(),
-                        );
-                    }
-
                     // Place the new clip at the current playhead position.
                     let start_time_samples = self.timeline.playhead;
+                    let new_id = self.timeline.id_counter;
+                    self.timeline.id_counter += 1;
 
                     self.timeline.clips.push(SoundClip {
-                        _sound: sound,
+                        id: new_id,
+                        shared_data,
                         start_time_samples,
-                        ratio,
                         resampler,
-                        resampler_input,
                         resampled_buffer: Vec::new(), // Initially empty
                         input_frames_consumed: 0,
                         output_frames_consumed: 0,
                     });
+
+                    self.send_clips_update();
                 }
             }
         }
@@ -188,14 +219,14 @@ impl AudioEngine {
 
         // Mix audio from all clips
         for clip in self.timeline.clips.iter_mut() {
-            let clip_input_len = clip.resampler_input.get(0).map_or(0, |ch| ch.len());
+            let clip_input_len = clip.shared_data.resampler_input.get(0).map_or(0, |ch| ch.len());
             if clip.input_frames_consumed >= clip_input_len && clip.resampled_buffer.is_empty() {
                 continue; // Clip has been fully consumed.
             }
 
             // Determine the clip's time range in output samples.
-            // This is an estimation, but it's good enough for checking block overlaps.
-            let clip_output_len = (clip_input_len as f64 * clip.ratio).ceil() as u64;
+            let ratio = clip.shared_data.source.get_format().sample_rate as f64 / self.timeline.sample_rate as f64;
+            let clip_output_len = (clip_input_len as f64 / ratio).ceil() as u64;
             let clip_start_time = clip.start_time_samples;
             let clip_end_time = clip_start_time + clip_output_len;
 
@@ -248,7 +279,7 @@ impl AudioEngine {
 
             // 2. If we still need more frames, run the resampler
             if frames_mixed_this_clip < frames_to_generate {
-                let input_slices: Vec<&[f32]> = clip.resampler_input.iter()
+                let input_slices: Vec<&[f32]> = clip.shared_data.resampler_input.iter()
                     .map(|ch| if clip.input_frames_consumed < ch.len() { &ch[clip.input_frames_consumed..] } else { &[] })
                     .collect();
 
@@ -290,5 +321,20 @@ impl AudioEngine {
         // After processing, send the new playhead position back to the UI.
         // Use `try_send` to avoid blocking the audio thread if the buffer is full.
         let _ = self.sender.push(UIEvent::UpdatePlayhead(self.timeline.playhead));
+    }
+
+    fn send_clips_update(&mut self) {
+        let clips_info: Vec<ClipInfo> = self.timeline.clips.iter().map(|clip| {
+            let clip_input_len = clip.shared_data.resampler_input.get(0).map_or(0, |ch| ch.len());
+            let ratio = clip.shared_data.source.get_format().sample_rate as f64 / self.timeline.sample_rate as f64;
+            let clip_output_len = (clip_input_len as f64 / ratio).ceil() as u64;
+            ClipInfo {
+                id: clip.id,
+                name: clip.shared_data.source.get_name().to_string(),
+                start_time_samples: clip.start_time_samples,
+                length_samples: clip_output_len,
+            }
+        }).collect();
+        let _ = self.sender.push(UIEvent::ClipsUpdated(clips_info));
     }
 }

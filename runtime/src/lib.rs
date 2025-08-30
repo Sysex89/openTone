@@ -21,7 +21,7 @@ pub fn start_audio_engine() -> AudioEngineHandle {
         engine.run();
     });
 
-    AudioEngineHandle { sender: tx, receiver: ui_rx }
+    AudioEngineHandle { sender: tx, receiver: ui_rx, sample_rate }
 }
 
 /// A handle to the audio engine, allowing the UI to send messages to it
@@ -29,6 +29,7 @@ pub fn start_audio_engine() -> AudioEngineHandle {
 pub struct AudioEngineHandle {
     sender: HeapProducer<EngineMessage>,
     receiver: HeapConsumer<UIEvent>,
+    pub sample_rate: u32,
 }
 
 impl AudioEngineHandle {

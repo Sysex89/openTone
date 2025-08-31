@@ -93,6 +93,12 @@ impl eframe::App for MyApp {
                 egui::Sense::click_and_drag(), // Sense clicks and drags for panning
             );
 
+            // If the timeline background is clicked, deselect any clip.
+            // This will be overridden if a clip is clicked later in this frame.
+            if response.clicked() {
+                self.selected_clip_id = None;
+            }
+
             let rect = response.rect;
             painter.rect_filled(rect, 0.0, egui::Color32::from_gray(40));
 

@@ -1,96 +1,15 @@
-use crate::sound::SoundSource;
-use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use ringbuf::{HeapConsumer, HeapProducer};
-use rubato::{Resampler, SincFixedIn, SincInterpolationParameters, SincInterpolationType};
 use std::collections::HashMap;
 use std::sync::Arc;
-use anyhow;
 
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use ringbuf::{HeapConsumer, HeapProducer};
+use rubato::{
+    SincFixedIn, SincInterpolationParameters, SincInterpolationType, Resampler
+};
 
-/// A unique identifier for a loaded sound asset.
-type AssetId = String;
+use crate::asset_manager::{AssetId, AssetManager, SharedClipData};
+use crate::{ClipInfo, TrackInfo};
 
-/// Data that can be shared between multiple clips using the same audio source.
-struct SharedClipData {
-    source: SoundSource,
-    // The de-interleaved f32 samples, ready for the resampler. This is calculated once and shared.
-    resampler_input: Vec<Vec<f32>>,
-}
-
-/// Manages loading and storing of shared audio data.
-struct AssetManager {
-    assets: HashMap<AssetId, Arc<SharedClipData>>,
-}
-
-impl AssetManager {
-    fn new() -> Self {
-        Self { assets: HashMap::new() }
-    }
-
-    fn get_or_load(&mut self, asset_id: &AssetId) -> Result<Arc<SharedClipData>, anyhow::Error> {
-        if let Some(data) = self.assets.get(asset_id) {
-            return Ok(data.clone());
-        }
-
-        let mut source = SoundSource::from_wav(asset_id).map_err(|e| anyhow::anyhow!(e))?;
-        source.load().map_err(|e| anyhow::anyhow!(e))?;
-
-        let source_channels = source.get_format().channels as usize;
-        let samples_i16 = source.get_samples().ok_or_else(|| anyhow::anyhow!("Failed to get samples"))?;
-        let samples_f32: Vec<f32> = samples_i16.iter().map(|&s| s as f32 / i16::MAX as f32).collect();
-
-        let mut resampler_input = Vec::with_capacity(source_channels);
-        for i in 0..source_channels {
-            resampler_input.push(
-                samples_f32
-                    .iter()
-                    .skip(i)
-                    .step_by(source_channels)
-                    .cloned()
-                    .collect(),
-            );
-        }
-
-        let shared_data = Arc::new(SharedClipData { source, resampler_input });
-        self.assets.insert(asset_id.clone(), shared_data.clone());
-        Ok(shared_data)
-    }
-}
-
-/// Messages sent from the UI thread to the audio engine.
-#[derive(Debug)]
-pub enum EngineMessage {
-    Play,
-    Pause,
-    Stop,
-    LoadSound { track_id: u64, asset_id: AssetId },
-    AddTrack,
-    MoveClip {
-        clip_id: u64,
-        new_start_samples: u64,
-        new_track_id: u64, // Added to support moving between tracks
-    },
-    Seek(u64),
-    DeleteClip(u64),
-}
-
-/// A simplified representation of a SoundClip for the UI.
-#[derive(Debug, Clone)]
-pub struct ClipInfo {
-    pub id: u64,
-    pub track_id: u64, // Which track this clip belongs to
-    pub name: String,
-    pub start_time_samples: u64,
-    pub length_samples: u64,
-}
-
-#[derive(Debug, Clone)]
-pub struct TrackInfo {
-    pub id: u64,
-    pub clips: Vec<ClipInfo>,
-}
-
-/// Events sent from the audio engine back to the UI thread.
 #[derive(Debug, Clone)]
 pub enum UIEvent {
     UpdatePlayhead(u64),
@@ -217,7 +136,7 @@ impl AudioEngine {
                     self.timeline.track_id_counter += 1;
                     needs_clip_update = true;
                 }
-                EngineMessage::LoadSound { track_id, asset_id } => {
+                EngineMessage::LoadSound { track_id, asset_id, start_samples } => {
                     match self.asset_manager.get_or_load(&asset_id) {
                         Ok(shared_data) => {
                             let source_rate = shared_data.source.get_format().sample_rate;
@@ -238,7 +157,6 @@ impl AudioEngine {
                                 source_channels,
                             ).unwrap();
 
-                            let start_time_samples = self.timeline.playhead;
                             let new_id = self.timeline.clip_id_counter;
                             self.timeline.clip_id_counter += 1;
 
@@ -248,7 +166,7 @@ impl AudioEngine {
                                     track_id,
                                     asset_id: asset_id.clone(),
                                     shared_data,
-                                    start_time_samples,
+                                    start_time_samples: start_samples,
                                     resampler,
                                     resampled_buffer: Vec::new(),
                                     input_frames_consumed: 0,
@@ -352,8 +270,8 @@ impl AudioEngine {
 
         // Mix audio from all tracks and clips
         for track in self.timeline.tracks.iter_mut() {
-            let mut track_sum_sq = 0.0;
-            let mut track_samples_count = 0;
+            let track_sum_sq = 0.0;
+            let track_samples_count = 0;
 
             for clip in track.clips.iter_mut() {
                 let mut clip_sum_sq = 0.0;
@@ -512,4 +430,24 @@ impl AudioEngine {
         }).collect();
         let _ = self.sender.push(UIEvent::TimelineUpdated(tracks_info));
     }
+}
+
+#[derive(Debug)]
+pub enum EngineMessage {
+    Play,
+    Pause,
+    Stop,
+    AddTrack,
+    LoadSound {
+        track_id: u64,
+        asset_id: String,
+        start_samples: u64,
+    },
+    MoveClip {
+        clip_id: u64,
+        new_start_samples: u64,
+        new_track_id: u64,
+    },
+    Seek(u64),
+    DeleteClip(u64),
 }

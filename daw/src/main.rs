@@ -2,7 +2,7 @@
 
 use eframe::egui;
 use runtime::{
-    engine::{ClipInfo, EngineMessage, UIEvent},
+    engine::{ClipInfo, EngineMessage, UIEvent, TrackInfo},
     start_audio_engine, AudioEngineHandle,
 };
 use std::collections::HashMap;
@@ -11,15 +11,15 @@ struct MyApp {
     engine_handle: AudioEngineHandle,
     is_playing: bool,
     playhead_position: u64,
-    clips: Vec<ClipInfo>,
+    tracks: Vec<TrackInfo>,
     sample_rate: u32,
-    dragging_clip: Option<usize>,
-    drag_offset_samples: i64,
+    dragging_clip: Option<(u64, egui::Vec2)>, // (clip_id, offset_in_clip_rect)
     zoom: f32, // Zoom level (pixels per second)
     view_offset_samples: i64, // Horizontal scroll position in samples
     selected_clip_id: Option<u64>,
     master_volume: f32,
     clip_volumes: HashMap<u64, f32>,
+    track_volumes: HashMap<u64, f32>,
 }
 
 impl Default for MyApp {
@@ -30,15 +30,15 @@ impl Default for MyApp {
             engine_handle,
             is_playing: false,
             playhead_position: 0,
-            clips: Vec::new(),
+            tracks: vec![TrackInfo { id: 0, clips: Vec::new() }],
             sample_rate,
             dragging_clip: None,
-            drag_offset_samples: 0,
             zoom: 50.0, // Start with 50 pixels per second
             view_offset_samples: 0,
             selected_clip_id: None,
             master_volume: 0.0,
             clip_volumes: HashMap::new(),
+            track_volumes: HashMap::new(),
         }
     }
 }
@@ -51,12 +51,17 @@ impl eframe::App for MyApp {
                 UIEvent::UpdatePlayhead(position) => {
                     self.playhead_position = position;
                 }
-                UIEvent::ClipsUpdated(clips) => {
-                    self.clips = clips;
+                UIEvent::TimelineUpdated(tracks) => {
+                    if tracks.is_empty() {
+                        self.tracks = vec![TrackInfo { id: 0, clips: Vec::new() }];
+                    } else {
+                        self.tracks = tracks;
+                    }
                 }
-                UIEvent::VolumeUpdate { master, clips } => {
+                UIEvent::VolumeUpdate { master, clips, tracks } => {
                     self.master_volume = master;
                     self.clip_volumes = clips;
+                    self.track_volumes = tracks;
                 }
             }
         }
@@ -73,8 +78,14 @@ impl eframe::App for MyApp {
             ui.heading("openTone");
 
             ui.horizontal(|ui| {
+                if ui.button("Add Track").clicked() {
+                    self.engine_handle.send(EngineMessage::AddTrack);
+                }
                 if ui.button("Load Sound").clicked() {
-                    self.engine_handle.send(EngineMessage::LoadSound("./resources/cello.wav".to_string()));
+                    // Load sound to the first track for now
+                    if let Some(first_track) = self.tracks.first() {
+                        self.engine_handle.send(EngineMessage::LoadSound { track_id: first_track.id });
+                    }
                 }
 
                 let play_pause_text = if self.is_playing { "Pause" } else { "Play" };
@@ -104,23 +115,24 @@ impl eframe::App for MyApp {
             ui.separator();
 
             // --- TIMELINE WIDGET ---
-            let timeline_height = 100.0;
+            let track_height = 80.0;
+            let timeline_height = (track_height * self.tracks.len() as f32).max(track_height);
             let (response, painter) = ui.allocate_painter(
                 egui::Vec2::new(ui.available_width(), timeline_height),
-                egui::Sense::click_and_drag(), // Sense clicks and drags for panning
+                egui::Sense::click(), // Sense clicks for deselection
             );
 
             // If the timeline background is clicked, deselect any clip.
-            // This will be overridden if a clip is clicked later in this frame.
             if response.clicked() {
                 self.selected_clip_id = None;
             }
 
-            let rect = response.rect;
-            painter.rect_filled(rect, 0.0, egui::Color32::from_gray(40));
+            let timeline_rect = response.rect;
+            painter.rect_filled(timeline_rect, 0.0, egui::Color32::from_gray(40));
 
-            // --- Zoom and Pan ---
-            if response.hovered() {
+            // --- Zoom and Pan on the whole timeline area ---
+            let timeline_interact_response = ui.interact(timeline_rect, ui.id().with("timeline_interact"), egui::Sense::drag());
+            if timeline_interact_response.hovered() {
                 let scroll_delta = ui.input(|i| i.raw_scroll_delta);
                 if scroll_delta.y != 0.0 {
                     // Zoom logic
@@ -129,32 +141,29 @@ impl eframe::App for MyApp {
                     self.zoom = (self.zoom * zoom_factor).max(10.0).min(1000.0); // Clamp zoom
 
                     // Zoom towards cursor
-                    if let Some(mouse_pos) = response.hover_pos() {
-                        let mouse_x_in_widget = mouse_pos.x - rect.min.x;
+                    if let Some(mouse_pos) = timeline_interact_response.hover_pos() {
+                        let mouse_x_in_widget = mouse_pos.x - timeline_rect.min.x;
                         let samples_under_mouse = self.view_offset_samples + (mouse_x_in_widget / (old_zoom / self.sample_rate as f32)) as i64;
                         self.view_offset_samples = samples_under_mouse - (mouse_x_in_widget / (self.zoom / self.sample_rate as f32)) as i64;
                     }
                 }
             }
-            
-            if response.dragged_by(egui::PointerButton::Middle) {
+            if timeline_interact_response.dragged_by(egui::PointerButton::Middle) {
                 let samples_per_pixel = self.sample_rate as f32 / self.zoom;
-                self.view_offset_samples -= (response.drag_delta().x * samples_per_pixel) as i64;
+                self.view_offset_samples -= (timeline_interact_response.drag_delta().x * samples_per_pixel) as i64;
             }
-            
-            // Ensure offset is not negative
             if self.view_offset_samples < 0 {
                 self.view_offset_samples = 0;
             }
 
             // --- Draw Time Ruler ---
             let ruler_height = 25.0;
-            let ruler_rect = egui::Rect::from_min_size(rect.min, egui::vec2(rect.width(), ruler_height));
+            let ruler_rect = egui::Rect::from_min_size(timeline_rect.min, egui::vec2(timeline_rect.width(), ruler_height));
             let ruler_response = ui.interact(ruler_rect, ui.id().with("ruler"), egui::Sense::drag());
 
             if ruler_response.is_pointer_button_down_on() || ruler_response.dragged() {
                 if let Some(pos) = ruler_response.hover_pos() {
-                    let x_in_widget = pos.x - rect.min.x;
+                    let x_in_widget = pos.x - timeline_rect.min.x;
                     let samples_per_pixel = self.sample_rate as f32 / self.zoom;
                     let new_playhead_pos = self.view_offset_samples as f64 + (x_in_widget * samples_per_pixel) as f64;
                     if new_playhead_pos >= 0.0 {
@@ -167,7 +176,7 @@ impl eframe::App for MyApp {
             let seconds_to_pixels = self.zoom;
             let samples_per_second = self.sample_rate as f64;
             let view_start_seconds = self.view_offset_samples as f64 / samples_per_second;
-            let view_end_seconds = view_start_seconds + (rect.width() as f64 / seconds_to_pixels as f64);
+            let view_end_seconds = view_start_seconds + (timeline_rect.width() as f64 / seconds_to_pixels as f64);
 
             // Determine tick interval based on zoom
             let (major_tick_interval, minor_tick_interval) = if self.zoom > 150.0 {
@@ -184,8 +193,8 @@ impl eframe::App for MyApp {
             let first_minor_tick = (view_start_seconds / minor_tick_interval).ceil() * minor_tick_interval;
             let mut current_tick_time = first_minor_tick;
             while current_tick_time < view_end_seconds {
-                let tick_x = rect.min.x + ((current_tick_time - view_start_seconds) * seconds_to_pixels as f64) as f32;
-                if tick_x >= rect.min.x {
+                let tick_x = timeline_rect.min.x + ((current_tick_time - view_start_seconds) * seconds_to_pixels as f64) as f32;
+                if tick_x >= timeline_rect.min.x {
                     painter.line_segment(
                         [egui::pos2(tick_x, ruler_rect.top()), egui::pos2(tick_x, ruler_rect.top() + 5.0)],
                         egui::Stroke::new(1.0, egui::Color32::from_gray(100)),
@@ -198,8 +207,8 @@ impl eframe::App for MyApp {
             let first_major_tick = (view_start_seconds / major_tick_interval).ceil() * major_tick_interval;
             let mut current_tick_time = first_major_tick;
             while current_tick_time < view_end_seconds {
-                let tick_x = rect.min.x + ((current_tick_time - view_start_seconds) * seconds_to_pixels as f64) as f32;
-                 if tick_x >= rect.min.x {
+                let tick_x = timeline_rect.min.x + ((current_tick_time - view_start_seconds) * seconds_to_pixels as f64) as f32;
+                 if tick_x >= timeline_rect.min.x {
                     painter.line_segment(
                         [egui::pos2(tick_x, ruler_rect.top()), egui::pos2(tick_x, ruler_rect.top() + 10.0)],
                         egui::Stroke::new(1.0, egui::Color32::from_gray(150)),
@@ -218,120 +227,133 @@ impl eframe::App for MyApp {
             }
 
 
-            // Conversion factors
+            // --- Draw Tracks and Clips ---
             let samples_to_pixels = self.zoom / self.sample_rate as f32;
 
-            // Draw and interact with clips
-            for (i, clip) in self.clips.iter().enumerate() {
-                let start_x = rect.min.x + (clip.start_time_samples as i64 - self.view_offset_samples) as f32 * samples_to_pixels;
-                let end_x = start_x + clip.length_samples as f32 * samples_to_pixels;
-                let clip_rect = egui::Rect::from_min_max(
-                    egui::pos2(start_x, rect.min.y + ruler_height + 5.0),
-                    egui::pos2(end_x, rect.max.y - 5.0),
+            for (track_idx, track) in self.tracks.iter().enumerate() {
+                let track_top = timeline_rect.min.y + track_idx as f32 * track_height;
+                let track_rect = egui::Rect::from_min_size(
+                    egui::pos2(timeline_rect.min.x, track_top),
+                    egui::vec2(timeline_rect.width(), track_height),
                 );
-                let clip_response = ui.interact(clip_rect, ui.id().with(i), egui::Sense::click_and_drag());
 
-                if clip_response.clicked() {
-                    self.selected_clip_id = Some(clip.id);
+                // Draw track background and separator
+                painter.rect_filled(track_rect, 0.0, if track_idx % 2 == 0 { egui::Color32::from_gray(50) } else { egui::Color32::from_gray(60) });
+                painter.line_segment([track_rect.left_top(), track_rect.right_top()], egui::Stroke::new(1.0, egui::Color32::from_gray(40)));
+
+                // Draw clips for this track
+                for clip in &track.clips {
+                    let start_x = timeline_rect.min.x + (clip.start_time_samples as i64 - self.view_offset_samples) as f32 * samples_to_pixels;
+                    let end_x = start_x + clip.length_samples as f32 * samples_to_pixels;
+                    let clip_rect = egui::Rect::from_min_max(
+                        egui::pos2(start_x, track_rect.top() + 5.0),
+                        egui::pos2(end_x, track_rect.bottom() - 5.0),
+                    );
+
+                    let clip_response = ui.interact(clip_rect, ui.id().with(clip.id), egui::Sense::click_and_drag());
+
+                    if clip_response.clicked() {
+                        self.selected_clip_id = Some(clip.id);
+                    }
+
+                    if clip_response.drag_started() {
+                        if let Some(pointer_pos) = clip_response.interact_pointer_pos() {
+                            self.dragging_clip = Some((clip.id, pointer_pos - clip_rect.min));
+                        }
+                    }
+
+                    let is_being_dragged = self.dragging_clip.as_ref().map_or(false, |(id, _)| *id == clip.id);
+
+                    // Draw the main clip
+                    let clip_color = if is_being_dragged {
+                        egui::Color32::from_rgba_unmultiplied(100, 100, 150, 180)
+                    } else {
+                        egui::Color32::from_rgb(100, 100, 150)
+                    };
+                    painter.rect_filled(clip_rect, 5.0, clip_color);
+
+                    // Draw selection border
+                    if self.selected_clip_id == Some(clip.id) {
+                        painter.rect_stroke(clip_rect, 5.0, egui::Stroke::new(2.0, egui::Color32::YELLOW), egui::StrokeKind::Middle);
+                    }
+
+                    // --- Draw Clip Volume Meter ---
+                    let meter_width = 5.0;
+                    let meter_rect = egui::Rect::from_min_max(
+                        egui::pos2(clip_rect.right() + 2.0, clip_rect.top()),
+                        egui::pos2(clip_rect.right() + 2.0 + meter_width, clip_rect.bottom()),
+                    );
+                    let clip_volume = self.clip_volumes.get(&clip.id).cloned().unwrap_or(0.0);
+                    let clip_volume_clamped = clip_volume.clamp(0.0, 1.0);
+                    let fill_height = meter_rect.height() * clip_volume_clamped;
+                    let fill_rect = egui::Rect::from_min_size(
+                        egui::pos2(meter_rect.left(), meter_rect.bottom() - fill_height),
+                        egui::vec2(meter_rect.width(), fill_height),
+                    );
+                    painter.rect_filled(meter_rect, 2.0, egui::Color32::from_gray(50));
+                    painter.rect_filled(fill_rect, 2.0, egui::Color32::GREEN);
+
+
+                    painter.text(
+                        clip_rect.left_center() + egui::vec2(5.0, 0.0),
+                        egui::Align2::LEFT_CENTER,
+                        &clip.name,
+                        egui::FontId::proportional(14.0),
+                        egui::Color32::WHITE,
+                    );
                 }
+            }
 
-                // Draw the main clip
-                let clip_color = if self.dragging_clip == Some(i) {
-                    // Make the original clip slightly transparent while dragging
-                    egui::Color32::from_rgba_unmultiplied(100, 100, 150, 180)
+            // --- Handle Drag and Drop ---
+            if let Some((dragged_clip_id, drag_offset)) = self.dragging_clip {
+                if ui.input(|i| i.pointer.any_released()) {
+                    if let Some(pointer_pos) = ui.input(|i| i.pointer.hover_pos()) {
+                        // Determine which track was dropped on
+                        let track_idx = ((pointer_pos.y - timeline_rect.top()) / track_height).floor() as usize;
+                        if track_idx < self.tracks.len() {
+                            let new_track_id = self.tracks[track_idx].id;
+
+                            // Determine new start time
+                            let new_x = pointer_pos.x - drag_offset.x;
+                            let new_start_samples_relative = ((new_x - timeline_rect.min.x) / samples_to_pixels).round() as i64;
+                            let new_start_samples = new_start_samples_relative + self.view_offset_samples;
+                            let new_start_samples = if new_start_samples < 0 { 0 } else { new_start_samples as u64 };
+
+                            self.engine_handle.send(EngineMessage::MoveClip {
+                                clip_id: dragged_clip_id,
+                                new_start_samples,
+                                new_track_id,
+                            });
+                        }
+                    }
+                    self.dragging_clip = None;
                 } else {
-                    egui::Color32::from_rgb(100, 100, 150)
-                };
-                painter.rect_filled(clip_rect, 5.0, clip_color);
-
-                // Draw selection border
-                if self.selected_clip_id == Some(clip.id) {
-                    painter.rect_stroke(clip_rect, 5.0, egui::Stroke::new(2.0, egui::Color32::YELLOW), egui::StrokeKind::Middle);
-                }
-
-                // --- Draw Clip Volume Meter ---
-                let meter_width = 5.0;
-                let meter_rect = egui::Rect::from_min_max(
-                    egui::pos2(clip_rect.right() + 2.0, clip_rect.top()),
-                    egui::pos2(clip_rect.right() + 2.0 + meter_width, clip_rect.bottom()),
-                );
-                let clip_volume = self.clip_volumes.get(&clip.id).cloned().unwrap_or(0.0);
-                let clip_volume_clamped = clip_volume.clamp(0.0, 1.0);
-                let fill_height = meter_rect.height() * clip_volume_clamped;
-                let fill_rect = egui::Rect::from_min_size(
-                    egui::pos2(meter_rect.left(), meter_rect.bottom() - fill_height),
-                    egui::vec2(meter_rect.width(), fill_height),
-                );
-                painter.rect_filled(meter_rect, 2.0, egui::Color32::from_gray(50));
-                painter.rect_filled(fill_rect, 2.0, egui::Color32::GREEN);
-
-
-                painter.text(
-                    clip_rect.left_center() + egui::vec2(5.0, 0.0),
-                    egui::Align2::LEFT_CENTER,
-                    &clip.name,
-                    egui::FontId::proportional(14.0),
-                    egui::Color32::WHITE,
-                );
-
-                // Handle drag events
-                if clip_response.drag_started() {
-                    self.dragging_clip = Some(i);
-                    // Store the initial position of the clip when dragging starts
-                    let pointer_pos = ui.input(|i| i.pointer.hover_pos()).unwrap_or_default();
-                    let drag_start_x = pointer_pos.x;
-                    let clip_start_x = rect.min.x + (clip.start_time_samples as i64 - self.view_offset_samples) as f32 * samples_to_pixels;
-                    self.drag_offset_samples = ((drag_start_x - clip_start_x) / samples_to_pixels).round() as i64;
-                }
-
-                if let Some(drag_idx) = self.dragging_clip {
-                    if drag_idx == i {
-                        if clip_response.dragged() {
-                            // --- Draw Ghost Clip ---
-                            if let Some(pointer_pos) = ui.input(|i| i.pointer.hover_pos()) {
-                                let new_x = pointer_pos.x - self.drag_offset_samples as f32 * samples_to_pixels;
-                                let new_start_samples_relative = ((new_x - rect.min.x) / samples_to_pixels).round() as i64;
-                                
-                                let new_start_samples = new_start_samples_relative + self.view_offset_samples;
-                                let new_start_samples = if new_start_samples < 0 { 0 } else { new_start_samples };
-
-                                let ghost_start_x = rect.min.x + (new_start_samples - self.view_offset_samples) as f32 * samples_to_pixels;
-                                let ghost_end_x = ghost_start_x + clip.length_samples as f32 * samples_to_pixels;
-
+                    // Draw ghost clip while dragging
+                    if let Some(pointer_pos) = ui.input(|i| i.pointer.hover_pos()) {
+                        let mut all_clips = self.tracks.iter().flat_map(|t| &t.clips);
+                        if let Some(clip) = all_clips.find(|c| c.id == dragged_clip_id) {
+                            let new_x = pointer_pos.x - drag_offset.x;
+                            let ghost_start_x = new_x;
+                            let ghost_end_x = ghost_start_x + clip.length_samples as f32 * samples_to_pixels;
+                            
+                            let track_idx = ((pointer_pos.y - timeline_rect.top()) / track_height).floor() as usize;
+                            if track_idx < self.tracks.len() {
+                                let track_top = timeline_rect.min.y + track_idx as f32 * track_height;
                                 let ghost_rect = egui::Rect::from_min_max(
-                                    egui::pos2(ghost_start_x, rect.min.y + ruler_height + 5.0),
-                                    egui::pos2(ghost_end_x, rect.max.y - 5.0),
+                                    egui::pos2(ghost_start_x, track_top + 5.0),
+                                    egui::pos2(ghost_end_x, track_top + track_height - 5.0),
                                 );
                                 painter.rect_filled(ghost_rect, 5.0, egui::Color32::from_rgba_unmultiplied(150, 150, 200, 100));
                             }
-                        }
-
-                        // The drag is released when the response is no longer being dragged but was the one being dragged.
-                        if !clip_response.dragged() && ui.input(|i| i.pointer.any_released()) {
-                            if let Some(pointer_pos) = ui.input(|i| i.pointer.hover_pos()) {
-                                let new_x = pointer_pos.x - self.drag_offset_samples as f32 * samples_to_pixels;
-                                let new_start_samples_relative = ((new_x - rect.min.x) / samples_to_pixels).round() as i64;
-
-                                let new_start_samples = new_start_samples_relative + self.view_offset_samples;
-
-                                // Clamp the new start position to be non-negative
-                                let new_start_samples = if new_start_samples < 0 { 0 } else { new_start_samples as u64 };
-
-                                self.engine_handle.send(EngineMessage::MoveClip {
-                                    clip_id: clip.id,
-                                    new_start_samples,
-                                });
-                            }
-                            self.dragging_clip = None;
                         }
                     }
                 }
             }
 
             // Draw playhead
-            let playhead_x = rect.min.x + (self.playhead_position as i64 - self.view_offset_samples) as f32 * samples_to_pixels;
+            let playhead_x = timeline_rect.min.x + (self.playhead_position as i64 - self.view_offset_samples) as f32 * samples_to_pixels;
             painter.line_segment(
-                [egui::pos2(playhead_x, rect.top()), egui::pos2(playhead_x, rect.bottom())],
+                [egui::pos2(playhead_x, timeline_rect.top()), egui::pos2(playhead_x, timeline_rect.bottom())],
                 egui::Stroke::new(2.0, egui::Color32::RED),
             );
             // --- END TIMELINE WIDGET ---

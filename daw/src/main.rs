@@ -5,6 +5,7 @@ use runtime::{
     engine::{ClipInfo, EngineMessage, UIEvent},
     start_audio_engine, AudioEngineHandle,
 };
+use std::collections::HashMap;
 
 struct MyApp {
     engine_handle: AudioEngineHandle,
@@ -17,6 +18,8 @@ struct MyApp {
     zoom: f32, // Zoom level (pixels per second)
     view_offset_samples: i64, // Horizontal scroll position in samples
     selected_clip_id: Option<u64>,
+    master_volume: f32,
+    clip_volumes: HashMap<u64, f32>,
 }
 
 impl Default for MyApp {
@@ -34,6 +37,8 @@ impl Default for MyApp {
             zoom: 50.0, // Start with 50 pixels per second
             view_offset_samples: 0,
             selected_clip_id: None,
+            master_volume: 0.0,
+            clip_volumes: HashMap::new(),
         }
     }
 }
@@ -48,6 +53,10 @@ impl eframe::App for MyApp {
                 }
                 UIEvent::ClipsUpdated(clips) => {
                     self.clips = clips;
+                }
+                UIEvent::VolumeUpdate { master, clips } => {
+                    self.master_volume = master;
+                    self.clip_volumes = clips;
                 }
             }
         }
@@ -82,6 +91,14 @@ impl eframe::App for MyApp {
                     self.engine_handle.send(EngineMessage::Stop);
                     self.is_playing = false;
                 }
+
+                ui.add_space(20.0);
+                ui.label("Master:");
+                let master_volume_clamped = self.master_volume.clamp(0.0, 1.0);
+                let meter = egui::ProgressBar::new(master_volume_clamped)
+                    .desired_width(120.0)
+                    .text(format!("{:.2}", master_volume_clamped));
+                ui.add(meter);
             });
 
             ui.separator();
@@ -231,6 +248,23 @@ impl eframe::App for MyApp {
                 if self.selected_clip_id == Some(clip.id) {
                     painter.rect_stroke(clip_rect, 5.0, egui::Stroke::new(2.0, egui::Color32::YELLOW), egui::StrokeKind::Middle);
                 }
+
+                // --- Draw Clip Volume Meter ---
+                let meter_width = 5.0;
+                let meter_rect = egui::Rect::from_min_max(
+                    egui::pos2(clip_rect.right() + 2.0, clip_rect.top()),
+                    egui::pos2(clip_rect.right() + 2.0 + meter_width, clip_rect.bottom()),
+                );
+                let clip_volume = self.clip_volumes.get(&clip.id).cloned().unwrap_or(0.0);
+                let clip_volume_clamped = clip_volume.clamp(0.0, 1.0);
+                let fill_height = meter_rect.height() * clip_volume_clamped;
+                let fill_rect = egui::Rect::from_min_size(
+                    egui::pos2(meter_rect.left(), meter_rect.bottom() - fill_height),
+                    egui::vec2(meter_rect.width(), fill_height),
+                );
+                painter.rect_filled(meter_rect, 2.0, egui::Color32::from_gray(50));
+                painter.rect_filled(fill_rect, 2.0, egui::Color32::GREEN);
+
 
                 painter.text(
                     clip_rect.left_center() + egui::vec2(5.0, 0.0),

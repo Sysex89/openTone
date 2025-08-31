@@ -41,6 +41,10 @@ pub struct ClipInfo {
 pub enum UIEvent {
     UpdatePlayhead(u64),
     ClipsUpdated(Vec<ClipInfo>),
+    VolumeUpdate {
+        master: f32,
+        clips: HashMap<u64, f32>,
+    },
 }
 
 /// A sound clip on the timeline, holding the sound data and its resampler.
@@ -261,6 +265,11 @@ impl AudioEngine {
         }
 
         if !self.timeline.is_playing {
+            // If not playing, send zero volume and return.
+            let _ = self.sender.push(UIEvent::VolumeUpdate {
+                master: 0.0,
+                clips: HashMap::new(),
+            });
             return; // Not playing, so we just output silence.
         }
 
@@ -269,8 +278,13 @@ impl AudioEngine {
         let block_start_time = self.timeline.playhead;
         let block_end_time = block_start_time + frames_to_process as u64;
 
+        let mut clip_volumes = HashMap::new();
+
         // Mix audio from all clips
         for clip in self.timeline.clips.iter_mut() {
+            let mut clip_sum_sq = 0.0;
+            let mut clip_samples_count = 0;
+
             let clip_input_len = clip.shared_data.resampler_input.get(0).map_or(0, |ch| ch.len());
             if clip.input_frames_consumed >= clip_input_len && clip.resampled_buffer.is_empty() {
                 continue; // Clip has been fully consumed.
@@ -316,10 +330,13 @@ impl AudioEngine {
                 for i in 0..frames_to_copy {
                     for ch in 0..output_channels {
                         let source_channel = if clip.resampled_buffer.len() == 1 { 0 } else { ch };
+                        let sample = clip.resampled_buffer[source_channel][clip.output_frames_consumed + i];
                         let buffer_idx = (offset_in_block + i) * output_channels + ch;
-                        data[buffer_idx] += clip.resampled_buffer[source_channel][clip.output_frames_consumed + i];
+                        data[buffer_idx] += sample;
+                        clip_sum_sq += sample * sample;
                     }
                 }
+                clip_samples_count += frames_to_copy * output_channels;
                 clip.output_frames_consumed += frames_to_copy;
                 frames_mixed_this_clip += frames_to_copy;
 
@@ -348,10 +365,13 @@ impl AudioEngine {
                         for i in 0..frames_to_copy_now {
                             for ch in 0..output_channels {
                                 let source_channel = if temp_resampler_output.len() == 1 { 0 } else { ch };
+                                let sample = temp_resampler_output[source_channel][i];
                                 let buffer_idx = (offset_in_block + frames_mixed_this_clip + i) * output_channels + ch;
-                                data[buffer_idx] += temp_resampler_output[source_channel][i];
+                                data[buffer_idx] += sample;
+                                clip_sum_sq += sample * sample;
                             }
                         }
+                        clip_samples_count += frames_to_copy_now * output_channels;
 
                         if output_written > frames_to_copy_now {
                             let leftover_frames = output_written - frames_to_copy_now;
@@ -366,13 +386,28 @@ impl AudioEngine {
                     }
                 }
             }
+
+            if clip_samples_count > 0 {
+                let rms = (clip_sum_sq / clip_samples_count as f32).sqrt();
+                clip_volumes.insert(clip.id, rms);
+            }
         }
+
+        // Calculate master volume
+        let mut master_sum_sq = 0.0;
+        for sample in data.iter() {
+            master_sum_sq += sample * sample;
+        }
+        let master_rms = (master_sum_sq / data.len() as f32).sqrt();
 
         self.timeline.playhead += frames_to_process as u64;
 
-        // After processing, send the new playhead position back to the UI.
-        // Use `try_send` to avoid blocking the audio thread if the buffer is full.
+        // After processing, send the new playhead position and volume levels back to the UI.
         let _ = self.sender.push(UIEvent::UpdatePlayhead(self.timeline.playhead));
+        let _ = self.sender.push(UIEvent::VolumeUpdate {
+            master: master_rms,
+            clips: clip_volumes,
+        });
     }
 
     fn send_clips_update(&mut self) {

@@ -39,7 +39,7 @@ impl DawApp {
             sample_rate: engine_handle.sample_rate,
             engine_handle,
             imported_assets: Vec::new(),
-            tracks: Vec::new(),
+            tracks: vec![TrackInfo { id: 0, clips: Vec::new() }], // Start with one track
             playhead_position: 0,
             zoom: 100.0,
             view_offset_samples: 0,
@@ -104,31 +104,34 @@ impl eframe::App for DawApp {
                 let file_name = asset_id.split(|c| c == '/' || c == '\\').last().unwrap_or("");
                 let label_text = file_name.trim_end_matches(".wav");
 
-                let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 40.0), egui::Sense::click_and_drag());
+                let item_id = ui.id().with(asset_id);
+                let response = ui.dnd_drag_source(item_id, Arc::new(asset_id.clone()), |ui| {
+                    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 40.0), egui::Sense::click());
+                    let is_selected = self.selected_asset_id.as_ref() == Some(asset_id);
+
+                    let color = color_from_string(asset_id);
+                    ui.painter().rect_filled(rect, 5.0, color);
+                    if is_selected {
+                        ui.painter().rect_stroke(rect, 5.0, egui::Stroke::new(2.0, egui::Color32::YELLOW), egui::StrokeKind::Middle);
+                    }
+
+                    ui.painter().text(
+                        rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        label_text,
+                        egui::FontId::proportional(14.0),
+                        egui::Color32::WHITE,
+                    );
+                }).response;
 
                 if response.clicked() {
-                    self.selected_asset_id = Some(asset_id.clone());
-                    self.selected_clip_id = None;
+                    if self.selected_asset_id.as_ref() == Some(asset_id) {
+                        self.selected_asset_id = None; // Deselect if clicking the same item
+                    } else {
+                        self.selected_asset_id = Some(asset_id.clone());
+                        self.selected_clip_id = None;
+                    }
                 }
-
-                let is_selected = self.selected_asset_id.as_ref() == Some(asset_id);
-
-                let color = color_from_string(asset_id);
-                ui.painter().rect_filled(rect, 5.0, color);
-                if is_selected {
-                    ui.painter().rect_stroke(rect, 5.0, egui::Stroke::new(2.0, egui::Color32::YELLOW), egui::StrokeKind::Middle);
-                }
-
-                ui.painter().text(
-                    rect.center(),
-                    egui::Align2::CENTER_CENTER,
-                    label_text,
-                    egui::FontId::proportional(14.0),
-                    egui::Color32::WHITE,
-                );
-
-                // Use the response to sense the drag and set the payload
-                response.dnd_set_drag_payload(asset_id.clone());
             }
         });
 
@@ -168,7 +171,7 @@ impl eframe::App for DawApp {
 
             // --- Handle Drop Zone ---
             let timeline_frame = egui::Frame::default().inner_margin(0.0);
-            let (_, dropped_payload) = ui.dnd_drop_zone::<String, ()>(timeline_frame, |ui| {
+            let (response, dropped_payload) = ui.dnd_drop_zone::<Arc<String>, ()>(timeline_frame, |ui| {
                 // We must allocate the space for the timeline inside the drop zone
                 let inner_response = ui.allocate_response(timeline_rect.size(), egui::Sense::hover());
 
@@ -177,7 +180,7 @@ impl eframe::App for DawApp {
                 ui.painter().rect_filled(timeline_rect, 0.0, egui::Color32::from_gray(40));
 
                 // Visual cue for dropping
-                if inner_response.dnd_hover_payload::<String>().is_some() {
+                if inner_response.dnd_hover_payload::<Arc<String>>().is_some() {
                     ui.painter().rect_filled(timeline_rect, 0.0, egui::Color32::from_rgba_unmultiplied(80, 100, 80, 128));
                 }
 
@@ -367,23 +370,29 @@ impl eframe::App for DawApp {
             });
 
             // After the drop zone is drawn, check if a payload was dropped this frame.
-            if let Some(asset_id) = dropped_payload {
+            if let Some(asset_id_arc) = dropped_payload {
+                println!("[Debug] Drop detected! Payload: {:?}", asset_id_arc);
                 // A drop happened. `dnd_drop_zone` doesn't give us the pointer position directly,
                 // so we get it from the input state.
                 if let Some(pos) = ui.input(|i| i.pointer.hover_pos()) {
+                    println!("[Debug] Drop position: {:?}", pos);
+                    // Use the rect from the drop zone's response for the calculation
+                    let drop_zone_rect = response.response.rect;
                     // Determine which track was dropped on
-                    let track_idx = ((pos.y - timeline_rect.top()) / track_height).floor() as usize;
+                    let track_idx = ((pos.y - drop_zone_rect.top()) / track_height).floor() as usize;
+                    println!("[Debug] Checking drop condition: track_idx={}, self.tracks.len()={}", track_idx, self.tracks.len());
                     if track_idx < self.tracks.len() {
                         let track_id = self.tracks[track_idx].id;
 
                         // Determine start time
                         let samples_per_pixel = self.sample_rate as f32 / self.zoom;
-                        let x_in_widget = pos.x - timeline_rect.min.x;
+                        let x_in_widget = pos.x - drop_zone_rect.min.x;
                         let start_samples = self.view_offset_samples as f64 + (x_in_widget * samples_per_pixel) as f64;
 
+                        println!("[Debug] Sending LoadSound: track_id={}, asset_id={}, start_samples={}", track_id, asset_id_arc, start_samples);
                         self.engine_handle.send(EngineMessage::LoadSound {
                             track_id,
-                            asset_id: asset_id.to_string(),
+                            asset_id: asset_id_arc.to_string(),
                             start_samples: start_samples as u64,
                         });
                     }

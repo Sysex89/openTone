@@ -28,6 +28,7 @@ struct DawApp {
     zoom: f32, // pixels per second
     view_offset_samples: i64,
     selected_clip_id: Option<u64>,
+    selected_asset_id: Option<String>,
     dragging_clip: Option<(u64, egui::Vec2)>,
     clip_volumes: HashMap<u64, f32>,
 }
@@ -43,6 +44,7 @@ impl DawApp {
             zoom: 100.0,
             view_offset_samples: 0,
             selected_clip_id: None,
+            selected_asset_id: None,
             dragging_clip: None,
             clip_volumes: HashMap::new(),
         }
@@ -69,6 +71,21 @@ impl eframe::App for DawApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.handle_engine_events();
 
+        egui::TopBottomPanel::bottom("status_panel").show(ctx, |ui| {
+            let mut selected_path = "No clip selected".to_string();
+            if let Some(asset_id) = &self.selected_asset_id {
+                selected_path = asset_id.clone();
+            } else if let Some(clip_id) = self.selected_clip_id {
+                for track in &self.tracks {
+                    if let Some(clip) = track.clips.iter().find(|c| c.id == clip_id) {
+                        selected_path = clip.asset_id.clone();
+                        break;
+                    }
+                }
+            }
+            ui.label(selected_path);
+        });
+
         egui::SidePanel::left("side_panel").show(ctx, |ui| {
             ui.heading("Assets");
 
@@ -84,12 +101,34 @@ impl eframe::App for DawApp {
             ui.separator();
 
             for asset_id in &self.imported_assets {
-                let file_name = asset_id.split('/').last().unwrap_or("");
-                
-                // This is the source of the drag. The payload is an Arc<String>.
-                ui.dnd_drag_source(ui.id().with(asset_id), asset_id.clone(), |ui| {
-                    ui.label(file_name);
-                });
+                let file_name = asset_id.split(|c| c == '/' || c == '\\').last().unwrap_or("");
+                let label_text = file_name.trim_end_matches(".wav");
+
+                let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 40.0), egui::Sense::click_and_drag());
+
+                if response.clicked() {
+                    self.selected_asset_id = Some(asset_id.clone());
+                    self.selected_clip_id = None;
+                }
+
+                let is_selected = self.selected_asset_id.as_ref() == Some(asset_id);
+
+                let color = color_from_string(asset_id);
+                ui.painter().rect_filled(rect, 5.0, color);
+                if is_selected {
+                    ui.painter().rect_stroke(rect, 5.0, egui::Stroke::new(2.0, egui::Color32::YELLOW), egui::StrokeKind::Middle);
+                }
+
+                ui.painter().text(
+                    rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    label_text,
+                    egui::FontId::proportional(14.0),
+                    egui::Color32::WHITE,
+                );
+
+                // Use the response to sense the drag and set the payload
+                response.dnd_set_drag_payload(asset_id.clone());
             }
         });
 
@@ -256,6 +295,7 @@ impl eframe::App for DawApp {
 
                         if clip_response.is_pointer_button_down_on() {
                             self.selected_clip_id = Some(clip.id);
+                            self.selected_asset_id = None;
                         }
 
                         if clip_response.drag_started() {
@@ -375,4 +415,19 @@ fn format_time_ruler(time_seconds: f64) -> String {
     } else {
         format!("{:.1}", seconds)
     }
+}
+
+fn color_from_string(s: &str) -> egui::Color32 {
+    use std::hash::{Hash, Hasher};
+    use std::collections::hash_map::DefaultHasher;
+
+    let mut hasher = DefaultHasher::new();
+    s.hash(&mut hasher);
+    let hash = hasher.finish();
+
+    let r = (hash >> 16) as u8;
+    let g = (hash >> 8) as u8;
+    let b = hash as u8;
+
+    egui::Color32::from_rgb(r.saturating_add(50), g.saturating_add(50), b.saturating_add(50))
 }

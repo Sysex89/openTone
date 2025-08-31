@@ -418,6 +418,7 @@ impl AudioEngine {
                 ClipInfo {
                     id: clip.id,
                     track_id: clip.track_id,
+                    asset_id: clip.asset_id.clone(),
                     name: clip.shared_data.source.get_name().to_string(),
                     start_time_samples: clip.start_time_samples,
                     length_samples: clip_output_len,

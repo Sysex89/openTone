@@ -12,6 +12,7 @@ use engine::{AudioEngine, EngineMessage, UIEvent};
 pub struct ClipInfo {
     pub id: u64,
     pub track_id: u64,
+    pub asset_id: String,
     pub name: String,
     pub start_time_samples: u64,
     pub length_samples: u64,

@@ -7,3 +7,4 @@ edition = "2024"
 egui = "0.32.1"
 eframe = "0.32.1"
 runtime = { path = "../runtime" }
+anyhow = "1.0"

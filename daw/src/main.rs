@@ -2,7 +2,7 @@
 
 use eframe::egui;
 use runtime::{
-    engine::{ClipInfo, EngineMessage, UIEvent, TrackInfo},
+    engine::{EngineMessage, TrackInfo, UIEvent},
     start_audio_engine, AudioEngineHandle,
 };
 use std::collections::HashMap;
@@ -84,7 +84,10 @@ impl eframe::App for MyApp {
                 if ui.button("Load Sound").clicked() {
                     // Load sound to the first track for now
                     if let Some(first_track) = self.tracks.first() {
-                        self.engine_handle.send(EngineMessage::LoadSound { track_id: first_track.id });
+                        self.engine_handle.send(EngineMessage::LoadSound {
+                            track_id: first_track.id,
+                            asset_id: "./resources/cello.wav".to_string(),
+                        });
                     }
                 }
 

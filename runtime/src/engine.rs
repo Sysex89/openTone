@@ -4,6 +4,11 @@ use ringbuf::{HeapConsumer, HeapProducer};
 use rubato::{Resampler, SincFixedIn, SincInterpolationParameters, SincInterpolationType};
 use std::collections::HashMap;
 use std::sync::Arc;
+use anyhow;
+
+
+/// A unique identifier for a loaded sound asset.
+type AssetId = String;
 
 /// Data that can be shared between multiple clips using the same audio source.
 struct SharedClipData {
@@ -12,13 +17,53 @@ struct SharedClipData {
     resampler_input: Vec<Vec<f32>>,
 }
 
+/// Manages loading and storing of shared audio data.
+struct AssetManager {
+    assets: HashMap<AssetId, Arc<SharedClipData>>,
+}
+
+impl AssetManager {
+    fn new() -> Self {
+        Self { assets: HashMap::new() }
+    }
+
+    fn get_or_load(&mut self, asset_id: &AssetId) -> Result<Arc<SharedClipData>, anyhow::Error> {
+        if let Some(data) = self.assets.get(asset_id) {
+            return Ok(data.clone());
+        }
+
+        let mut source = SoundSource::from_wav(asset_id).map_err(|e| anyhow::anyhow!(e))?;
+        source.load().map_err(|e| anyhow::anyhow!(e))?;
+
+        let source_channels = source.get_format().channels as usize;
+        let samples_i16 = source.get_samples().ok_or_else(|| anyhow::anyhow!("Failed to get samples"))?;
+        let samples_f32: Vec<f32> = samples_i16.iter().map(|&s| s as f32 / i16::MAX as f32).collect();
+
+        let mut resampler_input = Vec::with_capacity(source_channels);
+        for i in 0..source_channels {
+            resampler_input.push(
+                samples_f32
+                    .iter()
+                    .skip(i)
+                    .step_by(source_channels)
+                    .cloned()
+                    .collect(),
+            );
+        }
+
+        let shared_data = Arc::new(SharedClipData { source, resampler_input });
+        self.assets.insert(asset_id.clone(), shared_data.clone());
+        Ok(shared_data)
+    }
+}
+
 /// Messages sent from the UI thread to the audio engine.
 #[derive(Debug)]
 pub enum EngineMessage {
     Play,
     Pause,
     Stop,
-    LoadSound { track_id: u64 }, // Path is now implicit for simplicity, can be changed
+    LoadSound { track_id: u64, asset_id: AssetId },
     AddTrack,
     MoveClip {
         clip_id: u64,
@@ -60,7 +105,8 @@ pub enum UIEvent {
 /// A sound clip on the timeline, holding the sound data and its resampler.
 struct SoundClip {
     id: u64,
-    track_id: u64, // Keep track of which track this clip belongs to
+    track_id: u64,
+    asset_id: AssetId,
     shared_data: Arc<SharedClipData>,
     start_time_samples: u64,
     // Each clip has its own resampler to convert its audio to the engine's sample rate.
@@ -79,7 +125,7 @@ struct SoundClip {
 pub struct AudioEngine {
     receiver: HeapConsumer<EngineMessage>,
     sender: HeapProducer<UIEvent>,
-    sound_sources: HashMap<String, Arc<SharedClipData>>,
+    asset_manager: AssetManager,
     timeline: Timeline,
 }
 
@@ -109,7 +155,7 @@ impl AudioEngine {
         Self {
             receiver,
             sender,
-            sound_sources: HashMap::new(),
+            asset_manager: AssetManager::new(),
             timeline: Timeline {
                 tracks: vec![Track { id: 0, clips: Vec::new() }], // Start with one track
                 track_id_counter: 1,
@@ -171,73 +217,50 @@ impl AudioEngine {
                     self.timeline.track_id_counter += 1;
                     needs_clip_update = true;
                 }
-                EngineMessage::LoadSound { track_id } => {
-                    let path = "./resources/cello.wav".to_string(); // Hardcoded for now
-                    if !self.sound_sources.contains_key(&path) {
-                        let mut source = SoundSource::from_wav(&path).unwrap();
-                        source.load().unwrap();
-                        
-                        // This expensive processing now happens only ONCE per sound source.
-                        let source_channels = source.get_format().channels as usize;
-                        let samples_i16 = source.get_samples().unwrap();
-                        let samples_f32: Vec<f32> =
-                            samples_i16.iter().map(|&s| s as f32 / i16::MAX as f32).collect();
-                        
-                        let mut resampler_input = Vec::with_capacity(source_channels);
-                        for i in 0..source_channels {
-                            resampler_input.push(
-                                samples_f32
-                                    .iter()
-                                    .skip(i)
-                                    .step_by(source_channels)
-                                    .cloned()
-                                    .collect(),
-                            );
+                EngineMessage::LoadSound { track_id, asset_id } => {
+                    match self.asset_manager.get_or_load(&asset_id) {
+                        Ok(shared_data) => {
+                            let source_rate = shared_data.source.get_format().sample_rate;
+                            let target_rate = self.timeline.sample_rate;
+                            let source_channels = shared_data.source.get_format().channels as usize;
+
+                            let resampler = SincFixedIn::<f32>::new(
+                                target_rate as f64 / source_rate as f64,
+                                2.0,
+                                SincInterpolationParameters {
+                                    sinc_len: 256,
+                                    f_cutoff: 0.95,
+                                    interpolation: SincInterpolationType::Linear,
+                                    oversampling_factor: 256,
+                                    window: rubato::WindowFunction::BlackmanHarris2,
+                                },
+                                1024,
+                                source_channels,
+                            ).unwrap();
+
+                            let start_time_samples = self.timeline.playhead;
+                            let new_id = self.timeline.clip_id_counter;
+                            self.timeline.clip_id_counter += 1;
+
+                            if let Some(track) = self.timeline.tracks.iter_mut().find(|t| t.id == track_id) {
+                                track.clips.push(SoundClip {
+                                    id: new_id,
+                                    track_id,
+                                    asset_id: asset_id.clone(),
+                                    shared_data,
+                                    start_time_samples,
+                                    resampler,
+                                    resampled_buffer: Vec::new(),
+                                    input_frames_consumed: 0,
+                                    output_frames_consumed: 0,
+                                });
+                            }
+                            needs_clip_update = true;
                         }
-
-                        let shared_data = Arc::new(SharedClipData { source, resampler_input });
-                        self.sound_sources.insert(path.clone(), shared_data);
+                        Err(e) => {
+                            eprintln!("Error loading sound: {}", e);
+                        }
                     }
-                    let shared_data = self.sound_sources.get(&path).unwrap().clone();
-
-                    let source_rate = shared_data.source.get_format().sample_rate;
-                    let target_rate = self.timeline.sample_rate;
-                    let source_channels = shared_data.source.get_format().channels as usize;
-                    let ratio = target_rate as f64 / source_rate as f64;
-
-                    let resampler = SincFixedIn::<f32>::new(
-                        ratio,
-                        2.0, // Sinc len, not critical for now
-                        SincInterpolationParameters {
-                            sinc_len: 256,
-                            f_cutoff: 0.95,
-                            interpolation: SincInterpolationType::Linear,
-                            oversampling_factor: 256,
-                            window: rubato::WindowFunction::BlackmanHarris2,
-                        },
-                        1024, // Chunk size, can be tuned
-                        source_channels,
-                    )
-                    .unwrap();
-
-                    let start_time_samples = self.timeline.playhead;
-                    let new_id = self.timeline.clip_id_counter;
-                    self.timeline.clip_id_counter += 1;
-
-                    if let Some(track) = self.timeline.tracks.iter_mut().find(|t| t.id == track_id) {
-                        track.clips.push(SoundClip {
-                            id: new_id,
-                            track_id,
-                            shared_data,
-                            start_time_samples,
-                            resampler,
-                            resampled_buffer: Vec::new(), // Initially empty
-                            input_frames_consumed: 0,
-                            output_frames_consumed: 0,
-                        });
-                    }
-
-                    needs_clip_update = true;
                 }
                 EngineMessage::MoveClip { clip_id, new_start_samples, new_track_id } => {
                     let mut clip_to_move = None;

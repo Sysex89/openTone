@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use eframe::egui;
 use runtime::{
     engine::{EngineMessage, UIEvent},
-    AudioEngineHandle, ClipInfo, TrackInfo,
+    AudioEngineHandle, ClipInfo, LayerInfo,
 };
 use std::sync::Arc;
 
@@ -22,7 +22,7 @@ fn main() -> eframe::Result<()> {
 struct DawApp {
     engine_handle: AudioEngineHandle,
     imported_assets: Vec<String>,
-    tracks: Vec<TrackInfo>,
+    tracks: Vec<LayerInfo>,
     playhead_position: u64,
     sample_rate: u32,
     zoom: f32, // pixels per second
@@ -39,7 +39,7 @@ impl DawApp {
             sample_rate: engine_handle.sample_rate,
             engine_handle,
             imported_assets: Vec::new(),
-            tracks: vec![TrackInfo { id: 0, clips: Vec::new() }], // Start with one track
+            tracks: vec![LayerInfo { id: 0, clips: Vec::new() }], // Start with one track
             playhead_position: 0,
             zoom: 100.0,
             view_offset_samples: 0,
@@ -56,7 +56,7 @@ impl DawApp {
                 UIEvent::UpdatePlayhead(position) => {
                     self.playhead_position = position;
                 }
-                UIEvent::TimelineUpdated(tracks) => {
+                UIEvent::CueUpdated(tracks) => {
                     self.tracks = tracks;
                 }
                 UIEvent::VolumeUpdate { clips, .. } => {
@@ -138,7 +138,7 @@ impl eframe::App for DawApp {
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.horizontal(|ui| {
                 if ui.button("Add Track").clicked() {
-                    self.engine_handle.send(EngineMessage::AddTrack);
+                    self.engine_handle.send(EngineMessage::AddLayer);
                 }
                 let play_pause_text = if self.engine_handle.is_playing() { "Pause" } else { "Play" };
                 if ui.button(play_pause_text).clicked() {
@@ -353,7 +353,7 @@ impl eframe::App for DawApp {
                                 self.engine_handle.send(EngineMessage::MoveClip {
                                     clip_id: dragged_clip_id,
                                     new_start_samples,
-                                    new_track_id: self.tracks[new_track_idx].id,
+                                    new_layer_id: self.tracks[new_track_idx].id,
                                 });
                                 self.dragging_clip = None;
                             }
@@ -391,7 +391,7 @@ impl eframe::App for DawApp {
 
                         println!("[Debug] Sending LoadSound: track_id={}, asset_id={}, start_samples={}", track_id, asset_id_arc, start_samples);
                         self.engine_handle.send(EngineMessage::LoadSound {
-                            track_id,
+                            layer_id: track_id,
                             asset_id: asset_id_arc.to_string(),
                             start_samples: start_samples as u64,
                         });

@@ -11,16 +11,16 @@ use engine::{AudioEngine, EngineMessage, UIEvent};
 #[derive(Debug, Clone)]
 pub struct ClipInfo {
     pub id: u64,
-    pub track_id: u64,
+    pub layer_id: u64,
     pub asset_id: String,
     pub name: String,
     pub start_time_samples: u64,
     pub length_samples: u64,
 }
 
-/// Information about a track, sent to the UI for rendering.
+/// Information about a layer, sent to the UI for rendering.
 #[derive(Debug, Clone)]
-pub struct TrackInfo {
+pub struct LayerInfo {
     pub id: u64,
     pub clips: Vec<ClipInfo>,
 }

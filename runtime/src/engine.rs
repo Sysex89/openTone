@@ -8,23 +8,23 @@ use rubato::{
 };
 
 use crate::asset_manager::{AssetId, AssetManager, SharedClipData};
-use crate::{ClipInfo, TrackInfo};
+use crate::{ClipInfo, LayerInfo};
 
 #[derive(Debug, Clone)]
 pub enum UIEvent {
     UpdatePlayhead(u64),
-    TimelineUpdated(Vec<TrackInfo>),
+    CueUpdated(Vec<LayerInfo>),
     VolumeUpdate {
         master: f32,
         clips: HashMap<u64, f32>,
-        tracks: HashMap<u64, f32>, // Add track-level volumes
+        layers: HashMap<u64, f32>, // Add layer-level volumes
     },
 }
 
-/// A sound clip on the timeline, holding the sound data and its resampler.
+/// A sound clip on the cue, holding the sound data and its resampler.
 struct SoundClip {
     id: u64,
-    track_id: u64,
+    layer_id: u64,
     asset_id: AssetId,
     shared_data: Arc<SharedClipData>,
     start_time_samples: u64,
@@ -45,20 +45,20 @@ pub struct AudioEngine {
     receiver: HeapConsumer<EngineMessage>,
     sender: HeapProducer<UIEvent>,
     asset_manager: AssetManager,
-    timeline: Timeline,
+    cue: Cue,
 }
 
-/// Represents a single track in the project.
-struct Track {
+/// Represents a single layer in the project.
+struct Layer {
     id: u64,
     clips: Vec<SoundClip>,
-    // Future: Add track-specific properties like volume, pan, name, etc.
+    // Future: Add layer-specific properties like volume, pan, name, etc.
 }
 
-/// Represents the project's timeline, containing all audio data and playback state.
-struct Timeline {
-    tracks: Vec<Track>,
-    track_id_counter: u64,
+/// Represents a cue, containing all audio data and playback state.
+struct Cue {
+    layers: Vec<Layer>,
+    layer_id_counter: u64,
     clip_id_counter: u64,
     playhead: u64, // Position in samples
     is_playing: bool,
@@ -75,9 +75,9 @@ impl AudioEngine {
             receiver,
             sender,
             asset_manager: AssetManager::new(),
-            timeline: Timeline {
-                tracks: vec![Track { id: 0, clips: Vec::new() }], // Start with one track
-                track_id_counter: 1,
+            cue: Cue {
+                layers: vec![Layer { id: 0, clips: Vec::new() }], // Start with one layer
+                layer_id_counter: 1,
                 clip_id_counter: 0,
                 playhead: 0,
                 is_playing: false,
@@ -116,13 +116,13 @@ impl AudioEngine {
         let mut needs_clip_update = false;
         while let Some(message) = self.receiver.pop() {
             match message {
-                EngineMessage::Play => self.timeline.is_playing = true,
-                EngineMessage::Pause => self.timeline.is_playing = false,
+                EngineMessage::Play => self.cue.is_playing = true,
+                EngineMessage::Pause => self.cue.is_playing = false,
                 EngineMessage::Stop => {
-                    self.timeline.is_playing = false;
-                    self.timeline.playhead = 0;
-                    for track in self.timeline.tracks.iter_mut() {
-                        for clip in track.clips.iter_mut() {
+                    self.cue.is_playing = false;
+                    self.cue.playhead = 0;
+                    for layer in self.cue.layers.iter_mut() {
+                        for clip in layer.clips.iter_mut() {
                             clip.input_frames_consumed = 0;
                             clip.output_frames_consumed = 0;
                             clip.resampled_buffer.iter_mut().for_each(|ch| ch.clear());
@@ -130,17 +130,17 @@ impl AudioEngine {
                     }
                     needs_clip_update = true;
                 }
-                EngineMessage::AddTrack => {
-                    let new_id = self.timeline.track_id_counter;
-                    self.timeline.tracks.push(Track { id: new_id, clips: Vec::new() });
-                    self.timeline.track_id_counter += 1;
+                EngineMessage::AddLayer => {
+                    let new_id = self.cue.layer_id_counter;
+                    self.cue.layers.push(Layer { id: new_id, clips: Vec::new() });
+                    self.cue.layer_id_counter += 1;
                     needs_clip_update = true;
                 }
-                EngineMessage::LoadSound { track_id, asset_id, start_samples } => {
+                EngineMessage::LoadSound { layer_id, asset_id, start_samples } => {
                     match self.asset_manager.get_or_load(&asset_id) {
                         Ok(shared_data) => {
                             let source_rate = shared_data.source.get_format().sample_rate;
-                            let target_rate = self.timeline.sample_rate;
+                            let target_rate = self.cue.sample_rate;
                             let source_channels = shared_data.source.get_format().channels as usize;
 
                             let resampler = SincFixedIn::<f32>::new(
@@ -157,13 +157,13 @@ impl AudioEngine {
                                 source_channels,
                             ).unwrap();
 
-                            let new_id = self.timeline.clip_id_counter;
-                            self.timeline.clip_id_counter += 1;
+                            let new_id = self.cue.clip_id_counter;
+                            self.cue.clip_id_counter += 1;
 
-                            if let Some(track) = self.timeline.tracks.iter_mut().find(|t| t.id == track_id) {
-                                track.clips.push(SoundClip {
+                            if let Some(layer) = self.cue.layers.iter_mut().find(|t| t.id == layer_id) {
+                                layer.clips.push(SoundClip {
                                     id: new_id,
-                                    track_id,
+                                    layer_id,
                                     asset_id: asset_id.clone(),
                                     shared_data,
                                     start_time_samples: start_samples,
@@ -180,36 +180,36 @@ impl AudioEngine {
                         }
                     }
                 }
-                EngineMessage::MoveClip { clip_id, new_start_samples, new_track_id } => {
+                EngineMessage::MoveClip { clip_id, new_start_samples, new_layer_id } => {
                     let mut clip_to_move = None;
-                    // Find and remove the clip from its old track
-                    for track in self.timeline.tracks.iter_mut() {
-                        if let Some(index) = track.clips.iter().position(|c| c.id == clip_id) {
-                            clip_to_move = Some(track.clips.remove(index));
+                    // Find and remove the clip from its old layer
+                    for layer in self.cue.layers.iter_mut() {
+                        if let Some(index) = layer.clips.iter().position(|c| c.id == clip_id) {
+                            clip_to_move = Some(layer.clips.remove(index));
                             break;
                         }
                     }
 
-                    // Add the clip to its new track
+                    // Add the clip to its new layer
                     if let Some(mut clip) = clip_to_move {
-                        if let Some(new_track) = self.timeline.tracks.iter_mut().find(|t| t.id == new_track_id) {
+                        if let Some(new_layer) = self.cue.layers.iter_mut().find(|t| t.id == new_layer_id) {
                             clip.start_time_samples = new_start_samples;
-                            clip.track_id = new_track_id;
-                            new_track.clips.push(clip);
+                            clip.layer_id = new_layer_id;
+                            new_layer.clips.push(clip);
                         }
                     }
                     needs_clip_update = true;
                 }
                 EngineMessage::Seek(position) => {
-                    self.timeline.playhead = position;
-                    for track in self.timeline.tracks.iter_mut() {
-                        for clip in track.clips.iter_mut() {
+                    self.cue.playhead = position;
+                    for layer in self.cue.layers.iter_mut() {
+                        for clip in layer.clips.iter_mut() {
                             // Reset transient state for all clips
                             clip.output_frames_consumed = 0;
                             clip.resampled_buffer.iter_mut().for_each(|ch| ch.clear());
 
                             let source_rate = clip.shared_data.source.get_format().sample_rate;
-                            let target_rate = self.timeline.sample_rate;
+                            let target_rate = self.cue.sample_rate;
                             let ratio = target_rate as f64 / source_rate as f64;
                             
                             let clip_input_len = clip.shared_data.resampler_input.get(0).map_or(0, |ch| ch.len());
@@ -230,11 +230,11 @@ impl AudioEngine {
                         }
                     }
                     // Send an update to the UI so the playhead visually updates immediately
-                    let _ = self.sender.push(UIEvent::UpdatePlayhead(self.timeline.playhead));
+                    let _ = self.sender.push(UIEvent::UpdatePlayhead(self.cue.playhead));
                 }
                 EngineMessage::DeleteClip(clip_id) => {
-                    for track in self.timeline.tracks.iter_mut() {
-                        track.clips.retain(|c| c.id != clip_id);
+                    for layer in self.cue.layers.iter_mut() {
+                        layer.clips.retain(|c| c.id != clip_id);
                     }
                     needs_clip_update = true;
                 }
@@ -250,30 +250,30 @@ impl AudioEngine {
             *sample = 0.0;
         }
 
-        if !self.timeline.is_playing {
+        if !self.cue.is_playing {
             // If not playing, send zero volume and return.
             let _ = self.sender.push(UIEvent::VolumeUpdate {
                 master: 0.0,
                 clips: HashMap::new(),
-                tracks: HashMap::new(),
+                layers: HashMap::new(),
             });
             return; // Not playing, so we just output silence.
         }
 
         let output_channels = 2; // Assuming stereo output for the engine
         let frames_to_process = data.len() / output_channels;
-        let block_start_time = self.timeline.playhead;
+        let block_start_time = self.cue.playhead;
         let block_end_time = block_start_time + frames_to_process as u64;
 
         let mut clip_volumes = HashMap::new();
-        let mut track_volumes = HashMap::new();
+        let mut layer_volumes = HashMap::new();
 
-        // Mix audio from all tracks and clips
-        for track in self.timeline.tracks.iter_mut() {
-            let track_sum_sq = 0.0;
-            let track_samples_count = 0;
+        // Mix audio from all layers and clips
+        for layer in self.cue.layers.iter_mut() {
+            let layer_sum_sq = 0.0;
+            let layer_samples_count = 0;
 
-            for clip in track.clips.iter_mut() {
+            for clip in layer.clips.iter_mut() {
                 let mut clip_sum_sq = 0.0;
                 let mut clip_samples_count = 0;
 
@@ -283,7 +283,7 @@ impl AudioEngine {
                 }
 
                 // Determine the clip's time range in output samples.
-                let ratio = clip.shared_data.source.get_format().sample_rate as f64 / self.timeline.sample_rate as f64;
+                let ratio = clip.shared_data.source.get_format().sample_rate as f64 / self.cue.sample_rate as f64;
                 let clip_output_len = (clip_input_len as f64 / ratio).ceil() as u64;
                 let clip_start_time = clip.start_time_samples;
                 let clip_end_time = clip_start_time + clip_output_len;
@@ -385,9 +385,9 @@ impl AudioEngine {
                 }
             }
 
-            if track_samples_count > 0 {
-                let rms = (track_sum_sq / track_samples_count as f32).sqrt();
-                track_volumes.insert(track.id, rms);
+            if layer_samples_count > 0 {
+                let rms = (layer_sum_sq / layer_samples_count as f32).sqrt();
+                layer_volumes.insert(layer.id, rms);
             }
         }
 
@@ -398,38 +398,38 @@ impl AudioEngine {
         }
         let master_rms = (master_sum_sq / data.len() as f32).sqrt();
 
-        self.timeline.playhead += frames_to_process as u64;
+        self.cue.playhead += frames_to_process as u64;
 
         // After processing, send updates
-        let _ = self.sender.push(UIEvent::UpdatePlayhead(self.timeline.playhead));
+        let _ = self.sender.push(UIEvent::UpdatePlayhead(self.cue.playhead));
         let _ = self.sender.push(UIEvent::VolumeUpdate {
             master: master_rms,
             clips: clip_volumes,
-            tracks: track_volumes,
+            layers: layer_volumes,
         });
     }
 
     fn send_clips_update(&mut self) {
-        let tracks_info: Vec<TrackInfo> = self.timeline.tracks.iter().map(|track| {
-            let clips_info = track.clips.iter().map(|clip| {
+        let layers_info: Vec<LayerInfo> = self.cue.layers.iter().map(|layer| {
+            let clips_info = layer.clips.iter().map(|clip| {
                 let clip_input_len = clip.shared_data.resampler_input.get(0).map_or(0, |ch| ch.len());
-                let ratio = clip.shared_data.source.get_format().sample_rate as f64 / self.timeline.sample_rate as f64;
+                let ratio = clip.shared_data.source.get_format().sample_rate as f64 / self.cue.sample_rate as f64;
                 let clip_output_len = (clip_input_len as f64 / ratio).ceil() as u64;
                 ClipInfo {
                     id: clip.id,
-                    track_id: clip.track_id,
+                    layer_id: clip.layer_id,
                     asset_id: clip.asset_id.clone(),
                     name: clip.shared_data.source.get_name().to_string(),
                     start_time_samples: clip.start_time_samples,
                     length_samples: clip_output_len,
                 }
             }).collect();
-            TrackInfo {
-                id: track.id,
+            LayerInfo {
+                id: layer.id,
                 clips: clips_info,
             }
         }).collect();
-        let _ = self.sender.push(UIEvent::TimelineUpdated(tracks_info));
+        let _ = self.sender.push(UIEvent::CueUpdated(layers_info));
     }
 }
 
@@ -438,16 +438,16 @@ pub enum EngineMessage {
     Play,
     Pause,
     Stop,
-    AddTrack,
+    AddLayer,
     LoadSound {
-        track_id: u64,
+        layer_id: u64,
         asset_id: String,
         start_samples: u64,
     },
     MoveClip {
         clip_id: u64,
         new_start_samples: u64,
-        new_track_id: u64,
+        new_layer_id: u64,
     },
     Seek(u64),
     DeleteClip(u64),

@@ -1,0 +1,397 @@
+use std::sync::Arc;
+use eframe::egui;
+use crate::{
+    AudioEngineHandle,
+    state::DawState,
+    handlers::{selection::SelectionHandler, drag_drop::DragDropHandler},
+    ui::context_menu::ContextMenu,
+    utils::time_format::*,
+    utils::colors::*,
+    utils::coordinates::*,
+};
+
+/// Main timeline widget containing tracks, elements, and clips
+pub struct Timeline;
+
+impl Timeline {
+    pub fn show(
+        state: &mut DawState,
+        engine_handle: &mut AudioEngineHandle,
+        ui: &mut egui::Ui,
+    ) -> egui::Response {
+        let timeline_height = (state.config.track_height * state.tracks.len() as f32)
+            .max(state.config.track_height);
+
+        let (timeline_rect, _) = ui.allocate_exact_size(
+            egui::Vec2::new(ui.available_width(), timeline_height),
+            egui::Sense::click(),
+        );
+
+        let timeline_frame = egui::Frame::default().inner_margin(0.0);
+        let (response, dropped_payload) = ui.dnd_drop_zone::<Arc<String>, ()>(
+            timeline_frame,
+            |ui| { Self::draw_timeline_content(state, engine_handle, ui, timeline_rect); }
+        );
+
+        // Handle dropped assets
+        if let Some(asset_id_arc) = dropped_payload {
+            if let Some(pos) = ui.input(|i| i.pointer.hover_pos()) {
+                DragDropHandler::handle_asset_drop(
+                    state,
+                    engine_handle,
+                    &asset_id_arc,
+                    pos,
+                    response.response.rect,
+                );
+            }
+        }
+
+        response.response
+    }
+
+    fn draw_timeline_content(
+        state: &mut DawState,
+        engine_handle: &mut AudioEngineHandle,
+        ui: &mut egui::Ui,
+        timeline_rect: egui::Rect,
+    ) {
+        let inner_response = ui.allocate_response(timeline_rect.size(), egui::Sense::hover());
+
+        // Draw background
+        ui.painter().rect_filled(timeline_rect, 0.0, egui::Color32::from_gray(40));
+
+        // Visual cue for dropping
+        if inner_response.dnd_hover_payload::<Arc<String>>().is_some() {
+            ui.painter().rect_filled(
+                timeline_rect,
+                0.0,
+                egui::Color32::from_rgba_unmultiplied(80, 100, 80, 128),
+            );
+        }
+
+        // Handle zoom and pan
+        Self::handle_zoom_and_pan(state, ui, &inner_response, timeline_rect);
+
+        // Draw time ruler
+        Self::draw_time_ruler(state, ui, timeline_rect);
+
+        // Draw tracks, elements, and clips
+        Self::draw_tracks_and_clips(state, ui, timeline_rect);
+
+        // Handle drag and drop
+        Self::handle_drag_and_drop(state, engine_handle, ui, timeline_rect);
+
+        // Draw playhead
+        Self::draw_playhead(state, ui, timeline_rect);
+    }
+
+    fn handle_zoom_and_pan(
+        state: &mut DawState,
+        ui: &mut egui::Ui,
+        response: &egui::Response,
+        timeline_rect: egui::Rect,
+    ) {
+        if response.hovered() {
+            let scroll_delta = ui.input(|i| i.raw_scroll_delta);
+            if scroll_delta.y != 0.0 {
+                // Zoom logic
+                let old_zoom = state.viewport.zoom;
+                let zoom_factor = 1.0 - scroll_delta.y * 0.1;
+                state.viewport.zoom = (state.viewport.zoom * zoom_factor)
+                    .clamp(state.config.min_zoom, state.config.max_zoom);
+
+                // Zoom towards cursor
+                if let Some(mouse_pos) = response.hover_pos() {
+                    let mouse_x_in_widget = mouse_pos.x - timeline_rect.min.x;
+                    let samples_under_mouse = state.viewport.view_offset_samples + 
+                        pixels_to_samples(mouse_x_in_widget, old_zoom, state.sample_rate);
+                    state.viewport.view_offset_samples = samples_under_mouse - 
+                        pixels_to_samples(mouse_x_in_widget, state.viewport.zoom, state.sample_rate);
+                }
+            }
+        }
+
+        // Middle mouse drag for panning
+        if response.dragged_by(egui::PointerButton::Middle) {
+            let samples_per_pixel = state.sample_rate as f32 / state.viewport.zoom;
+            state.viewport.view_offset_samples -= 
+                (response.drag_delta().x * samples_per_pixel) as i64;
+        }
+
+        // Clamp view offset
+        if state.viewport.view_offset_samples < 0 {
+            state.viewport.view_offset_samples = 0;
+        }
+    }
+
+    fn draw_time_ruler(state: &DawState, ui: &mut egui::Ui, timeline_rect: egui::Rect) {
+        let ruler_rect = egui::Rect::from_min_size(
+            timeline_rect.min,
+            egui::vec2(timeline_rect.width(), state.config.ruler_height),
+        );
+
+        let ruler_response = ui.interact(ruler_rect, ui.id().with("ruler"), egui::Sense::drag());
+
+        // Handle ruler clicks for seeking
+        if ruler_response.is_pointer_button_down_on() || ruler_response.dragged() {
+            if let Some(pos) = ruler_response.hover_pos() {
+                let x_in_widget = pos.x - timeline_rect.min.x;
+                let new_playhead_samples = state.viewport.view_offset_samples + 
+                    pixels_to_samples(x_in_widget, state.viewport.zoom, state.sample_rate);
+                
+                if new_playhead_samples >= 0 {
+                    // This would need to be passed back to the caller to send the message
+                    // For now, we'll need to restructure this to allow message sending
+                }
+            }
+        }
+
+        // Draw ruler ticks and labels
+        let samples_per_second = state.sample_rate as f64;
+        let view_start_seconds = state.viewport.view_offset_samples as f64 / samples_per_second;
+        let view_end_seconds = view_start_seconds + 
+            (timeline_rect.width() as f64 / state.viewport.zoom as f64);
+
+        let major_tick_interval = calculate_major_tick_interval(state.viewport.zoom);
+        let minor_tick_interval = calculate_minor_tick_interval(major_tick_interval);
+        let first_major_tick = (view_start_seconds / major_tick_interval).ceil() * major_tick_interval;
+
+        for i in 0..((view_end_seconds - first_major_tick) / minor_tick_interval) as i32 {
+            let time = first_major_tick + i as f64 * minor_tick_interval;
+            let x = timeline_rect.min.x + 
+                ((time - view_start_seconds) * state.viewport.zoom as f64) as f32;
+
+            if x > timeline_rect.max.x {
+                break;
+            }
+
+            let is_major_tick = (i % 4) == 0;
+            let tick_height = if is_major_tick { 10.0 } else { 5.0 };
+            let y_start = ruler_rect.bottom() - tick_height;
+            
+            ui.painter().line_segment(
+                [egui::pos2(x, y_start), egui::pos2(x, ruler_rect.bottom())],
+                egui::Stroke::new(1.0, state.theme.ruler_lines),
+            );
+
+            if is_major_tick {
+                ui.painter().text(
+                    egui::pos2(x + 3.0, y_start - 12.0),
+                    egui::Align2::LEFT_TOP,
+                    format_time_ruler(time),
+                    egui::FontId::proportional(10.0),
+                    state.theme.ruler_text,
+                );
+            }
+        }
+
+        ui.painter().rect_stroke(
+            ruler_rect,
+            0.0,
+            egui::Stroke::new(1.0, state.theme.track_separator),
+            egui::StrokeKind::Middle,
+        );
+    }
+
+    fn draw_tracks_and_clips(state: &mut DawState, ui: &mut egui::Ui, timeline_rect: egui::Rect) {
+        let track_count = state.tracks.len();
+        for track_idx in 0..track_count {
+            let track_top = timeline_rect.min.y + 
+                state.config.ruler_height + 
+                track_idx as f32 * state.config.track_height;
+            
+            let track_data = state.tracks[track_idx].clone();
+            let track_rect = egui::Rect::from_min_size(
+                egui::pos2(timeline_rect.min.x, track_top),
+                egui::vec2(timeline_rect.width(), state.config.track_height),
+            );
+
+            // Draw track background
+            let bg_color = track_background_color(track_idx, &state.theme);
+            ui.painter().rect_filled(track_rect, 0.0, bg_color);
+            ui.painter().line_segment(
+                [track_rect.left_top(), track_rect.right_top()],
+                egui::Stroke::new(1.0, state.theme.track_separator),
+            );
+
+            // Handle right-click on track
+            let track_response = ui.interact(
+                track_rect,
+                ui.id().with(("track", track_data.id)),
+                egui::Sense::click(),
+            );
+            if track_response.clicked_by(egui::PointerButton::Secondary) {
+                if let Some(click_pos) = track_response.interact_pointer_pos() {
+                    ContextMenu::open_at_position(state, click_pos, track_idx);
+                }
+            }
+
+            // Draw elements and their clips
+            Self::draw_elements_for_track(state, ui, &track_data, track_top, timeline_rect);
+        }
+    }
+
+    fn draw_elements_for_track(
+        state: &mut DawState,
+        ui: &mut egui::Ui,
+        track: &runtime::LayerInfo,
+        track_top: f32,
+        timeline_rect: egui::Rect,
+    ) {
+        for element in &track.elements {
+            // Draw element background
+            let element_rect = calculate_element_rect(
+                track_top,
+                state.config.track_height,
+                timeline_rect,
+                state.config.element_padding,
+            );
+
+            let element_response = ui.interact(
+                element_rect,
+                ui.id().with(("element", element.id)),
+                egui::Sense::click(),
+            );
+
+            if element_response.clicked() {
+                SelectionHandler::select_element(state, element.id);
+            }
+
+            if element_response.clicked_by(egui::PointerButton::Secondary) {
+                if let Some(click_pos) = element_response.interact_pointer_pos() {
+                    let track_idx = y_to_track_index(click_pos.y, timeline_rect, state.config.track_height);
+                    ContextMenu::open_at_position(state, click_pos, track_idx);
+                    state.selection.selected_element_id = Some(element.id);
+                }
+            }
+
+            let element_color = if state.selection.selected_element_id == Some(element.id) {
+                state.theme.element_bg_selected
+            } else {
+                state.theme.element_bg
+            };
+
+            ui.painter().rect_filled(element_rect, 3.0, element_color);
+
+            // Draw element name
+            ui.painter().text(
+                egui::pos2(element_rect.min.x + 5.0, element_rect.min.y + 2.0),
+                egui::Align2::LEFT_TOP,
+                &element.name,
+                egui::FontId::proportional(9.0),
+                egui::Color32::LIGHT_GRAY,
+            );
+
+            // Draw clips for this element
+            Self::draw_clips_for_element(state, ui, element, track_top, timeline_rect);
+        }
+    }
+
+    fn draw_clips_for_element(
+        state: &mut DawState,
+        ui: &mut egui::Ui,
+        element: &runtime::ElementInfo,
+        track_top: f32,
+        timeline_rect: egui::Rect,
+    ) {
+        for clip in &element.clips {
+            let clip_rect = calculate_clip_rect(
+                clip.start_time_samples,
+                clip.length_samples,
+                track_top,
+                state.config.track_height,
+                state.viewport.view_offset_samples,
+                state.viewport.zoom,
+                state.sample_rate,
+                timeline_rect,
+                state.config.clip_padding * 2.0, // Extra padding since clips are inside elements
+            );
+
+            // Skip clips not in view
+            if clip_rect.max.x < timeline_rect.min.x || clip_rect.min.x > timeline_rect.max.x {
+                continue;
+            }
+
+            let clip_response = ui.interact(
+                clip_rect,
+                ui.id().with(clip.id),
+                egui::Sense::click_and_drag(),
+            );
+
+            if clip_response.is_pointer_button_down_on() {
+                SelectionHandler::select_clip(state, clip.id);
+            }
+
+            if clip_response.drag_started() {
+                let pointer_pos = ui.input(|i| i.pointer.interact_pos()).unwrap_or_default();
+                DragDropHandler::start_clip_drag(state, clip.id, pointer_pos, clip_rect.min);
+            }
+
+            let is_being_dragged = state.interaction.dragging_clip
+                .as_ref()
+                .map_or(false, |drag_state| drag_state.clip_id == clip.id);
+
+            let fill_color = if state.selection.selected_clip_id == Some(clip.id) {
+                state.theme.clip_bg_selected
+            } else {
+                state.theme.clip_bg
+            };
+
+            let stroke_color = if is_being_dragged {
+                egui::Color32::WHITE
+            } else {
+                egui::Color32::BLACK
+            };
+
+            ui.painter().rect_filled(clip_rect, 5.0, fill_color);
+            ui.painter().rect_stroke(
+                clip_rect,
+                5.0,
+                egui::Stroke::new(1.0, stroke_color),
+                egui::StrokeKind::Middle,
+            );
+
+            ui.painter().text(
+                clip_rect.min + egui::vec2(5.0, 5.0),
+                egui::Align2::LEFT_TOP,
+                &clip.name,
+                egui::FontId::proportional(12.0),
+                egui::Color32::WHITE,
+            );
+        }
+    }
+
+    fn handle_drag_and_drop(
+        state: &mut DawState,
+        engine_handle: &mut AudioEngineHandle,
+        ui: &mut egui::Ui,
+        timeline_rect: egui::Rect,
+    ) {
+        // Draw drag preview
+        if let Some(pointer_pos) = ui.input(|i| i.pointer.interact_pos()) {
+            DragDropHandler::draw_drag_preview(state, ui, pointer_pos, timeline_rect);
+
+            // Complete drag on mouse release
+            if ui.input(|i| i.pointer.any_released()) && state.interaction.dragging_clip.is_some() {
+                DragDropHandler::complete_clip_drag(state, engine_handle, pointer_pos, timeline_rect);
+            }
+        }
+    }
+
+    fn draw_playhead(state: &DawState, ui: &mut egui::Ui, timeline_rect: egui::Rect) {
+        let samples_to_pixels = state.viewport.zoom / state.sample_rate as f32;
+        let playhead_x = timeline_rect.min.x + 
+            (state.playhead_position as i64 - state.viewport.view_offset_samples) as f32 * samples_to_pixels;
+            
+        ui.painter().line_segment(
+            [
+                egui::pos2(playhead_x, timeline_rect.top()),
+                egui::pos2(playhead_x, timeline_rect.bottom()),
+            ],
+            egui::Stroke::new(2.0, state.theme.playhead),
+        );
+    }
+}
+
+// Note: This module will need to be split further or the Timeline struct will need 
+// access to engine_handle to send Seek messages from the ruler interaction

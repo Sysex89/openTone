@@ -11,18 +11,43 @@ use engine::{AudioEngine, EngineMessage, UIEvent};
 #[derive(Debug, Clone)]
 pub struct ClipInfo {
     pub id: u64,
-    pub layer_id: u64,
+    pub element_id: u64,
     pub asset_id: String,
     pub name: String,
     pub start_time_samples: u64,
     pub length_samples: u64,
 }
 
+/// Element types that define how clips within an element behave.
+#[derive(Debug, Clone)]
+pub enum ElementType {
+    /// Plays clips in order every time the element loops
+    Sequential,
+    /// Plays clips in round robin order every time the element loops
+    RoundRobin,
+    /// Randomly selects clips for playback
+    Random,
+    /// Plays clips based on game state/parameters
+    Conditional,
+    /// Smoothly transitions between clips based on a modulating waveform
+    Crossfade,
+}
+
+/// Information about an element, sent to the UI for rendering.
+#[derive(Debug, Clone)]
+pub struct ElementInfo {
+    pub id: u64,
+    pub layer_id: u64,
+    pub element_type: ElementType,
+    pub name: String,
+    pub clips: Vec<ClipInfo>,
+}
+
 /// Information about a layer, sent to the UI for rendering.
 #[derive(Debug, Clone)]
 pub struct LayerInfo {
     pub id: u64,
-    pub clips: Vec<ClipInfo>,
+    pub elements: Vec<ElementInfo>,
 }
 
 /// Starts the audio engine on a new thread and returns a handle to it.

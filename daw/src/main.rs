@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use eframe::egui;
 use runtime::{
     engine::{EngineMessage, UIEvent},
-    AudioEngineHandle, ClipInfo, LayerInfo,
+    AudioEngineHandle, ClipInfo, ElementInfo, ElementType, LayerInfo,
 };
 use std::sync::Arc;
 
@@ -28,6 +28,7 @@ struct DawApp {
     zoom: f32, // pixels per second
     view_offset_samples: i64,
     selected_clip_id: Option<u64>,
+    selected_element_id: Option<u64>,
     selected_asset_id: Option<String>,
     dragging_clip: Option<(u64, egui::Vec2)>,
     clip_volumes: HashMap<u64, f32>,
@@ -39,11 +40,12 @@ impl DawApp {
             sample_rate: engine_handle.sample_rate,
             engine_handle,
             imported_assets: Vec::new(),
-            tracks: vec![LayerInfo { id: 0, clips: Vec::new() }], // Start with one track
+            tracks: vec![LayerInfo { id: 0, elements: Vec::new() }], // Start with one track
             playhead_position: 0,
             zoom: 100.0,
             view_offset_samples: 0,
             selected_clip_id: None,
+            selected_element_id: None,
             selected_asset_id: None,
             dragging_clip: None,
             clip_volumes: HashMap::new(),
@@ -77,8 +79,13 @@ impl eframe::App for DawApp {
                 selected_path = asset_id.clone();
             } else if let Some(clip_id) = self.selected_clip_id {
                 for track in &self.tracks {
-                    if let Some(clip) = track.clips.iter().find(|c| c.id == clip_id) {
-                        selected_path = clip.asset_id.clone();
+                    for element in &track.elements {
+                        if let Some(clip) = element.clips.iter().find(|c| c.id == clip_id) {
+                            selected_path = clip.asset_id.clone();
+                            break;
+                        }
+                    }
+                    if selected_path != "No clip selected" {
                         break;
                     }
                 }
@@ -139,6 +146,13 @@ impl eframe::App for DawApp {
             ui.horizontal(|ui| {
                 if ui.button("Add Track").clicked() {
                     self.engine_handle.send(EngineMessage::AddLayer);
+                }
+                
+                if let Some(element_id) = self.selected_element_id {
+                    if ui.button("Delete Element").clicked() {
+                        self.engine_handle.send(EngineMessage::DeleteElement(element_id));
+                        self.selected_element_id = None;
+                    }
                 }
                 let play_pause_text = if self.engine_handle.is_playing() { "Pause" } else { "Play" };
                 if ui.button(play_pause_text).clicked() {
@@ -279,52 +293,105 @@ impl eframe::App for DawApp {
                     ui.painter().rect_filled(track_rect, 0.0, if track_idx % 2 == 0 { egui::Color32::from_gray(50) } else { egui::Color32::from_gray(60) });
                     ui.painter().line_segment([track_rect.left_top(), track_rect.right_top()], egui::Stroke::new(1.0, egui::Color32::from_gray(40)));
 
-                    // Draw clips for this track
-                    for clip in &track.clips {
-                        let clip_start_x = (clip.start_time_samples as i64 - self.view_offset_samples) as f32 * samples_to_pixels;
-                        let clip_end_x = clip_start_x + clip.length_samples as f32 * samples_to_pixels;
+                    // Draw \"Add Element\" button on the left side of each track
+                    let add_button_rect = egui::Rect::from_min_size(
+                        egui::pos2(track_rect.min.x + 5.0, track_top + 5.0),
+                        egui::vec2(80.0, 20.0),
+                    );
+                    let add_button_response = ui.interact(add_button_rect, ui.id().with(("add_element", track.id)), egui::Sense::click());
+                    if add_button_response.clicked() {
+                        self.engine_handle.send(EngineMessage::AddElement {
+                            layer_id: track.id,
+                            element_type: ElementType::Sequential, // Default to Sequential
+                            name: format!("Element {}", track.elements.len() + 1),
+                        });
+                    }
+                    ui.painter().rect_filled(add_button_rect, 3.0, egui::Color32::from_gray(80));
+                    ui.painter().text(
+                        add_button_rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        "+ Element",
+                        egui::FontId::proportional(10.0),
+                        egui::Color32::WHITE,
+                    );
 
-                        if clip_end_x < 0.0 || clip_start_x > timeline_rect.width() {
-                            continue;
-                        }
-
-                        let clip_rect = egui::Rect::from_min_max(
-                            egui::pos2(timeline_rect.min.x + clip_start_x, track_top + 5.0),
-                            egui::pos2(timeline_rect.min.x + clip_end_x, track_top + track_height - 5.0),
+                    // Draw elements and their clips for this track
+                    for element in &track.elements {
+                        // Draw element background (slightly different shade)
+                        let element_rect = egui::Rect::from_min_size(
+                            egui::pos2(timeline_rect.min.x + 90.0, track_top + 25.0),
+                            egui::vec2(timeline_rect.width() - 90.0, track_height - 30.0),
                         );
-
-                        let clip_response = ui.interact(clip_rect, ui.id().with(clip.id), egui::Sense::click_and_drag());
-                        let pointer_pos = ui.input(|i| i.pointer.interact_pos()).unwrap_or_default();
-
-                        if clip_response.is_pointer_button_down_on() {
-                            self.selected_clip_id = Some(clip.id);
+                        let element_response = ui.interact(element_rect, ui.id().with(("element", element.id)), egui::Sense::click());
+                        if element_response.clicked() {
+                            self.selected_element_id = Some(element.id);
+                            self.selected_clip_id = None;
                             self.selected_asset_id = None;
                         }
-
-                        if clip_response.drag_started() {
-                            if self.selected_clip_id == Some(clip.id) {
-                                self.dragging_clip = Some((clip.id, pointer_pos - clip_rect.min));
-                            }
-                        }
-
-                        let is_being_dragged = self.dragging_clip.as_ref().map_or(false, |(id, _)| *id == clip.id);
-
-                        let fill_color = if self.selected_clip_id == Some(clip.id) {
-                            egui::Color32::from_rgb(100, 100, 150)
+                        let element_color = if self.selected_element_id == Some(element.id) {
+                            egui::Color32::from_gray(100)
                         } else {
-                            egui::Color32::from_rgb(80, 80, 120)
+                            egui::Color32::from_gray(70)
                         };
-                        let stroke_color = if is_being_dragged { egui::Color32::WHITE } else { egui::Color32::BLACK };
-
-                        ui.painter().rect_filled(clip_rect, 5.0, fill_color);
-                        ui.painter().rect_stroke(clip_rect, 5.0, egui::Stroke::new(1.0, stroke_color), egui::StrokeKind::Middle);
+                        ui.painter().rect_filled(element_rect, 3.0, element_color);
+                        
+                        // Draw element name
                         ui.painter().text(
-                            clip_rect.min + egui::vec2(5.0, 5.0),
+                            egui::pos2(element_rect.min.x + 5.0, element_rect.min.y + 2.0),
                             egui::Align2::LEFT_TOP,
-                            &clip.name,
-                            egui::FontId::proportional(12.0),
-                            egui::Color32::WHITE,
+                            &element.name,
+                            egui::FontId::proportional(9.0),
+                            egui::Color32::LIGHT_GRAY,
                         );
+
+                        // Draw clips for this element
+                        for clip in &element.clips {
+                            let clip_start_x = (clip.start_time_samples as i64 - self.view_offset_samples) as f32 * samples_to_pixels;
+                            let clip_end_x = clip_start_x + clip.length_samples as f32 * samples_to_pixels;
+
+                            if clip_end_x < 0.0 || clip_start_x > timeline_rect.width() {
+                                continue;
+                            }
+
+                            let clip_rect = egui::Rect::from_min_max(
+                                egui::pos2(timeline_rect.min.x + clip_start_x + 90.0, track_top + 30.0),
+                                egui::pos2(timeline_rect.min.x + clip_end_x + 90.0, track_top + track_height - 10.0),
+                            );
+
+                            let clip_response = ui.interact(clip_rect, ui.id().with(clip.id), egui::Sense::click_and_drag());
+                            let pointer_pos = ui.input(|i| i.pointer.interact_pos()).unwrap_or_default();
+
+                            if clip_response.is_pointer_button_down_on() {
+                                self.selected_clip_id = Some(clip.id);
+                                self.selected_element_id = None;
+                                self.selected_asset_id = None;
+                            }
+
+                            if clip_response.drag_started() {
+                                if self.selected_clip_id == Some(clip.id) {
+                                    self.dragging_clip = Some((clip.id, pointer_pos - clip_rect.min));
+                                }
+                            }
+
+                            let is_being_dragged = self.dragging_clip.as_ref().map_or(false, |(id, _)| *id == clip.id);
+
+                            let fill_color = if self.selected_clip_id == Some(clip.id) {
+                                egui::Color32::from_rgb(100, 100, 150)
+                            } else {
+                                egui::Color32::from_rgb(80, 80, 120)
+                            };
+                            let stroke_color = if is_being_dragged { egui::Color32::WHITE } else { egui::Color32::BLACK };
+
+                            ui.painter().rect_filled(clip_rect, 5.0, fill_color);
+                            ui.painter().rect_stroke(clip_rect, 5.0, egui::Stroke::new(1.0, stroke_color), egui::StrokeKind::Middle);
+                            ui.painter().text(
+                                clip_rect.min + egui::vec2(5.0, 5.0),
+                                egui::Align2::LEFT_TOP,
+                                &clip.name,
+                                egui::FontId::proportional(12.0),
+                                egui::Color32::WHITE,
+                            );
+                        }
                     }
                 }
 
@@ -339,22 +406,36 @@ impl eframe::App for DawApp {
                             let new_start_samples = self.view_offset_samples as u64 + ((new_clip_pos.x - timeline_rect.left()) * samples_per_pixel) as u64;
 
                             // Draw a preview of where the clip will be
-                            if let Some(track) = self.tracks.iter().find(|t| t.clips.iter().any(|c| c.id == dragged_clip_id)) {
-                                if let Some(clip) = track.clips.iter().find(|c| c.id == dragged_clip_id) {
-                                    let preview_rect = egui::Rect::from_min_size(
-                                        new_clip_pos,
-                                        egui::vec2(clip.length_samples as f32 * samples_to_pixels, track_height - 10.0),
-                                    );
-                                    ui.painter().rect_stroke(preview_rect, 5.0, egui::Stroke::new(2.0, egui::Color32::YELLOW), egui::StrokeKind::Middle);
+                            let mut found_clip = None;
+                            for track in &self.tracks {
+                                for element in &track.elements {
+                                    if let Some(clip) = element.clips.iter().find(|c| c.id == dragged_clip_id) {
+                                        found_clip = Some(clip);
+                                        break;
+                                    }
                                 }
+                                if found_clip.is_some() {
+                                    break;
+                                }
+                            }
+                            if let Some(clip) = found_clip {
+                                let preview_rect = egui::Rect::from_min_size(
+                                    new_clip_pos,
+                                    egui::vec2(clip.length_samples as f32 * samples_to_pixels, track_height - 10.0),
+                                );
+                                ui.painter().rect_stroke(preview_rect, 5.0, egui::Stroke::new(2.0, egui::Color32::YELLOW), egui::StrokeKind::Middle);
                             }
 
                             if ui.input(|i| i.pointer.any_released()) {
-                                self.engine_handle.send(EngineMessage::MoveClip {
-                                    clip_id: dragged_clip_id,
-                                    new_start_samples,
-                                    new_layer_id: self.tracks[new_track_idx].id,
-                                });
+                                // For now, we'll move clips to the first element of the target layer
+                                // TODO: Add more sophisticated element selection during drag
+                                if let Some(first_element) = self.tracks[new_track_idx].elements.first() {
+                                    self.engine_handle.send(EngineMessage::MoveClip {
+                                        clip_id: dragged_clip_id,
+                                        new_start_samples,
+                                        new_element_id: first_element.id,
+                                    });
+                                }
                                 self.dragging_clip = None;
                             }
                         }
@@ -389,12 +470,26 @@ impl eframe::App for DawApp {
                         let x_in_widget = pos.x - drop_zone_rect.min.x;
                         let start_samples = self.view_offset_samples as f64 + (x_in_widget * samples_per_pixel) as f64;
 
-                        println!("[Debug] Sending LoadSound: track_id={}, asset_id={}, start_samples={}", track_id, asset_id_arc, start_samples);
-                        self.engine_handle.send(EngineMessage::LoadSound {
-                            layer_id: track_id,
-                            asset_id: asset_id_arc.to_string(),
-                            start_samples: start_samples as u64,
-                        });
+                        // For drag and drop, we'll add clips to the first element of the track
+                        // If no element exists, create one first
+                        if self.tracks[track_idx].elements.is_empty() {
+                            self.engine_handle.send(EngineMessage::AddElement {
+                                layer_id: track_id,
+                                element_type: ElementType::Sequential,
+                                name: "Element 1".to_string(),
+                            });
+                            // Note: The actual element will be created asynchronously, 
+                            // so for now we'll just skip the LoadSound - this is a limitation
+                            // TODO: Queue the LoadSound to be sent after the element is created
+                        } else {
+                            let element_id = self.tracks[track_idx].elements[0].id;
+                            println!("[Debug] Sending LoadSound: element_id={}, asset_id={}, start_samples={}", element_id, asset_id_arc, start_samples);
+                            self.engine_handle.send(EngineMessage::LoadSound {
+                                element_id,
+                                asset_id: asset_id_arc.to_string(),
+                                start_samples: start_samples as u64,
+                            });
+                        }
                     }
                 }
             }

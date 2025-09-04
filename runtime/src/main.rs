@@ -1,10 +1,10 @@
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use std::sync::{Arc, Mutex};
 mod sound;
-use sound::Sound;
+use sound::SoundSource;
 
 fn main() {
-    let mut cello_sound = Sound::from_wav("resources/cello.wav").expect("Failed to create sound from wav");
+    let mut cello_sound = SoundSource::from_wav("resources/cello.wav").expect("Failed to create sound from wav");
     cello_sound.load().expect("Failed to load sound");
 
     let host = cpal::default_host();

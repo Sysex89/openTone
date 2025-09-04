@@ -291,6 +291,29 @@ impl AudioEngine {
                     }
                     needs_clip_update = true;
                 }
+                EngineMessage::DuplicateElement(element_id) => {
+                    // Find the element to duplicate
+                    for layer in self.cue.layers.iter_mut() {
+                        if let Some(element) = layer.elements.iter().find(|e| e.id == element_id) {
+                            // Create new element with new ID and name
+                            let new_element_id = self.cue.element_id_counter;
+                            self.cue.element_id_counter += 1;
+                            
+                            let new_element = Element {
+                                id: new_element_id,
+                                layer_id: element.layer_id,
+                                element_type: element.element_type.clone(),
+                                name: format!("{} Copy", element.name),
+                                clips: Vec::new(), // Start with empty clips
+                                current_index: 0,
+                            };
+                            
+                            layer.elements.push(new_element);
+                            needs_clip_update = true;
+                            break;
+                        }
+                    }
+                }
             }
         }
 
@@ -536,4 +559,5 @@ pub enum EngineMessage {
     Seek(u64),
     DeleteClip(u64),
     DeleteElement(u64),
+    DuplicateElement(u64),
 }

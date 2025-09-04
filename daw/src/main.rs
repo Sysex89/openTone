@@ -32,6 +32,7 @@ struct DawApp {
     selected_asset_id: Option<String>,
     dragging_clip: Option<(u64, egui::Vec2)>,
     clip_volumes: HashMap<u64, f32>,
+    context_menu_pos: Option<(egui::Pos2, usize)>, // Position and track index for context menu
 }
 
 impl DawApp {
@@ -49,6 +50,7 @@ impl DawApp {
             selected_asset_id: None,
             dragging_clip: None,
             clip_volumes: HashMap::new(),
+            context_menu_pos: None,
         }
     }
 
@@ -292,41 +294,34 @@ impl eframe::App for DawApp {
                     // Draw track background and separator
                     ui.painter().rect_filled(track_rect, 0.0, if track_idx % 2 == 0 { egui::Color32::from_gray(50) } else { egui::Color32::from_gray(60) });
                     ui.painter().line_segment([track_rect.left_top(), track_rect.right_top()], egui::Stroke::new(1.0, egui::Color32::from_gray(40)));
-
-                    // Draw \"Add Element\" button on the left side of each track
-                    let add_button_rect = egui::Rect::from_min_size(
-                        egui::pos2(track_rect.min.x + 5.0, track_top + 5.0),
-                        egui::vec2(80.0, 20.0),
-                    );
-                    let add_button_response = ui.interact(add_button_rect, ui.id().with(("add_element", track.id)), egui::Sense::click());
-                    if add_button_response.clicked() {
-                        self.engine_handle.send(EngineMessage::AddElement {
-                            layer_id: track.id,
-                            element_type: ElementType::Sequential, // Default to Sequential
-                            name: format!("Element {}", track.elements.len() + 1),
-                        });
+                    
+                    // Handle right-click on track for context menu
+                    let track_response = ui.interact(track_rect, ui.id().with(("track", track.id)), egui::Sense::click());
+                    if track_response.clicked_by(egui::PointerButton::Secondary) {
+                        if let Some(click_pos) = track_response.interact_pointer_pos() {
+                            self.context_menu_pos = Some((click_pos, track_idx));
+                        }
                     }
-                    ui.painter().rect_filled(add_button_rect, 3.0, egui::Color32::from_gray(80));
-                    ui.painter().text(
-                        add_button_rect.center(),
-                        egui::Align2::CENTER_CENTER,
-                        "+ Element",
-                        egui::FontId::proportional(10.0),
-                        egui::Color32::WHITE,
-                    );
+
 
                     // Draw elements and their clips for this track
                     for element in &track.elements {
                         // Draw element background (slightly different shade)
                         let element_rect = egui::Rect::from_min_size(
-                            egui::pos2(timeline_rect.min.x + 90.0, track_top + 25.0),
-                            egui::vec2(timeline_rect.width() - 90.0, track_height - 30.0),
+                            egui::pos2(timeline_rect.min.x, track_top + 5.0),
+                            egui::vec2(timeline_rect.width(), track_height - 10.0),
                         );
                         let element_response = ui.interact(element_rect, ui.id().with(("element", element.id)), egui::Sense::click());
                         if element_response.clicked() {
                             self.selected_element_id = Some(element.id);
                             self.selected_clip_id = None;
                             self.selected_asset_id = None;
+                        }
+                        if element_response.clicked_by(egui::PointerButton::Secondary) {
+                            if let Some(click_pos) = element_response.interact_pointer_pos() {
+                                self.context_menu_pos = Some((click_pos, track_idx));
+                                self.selected_element_id = Some(element.id);
+                            }
                         }
                         let element_color = if self.selected_element_id == Some(element.id) {
                             egui::Color32::from_gray(100)
@@ -354,8 +349,8 @@ impl eframe::App for DawApp {
                             }
 
                             let clip_rect = egui::Rect::from_min_max(
-                                egui::pos2(timeline_rect.min.x + clip_start_x + 90.0, track_top + 30.0),
-                                egui::pos2(timeline_rect.min.x + clip_end_x + 90.0, track_top + track_height - 10.0),
+                                egui::pos2(timeline_rect.min.x + clip_start_x, track_top + 10.0),
+                                egui::pos2(timeline_rect.min.x + clip_end_x, track_top + track_height - 10.0),
                             );
 
                             let clip_response = ui.interact(clip_rect, ui.id().with(clip.id), egui::Sense::click_and_drag());
@@ -495,6 +490,53 @@ impl eframe::App for DawApp {
             }
 
             // --- END TIMELINE WIDGET ---
+
+            // Handle context menu
+            if let Some((menu_pos, track_idx)) = self.context_menu_pos {
+                let popup_id = ui.id().with("context_menu");
+                let mut should_close = false;
+                
+                egui::Area::new(popup_id)
+                    .fixed_pos(menu_pos)
+                    .show(ctx, |ui| {
+                        egui::Frame::popup(ui.style()).show(ui, |ui| {
+                            if let Some(selected_element_id) = self.selected_element_id {
+                                // Context menu for selected element
+                                if ui.button("Duplicate Element").clicked() {
+                                    self.engine_handle.send(EngineMessage::DuplicateElement(selected_element_id));
+                                    should_close = true;
+                                }
+                                if ui.button("Delete Element").clicked() {
+                                    self.engine_handle.send(EngineMessage::DeleteElement(selected_element_id));
+                                    self.selected_element_id = None;
+                                    should_close = true;
+                                }
+                            } else {
+                                // Context menu for empty track space
+                                if ui.button("Add Empty Element").clicked() {
+                                    if track_idx < self.tracks.len() {
+                                        let layer_id = self.tracks[track_idx].id;
+                                        self.engine_handle.send(EngineMessage::AddElement {
+                                            layer_id,
+                                            element_type: ElementType::Sequential,
+                                            name: format!("Element {}", self.tracks[track_idx].elements.len() + 1),
+                                        });
+                                    }
+                                    should_close = true;
+                                }
+                            }
+                        });
+                    });
+                
+                // Close menu if clicked elsewhere
+                if ui.input(|i| i.pointer.any_click()) {
+                    should_close = true;
+                }
+                
+                if should_close {
+                    self.context_menu_pos = None;
+                }
+            }
 
             ui.label(format!("Playhead: {}", format_time(self.playhead_position, self.sample_rate)));
         });

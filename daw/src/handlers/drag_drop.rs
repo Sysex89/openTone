@@ -195,42 +195,51 @@ impl DragDropHandler {
                 state.config.track_height
             );
 
-            if new_track_idx < state.tracks.len() {
-                let x_pos = new_element_pos.x - timeline_rect.left();
-                let new_start_samples = state.viewport.view_offset_samples + 
-                    pixels_to_samples(x_pos, state.viewport.zoom, state.sample_rate);
+            let x_pos = new_element_pos.x - timeline_rect.left();
+            let new_start_samples = state.viewport.view_offset_samples + 
+                pixels_to_samples(x_pos, state.viewport.zoom, state.sample_rate);
 
-                let new_layer_id = state.tracks[new_track_idx].id;
-                let primary_element_id = drag_state.element_id;
+            let primary_element_id = drag_state.element_id;
 
-                // Calculate the offset for multi-element dragging
-                let mut primary_element_original_start = 0u64;
-                for track in &state.tracks {
-                    for element in &track.elements {
-                        if element.id == primary_element_id {
-                            primary_element_original_start = element.start_time_samples;
-                            break;
-                        }
+            // Find the primary element's original position and track
+            let mut primary_element_original_start = 0u64;
+            let mut primary_element_original_track_idx = 0usize;
+            
+            for (track_idx, track) in state.tracks.iter().enumerate() {
+                for element in &track.elements {
+                    if element.id == primary_element_id {
+                        primary_element_original_start = element.start_time_samples;
+                        primary_element_original_track_idx = track_idx;
+                        break;
                     }
                 }
-                
-                let offset = new_start_samples - primary_element_original_start as i64;
+            }
 
-                // Move all selected elements with the same relative offset
-                for &element_id in &state.selection.selected_element_ids {
-                    for track in &state.tracks {
-                        for element in &track.elements {
-                            if element.id == element_id {
-                                let element_new_start = (element.start_time_samples as i64 + offset).max(0) as u64;
-                                
-                                engine_handle.send(EngineMessage::MoveElement {
-                                    element_id,
-                                    new_layer_id, // All elements move to the same track for now
-                                    new_start_time_samples: element_new_start,
-                                    new_duration_samples: element.duration_samples,
-                                });
-                                break;
-                            }
+            // Calculate deltas
+            let time_delta = new_start_samples - primary_element_original_start as i64;
+            let track_delta = new_track_idx as i32 - primary_element_original_track_idx as i32;
+
+            // Move all selected elements with their individual deltas applied
+            for &element_id in &state.selection.selected_element_ids {
+                for (track_idx, track) in state.tracks.iter().enumerate() {
+                    for element in &track.elements {
+                        if element.id == element_id {
+                            // Calculate new position for this specific element
+                            let element_new_start = (element.start_time_samples as i64 + time_delta).max(0) as u64;
+                            
+                            // Calculate new track for this specific element
+                            let element_new_track_idx = (track_idx as i32 + track_delta)
+                                .max(0)
+                                .min(state.tracks.len() as i32 - 1) as usize;
+                            let element_new_layer_id = state.tracks[element_new_track_idx].id;
+                            
+                            engine_handle.send(EngineMessage::MoveElement {
+                                element_id,
+                                new_layer_id: element_new_layer_id,
+                                new_start_time_samples: element_new_start,
+                                new_duration_samples: element.duration_samples,
+                            });
+                            break;
                         }
                     }
                 }

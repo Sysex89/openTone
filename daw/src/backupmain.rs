@@ -342,7 +342,7 @@ impl eframe::App for DawApp {
                         // Draw clips for this element
                         for clip in &element.clips {
                             // Calculate absolute clip position for rendering
-                            let element = &track.elements.iter().find(|e| e.id == clip.element_id).unwrap();
+                            // The element is the current element in the loop, so use it directly
                             let clip_absolute_start = element.start_time_samples + clip.element_offset_samples;
                             let clip_start_x = (clip_absolute_start as i64 - self.view_offset_samples) as f32 * samples_to_pixels;
                             let clip_end_x = clip_start_x + clip.length_samples as f32 * samples_to_pixels;

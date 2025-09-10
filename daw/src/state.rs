@@ -48,15 +48,24 @@ pub struct SelectionState {
 /// User interaction state
 #[derive(Debug)]
 pub struct InteractionState {
-    pub dragging_clip: Option<DragState>,
+    pub dragging_clip: Option<ClipDragState>,
+    pub dragging_element: Option<ElementDragState>,
     pub context_menu: Option<ContextMenuState>,
 }
 
-/// Drag and drop state
+/// Clip drag and drop state
 #[derive(Debug)]
-pub struct DragState {
+pub struct ClipDragState {
     pub clip_id: u64,
     pub offset: egui::Vec2,
+}
+
+/// Element drag and drop state
+#[derive(Debug)]
+pub struct ElementDragState {
+    pub element_id: u64,
+    pub offset: egui::Vec2,
+    pub original_layer_id: u64,
 }
 
 /// Context menu state
@@ -84,6 +93,7 @@ impl DawState {
             },
             interaction: InteractionState {
                 dragging_clip: None,
+                dragging_element: None,
                 context_menu: None,
             },
             clip_volumes: HashMap::new(),

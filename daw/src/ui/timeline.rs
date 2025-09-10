@@ -255,11 +255,18 @@ impl Timeline {
             let element_response = ui.interact(
                 element_rect,
                 ui.id().with(("element", element.id)),
-                egui::Sense::click(),
+                egui::Sense::click_and_drag(),
             );
 
             if element_response.clicked() {
                 SelectionHandler::select_element(state, element.id);
+            }
+
+            // Start element drag if left mouse button is being dragged
+            if element_response.drag_started_by(egui::PointerButton::Primary) {
+                if let Some(pointer_pos) = element_response.interact_pointer_pos() {
+                    DragDropHandler::start_element_drag(state, element.id, pointer_pos, element_rect.min);
+                }
             }
 
             if element_response.clicked_by(egui::PointerButton::Secondary) {
@@ -380,8 +387,12 @@ impl Timeline {
             DragDropHandler::draw_drag_preview(state, ui, pointer_pos, timeline_rect);
 
             // Complete drag on mouse release
-            if ui.input(|i| i.pointer.any_released()) && state.interaction.dragging_clip.is_some() {
-                DragDropHandler::complete_clip_drag(state, engine_handle, pointer_pos, timeline_rect);
+            if ui.input(|i| i.pointer.any_released()) {
+                if state.interaction.dragging_clip.is_some() {
+                    DragDropHandler::complete_clip_drag(state, engine_handle, pointer_pos, timeline_rect);
+                } else if state.interaction.dragging_element.is_some() {
+                    DragDropHandler::complete_element_drag(state, engine_handle, pointer_pos, timeline_rect);
+                }
             }
         }
     }

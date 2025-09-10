@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use eframe::egui;
 use crate::{LayerInfo, config::{DawConfig, Theme}};
 
@@ -42,6 +42,7 @@ pub struct ViewportState {
 pub struct SelectionState {
     pub selected_clip_id: Option<u64>,
     pub selected_element_id: Option<u64>,
+    pub selected_element_ids: std::collections::HashSet<u64>, // For multi-selection
     pub selected_asset_id: Option<String>,
 }
 
@@ -50,6 +51,7 @@ pub struct SelectionState {
 pub struct InteractionState {
     pub dragging_clip: Option<ClipDragState>,
     pub dragging_element: Option<ElementDragState>,
+    pub resizing_element: Option<ElementResizeState>,
     pub context_menu: Option<ContextMenuState>,
 }
 
@@ -66,6 +68,15 @@ pub struct ElementDragState {
     pub element_id: u64,
     pub offset: egui::Vec2,
     pub original_layer_id: u64,
+}
+
+/// Element resize state
+#[derive(Debug)]
+pub struct ElementResizeState {
+    pub element_id: u64,
+    pub edge: crate::utils::coordinates::ElementEdge,
+    pub original_start_samples: u64,
+    pub original_duration_samples: u64,
 }
 
 /// Context menu state
@@ -89,11 +100,13 @@ impl DawState {
             selection: SelectionState {
                 selected_clip_id: None,
                 selected_element_id: None,
+                selected_element_ids: HashSet::new(),
                 selected_asset_id: None,
             },
             interaction: InteractionState {
                 dragging_clip: None,
                 dragging_element: None,
+                resizing_element: None,
                 context_menu: None,
             },
             clip_volumes: HashMap::new(),

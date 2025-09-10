@@ -1,7 +1,7 @@
 use eframe::egui;
 use runtime::engine::EngineMessage;
-use crate::{AudioEngineHandle, ElementType, state::{DawState, ClipDragState, ElementDragState}};
-use crate::utils::coordinates::{y_to_track_index, pixels_to_samples};
+use crate::{AudioEngineHandle, ElementType, state::{DawState, ClipDragState, ElementDragState, ElementResizeState}};
+use crate::utils::coordinates::{y_to_track_index, pixels_to_samples, find_element_at_position, ElementEdge};
 
 /// Handle drag and drop operations
 pub struct DragDropHandler;
@@ -22,14 +22,17 @@ impl DragDropHandler {
         }
     }
 
-    /// Start dragging an element
+    /// Start dragging an element (handles multi-selection)
     pub fn start_element_drag(
         state: &mut DawState,
         element_id: u64,
         pointer_pos: egui::Pos2,
         element_rect_min: egui::Pos2,
     ) {
-        if state.selection.selected_element_id == Some(element_id) {
+        // Check if this element is part of the current selection
+        if state.selection.selected_element_id == Some(element_id) || 
+           state.selection.selected_element_ids.contains(&element_id) {
+            
             // Find the element's current layer for tracking
             let original_layer_id = state.tracks.iter()
                 .find(|track| track.elements.iter().any(|e| e.id == element_id))
@@ -37,10 +40,34 @@ impl DragDropHandler {
                 .unwrap_or(0);
                 
             state.interaction.dragging_element = Some(ElementDragState {
-                element_id,
+                element_id, // The primary element being dragged
                 offset: pointer_pos - element_rect_min,
                 original_layer_id,
             });
+        }
+    }
+
+    /// Start resizing an element
+    pub fn start_element_resize(
+        state: &mut DawState,
+        element_id: u64,
+        edge: ElementEdge,
+    ) {
+        if state.selection.selected_element_id == Some(element_id) {
+            // Find the element to get its current dimensions
+            for track in &state.tracks {
+                for element in &track.elements {
+                    if element.id == element_id {
+                        state.interaction.resizing_element = Some(ElementResizeState {
+                            element_id,
+                            edge,
+                            original_start_samples: element.start_time_samples,
+                            original_duration_samples: element.duration_samples,
+                        });
+                        return;
+                    }
+                }
+            }
         }
     }
 
@@ -112,21 +139,40 @@ impl DragDropHandler {
                 let new_start_samples = state.viewport.view_offset_samples + 
                     pixels_to_samples(x_pos, state.viewport.zoom, state.sample_rate);
 
-                // Move to first element of target track
-                // TODO: Add more sophisticated element selection during drag
-                if let Some(first_element) = state.tracks[new_track_idx].elements.first() {
-                    // Calculate offset within the target element
-                    let element_offset = if new_start_samples >= first_element.start_time_samples as i64 {
-                        (new_start_samples - first_element.start_time_samples as i64) as u64
-                    } else {
-                        0 // Place at beginning of element if drag is before element start
-                    };
-                    
-                    engine_handle.send(EngineMessage::MoveClip {
-                        clip_id: drag_state.clip_id,
-                        new_element_offset_samples: element_offset,
-                        new_element_id: first_element.id,
-                    });
+                // Smart element selection: find which element the clip is dropped onto
+                let target_track = &state.tracks[new_track_idx];
+                
+                // Find element at the drop position
+                if let Some(target_element_id) = find_element_at_position(new_start_samples as u64, target_track) {
+                    // Find the target element to calculate offset
+                    if let Some(target_element) = target_track.elements.iter().find(|e| e.id == target_element_id) {
+                        let element_offset = if new_start_samples >= target_element.start_time_samples as i64 {
+                            (new_start_samples - target_element.start_time_samples as i64) as u64
+                        } else {
+                            0 // Place at beginning of element if drag is before element start
+                        };
+                        
+                        engine_handle.send(EngineMessage::MoveClip {
+                            clip_id: drag_state.clip_id,
+                            new_element_offset_samples: element_offset,
+                            new_element_id: target_element_id,
+                        });
+                    }
+                } else {
+                    // No element at drop position - create a new element or use first element as fallback
+                    if let Some(first_element) = target_track.elements.first() {
+                        let element_offset = if new_start_samples >= first_element.start_time_samples as i64 {
+                            (new_start_samples - first_element.start_time_samples as i64) as u64
+                        } else {
+                            0
+                        };
+                        
+                        engine_handle.send(EngineMessage::MoveClip {
+                            clip_id: drag_state.clip_id,
+                            new_element_offset_samples: element_offset,
+                            new_element_id: first_element.id,
+                        });
+                    }
                 }
             }
         }
@@ -155,19 +201,36 @@ impl DragDropHandler {
                     pixels_to_samples(x_pos, state.viewport.zoom, state.sample_rate);
 
                 let new_layer_id = state.tracks[new_track_idx].id;
-                let element_id = drag_state.element_id;
+                let primary_element_id = drag_state.element_id;
 
-                // Find the current element to get its duration
+                // Calculate the offset for multi-element dragging
+                let mut primary_element_original_start = 0u64;
                 for track in &state.tracks {
                     for element in &track.elements {
-                        if element.id == element_id {
-                            engine_handle.send(EngineMessage::MoveElement {
-                                element_id,
-                                new_layer_id,
-                                new_start_time_samples: new_start_samples as u64,
-                                new_duration_samples: element.duration_samples, // Preserve duration
-                            });
+                        if element.id == primary_element_id {
+                            primary_element_original_start = element.start_time_samples;
                             break;
+                        }
+                    }
+                }
+                
+                let offset = new_start_samples - primary_element_original_start as i64;
+
+                // Move all selected elements with the same relative offset
+                for &element_id in &state.selection.selected_element_ids {
+                    for track in &state.tracks {
+                        for element in &track.elements {
+                            if element.id == element_id {
+                                let element_new_start = (element.start_time_samples as i64 + offset).max(0) as u64;
+                                
+                                engine_handle.send(EngineMessage::MoveElement {
+                                    element_id,
+                                    new_layer_id, // All elements move to the same track for now
+                                    new_start_time_samples: element_new_start,
+                                    new_duration_samples: element.duration_samples,
+                                });
+                                break;
+                            }
                         }
                     }
                 }
@@ -175,6 +238,52 @@ impl DragDropHandler {
         }
         
         state.interaction.dragging_element = None;
+    }
+
+    /// Handle element resize completion
+    pub fn complete_element_resize(
+        state: &mut DawState,
+        engine_handle: &mut AudioEngineHandle,
+        mouse_pos: egui::Pos2,
+        timeline_rect: egui::Rect,
+    ) {
+        if let Some(resize_state) = &state.interaction.resizing_element {
+            let x_pos = mouse_pos.x - timeline_rect.left();
+            let new_position_samples = state.viewport.view_offset_samples + 
+                pixels_to_samples(x_pos, state.viewport.zoom, state.sample_rate);
+
+            let element_id = resize_state.element_id;
+            let original_start = resize_state.original_start_samples as i64;
+            let original_duration = resize_state.original_duration_samples;
+
+            let (new_start_samples, new_duration_samples) = match resize_state.edge {
+                ElementEdge::Left => {
+                    // Resizing left edge: change start position and adjust duration
+                    let new_start = new_position_samples.max(0) as u64;
+                    let original_end = original_start + original_duration as i64;
+                    let new_duration = (original_end - new_start as i64).max(1000) as u64; // Min 1000 samples
+                    (new_start, new_duration)
+                }
+                ElementEdge::Right => {
+                    // Resizing right edge: keep start position, change duration
+                    let new_end = new_position_samples.max(original_start + 1000); // Min size
+                    let new_duration = (new_end - original_start).max(1000) as u64;
+                    (resize_state.original_start_samples, new_duration)
+                }
+            };
+
+            engine_handle.send(EngineMessage::MoveElement {
+                element_id,
+                new_layer_id: state.tracks.iter()
+                    .find(|track| track.elements.iter().any(|e| e.id == element_id))
+                    .map(|track| track.id)
+                    .unwrap_or(0),
+                new_start_time_samples: new_start_samples,
+                new_duration_samples: new_duration_samples,
+            });
+        }
+        
+        state.interaction.resizing_element = None;
     }
 
     /// Draw drag preview

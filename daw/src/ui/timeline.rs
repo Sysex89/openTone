@@ -259,13 +259,31 @@ impl Timeline {
             );
 
             if element_response.clicked() {
-                SelectionHandler::select_element(state, element.id);
+                let ctrl_held = ui.input(|i| i.modifiers.ctrl);
+                SelectionHandler::select_element_with_modifiers(state, element.id, ctrl_held);
             }
 
-            // Start element drag if left mouse button is being dragged
+            // Check for element edge detection and start appropriate interaction
             if element_response.drag_started_by(egui::PointerButton::Primary) {
                 if let Some(pointer_pos) = element_response.interact_pointer_pos() {
-                    DragDropHandler::start_element_drag(state, element.id, pointer_pos, element_rect.min);
+                    // Check if we're near an element edge for resizing
+                    let edge_tolerance = 5.0; // pixels
+                    if let Some(edge) = check_element_edge(
+                        pointer_pos.x,
+                        element.start_time_samples,
+                        element.duration_samples,
+                        state.viewport.view_offset_samples,
+                        state.viewport.zoom,
+                        state.sample_rate,
+                        timeline_rect,
+                        edge_tolerance,
+                    ) {
+                        // Start resize operation
+                        DragDropHandler::start_element_resize(state, element.id, edge);
+                    } else {
+                        // Start drag operation
+                        DragDropHandler::start_element_drag(state, element.id, pointer_pos, element_rect.min);
+                    }
                 }
             }
 
@@ -279,6 +297,9 @@ impl Timeline {
 
             let element_color = if state.selection.selected_element_id == Some(element.id) {
                 state.theme.element_bg_selected
+            } else if state.selection.selected_element_ids.contains(&element.id) {
+                // Multi-selected but not primary selection - use a different color
+                egui::Color32::from_rgb(90, 80, 90) // Slightly lighter than normal but darker than primary
             } else {
                 state.theme.element_bg
             };
@@ -386,12 +407,14 @@ impl Timeline {
         if let Some(pointer_pos) = ui.input(|i| i.pointer.interact_pos()) {
             DragDropHandler::draw_drag_preview(state, ui, pointer_pos, timeline_rect);
 
-            // Complete drag on mouse release
+            // Complete drag or resize on mouse release
             if ui.input(|i| i.pointer.any_released()) {
                 if state.interaction.dragging_clip.is_some() {
                     DragDropHandler::complete_clip_drag(state, engine_handle, pointer_pos, timeline_rect);
                 } else if state.interaction.dragging_element.is_some() {
                     DragDropHandler::complete_element_drag(state, engine_handle, pointer_pos, timeline_rect);
+                } else if state.interaction.resizing_element.is_some() {
+                    DragDropHandler::complete_element_resize(state, engine_handle, pointer_pos, timeline_rect);
                 }
             }
         }

@@ -9,9 +9,35 @@ impl SelectionHandler {
         state.select_clip(clip_id);
     }
 
-    /// Handle element selection
+    /// Handle element selection (with optional multi-select support)
     pub fn select_element(state: &mut DawState, element_id: u64) {
         state.select_element(element_id);
+    }
+
+    /// Handle element selection with multi-select support
+    pub fn select_element_with_modifiers(
+        state: &mut DawState, 
+        element_id: u64, 
+        ctrl_held: bool
+    ) {
+        if ctrl_held {
+            // Multi-select: add/remove from selection
+            if state.selection.selected_element_ids.contains(&element_id) {
+                state.selection.selected_element_ids.remove(&element_id);
+                // If removing the primary selection, clear it
+                if state.selection.selected_element_id == Some(element_id) {
+                    state.selection.selected_element_id = state.selection.selected_element_ids.iter().next().copied();
+                }
+            } else {
+                state.selection.selected_element_ids.insert(element_id);
+                state.selection.selected_element_id = Some(element_id); // Make it the primary
+            }
+        } else {
+            // Single select: clear multi-selection and select this one
+            state.selection.selected_element_ids.clear();
+            state.selection.selected_element_ids.insert(element_id);
+            state.select_element(element_id);
+        }
     }
 
     /// Handle asset selection (toggle behavior)

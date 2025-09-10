@@ -71,6 +71,72 @@ pub fn pixels_to_samples(pixels: f32, zoom: f32, sample_rate: u32) -> i64 {
     (pixels * (sample_rate as f32 / zoom)) as i64
 }
 
+/// Find which element (if any) a timeline position falls within
+pub fn find_element_at_position(
+    timeline_position_samples: u64,
+    track: &runtime::LayerInfo,
+) -> Option<u64> {
+    for element in &track.elements {
+        let element_start = element.start_time_samples;
+        let element_end = if element.duration_samples == 0 {
+            // Auto-sized element spans to end of its clips or a default size
+            element.clips.iter()
+                .map(|clip| element.start_time_samples + clip.element_offset_samples + clip.length_samples)
+                .max()
+                .unwrap_or(element_start + 48000) // Default 1 second if no clips
+        } else {
+            element_start + element.duration_samples
+        };
+        
+        if timeline_position_samples >= element_start && timeline_position_samples <= element_end {
+            return Some(element.id);
+        }
+    }
+    None
+}
+
+/// Check if a position is near an element's edge (for resizing)
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ElementEdge {
+    Left,
+    Right,
+}
+
+pub fn check_element_edge(
+    mouse_x: f32,
+    element_start_samples: u64,
+    element_duration_samples: u64,
+    view_offset_samples: i64,
+    zoom: f32,
+    sample_rate: u32,
+    timeline_rect: egui::Rect,
+    edge_tolerance: f32,
+) -> Option<ElementEdge> {
+    let samples_to_pixels = zoom / sample_rate as f32;
+    let element_start_x = timeline_rect.min.x + 
+        (element_start_samples as i64 - view_offset_samples) as f32 * samples_to_pixels;
+    
+    let element_width = if element_duration_samples == 0 {
+        200.0 // Default width for auto-sized elements
+    } else {
+        element_duration_samples as f32 * samples_to_pixels
+    };
+    
+    let element_end_x = element_start_x + element_width;
+    
+    // Check left edge
+    if (mouse_x - element_start_x).abs() <= edge_tolerance {
+        return Some(ElementEdge::Left);
+    }
+    
+    // Check right edge
+    if (mouse_x - element_end_x).abs() <= edge_tolerance {
+        return Some(ElementEdge::Right);
+    }
+    
+    None
+}
+
 /// Calculate ruler tick position
 pub fn calculate_ruler_tick_x(
     time_seconds: f64,

@@ -241,8 +241,13 @@ impl Timeline {
         for element in &track.elements {
             // Draw element background
             let element_rect = calculate_element_rect(
+                element.start_time_samples,
+                element.duration_samples,
                 track_top,
                 state.config.track_height,
+                state.viewport.view_offset_samples,
+                state.viewport.zoom,
+                state.sample_rate,
                 timeline_rect,
                 state.config.element_padding,
             );
@@ -295,8 +300,11 @@ impl Timeline {
         timeline_rect: egui::Rect,
     ) {
         for clip in &element.clips {
+            // Calculate absolute clip position: element start + clip offset
+            let clip_absolute_start = element.start_time_samples + clip.element_offset_samples;
+            
             let clip_rect = calculate_clip_rect(
-                clip.start_time_samples,
+                clip_absolute_start,
                 clip.length_samples,
                 track_top,
                 state.config.track_height,

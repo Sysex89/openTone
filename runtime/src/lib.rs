@@ -5,7 +5,10 @@ pub mod engine;
 pub mod sound;
 pub mod asset_manager;
 
-use engine::{AudioEngine, EngineMessage, UIEvent};
+use engine::{AudioEngine, UIEvent};
+
+// Re-export engine messages for external use
+pub use engine::EngineMessage;
 
 /// Information about a clip, sent to the UI for rendering.
 #[derive(Debug, Clone)]
@@ -14,7 +17,8 @@ pub struct ClipInfo {
     pub element_id: u64,
     pub asset_id: String,
     pub name: String,
-    pub start_time_samples: u64,
+    /// Start position of the clip relative to its containing element (in samples)
+    pub element_offset_samples: u64,
     pub length_samples: u64,
 }
 
@@ -41,6 +45,10 @@ pub struct ElementInfo {
     pub element_type: ElementType,
     pub name: String,
     pub clips: Vec<ClipInfo>,
+    /// Start position of the element on the timeline in samples
+    pub start_time_samples: u64,
+    /// Duration of the element in samples (0 = auto-size based on clips)
+    pub duration_samples: u64,
 }
 
 /// Information about a layer, sent to the UI for rendering.

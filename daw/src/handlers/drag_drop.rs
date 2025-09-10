@@ -47,15 +47,25 @@ impl DragDropHandler {
                 layer_id: track_id,
                 element_type: ElementType::Sequential,
                 name: "Element 1".to_string(),
+                start_time_samples: start_samples as u64,
+                duration_samples: 0, // Auto-size based on clips
             });
             // Note: The actual element will be created asynchronously
             // TODO: Queue the LoadSound to be sent after the element is created
         } else {
-            let element_id = state.tracks[track_idx].elements[0].id;
+            let element = &state.tracks[track_idx].elements[0];
+            let element_id = element.id;
+            // Calculate offset within element: drop position - element start
+            let element_offset = if start_samples >= element.start_time_samples as i64 {
+                (start_samples - element.start_time_samples as i64) as u64
+            } else {
+                0 // Clip starts at beginning of element if drop is before element start
+            };
+            
             engine_handle.send(EngineMessage::LoadSound {
                 element_id,
                 asset_id: asset_id.to_string(),
-                start_samples: start_samples as u64,
+                element_offset_samples: element_offset,
             });
         }
     }
@@ -83,9 +93,16 @@ impl DragDropHandler {
                 // Move to first element of target track
                 // TODO: Add more sophisticated element selection during drag
                 if let Some(first_element) = state.tracks[new_track_idx].elements.first() {
+                    // Calculate offset within the target element
+                    let element_offset = if new_start_samples >= first_element.start_time_samples as i64 {
+                        (new_start_samples - first_element.start_time_samples as i64) as u64
+                    } else {
+                        0 // Place at beginning of element if drag is before element start
+                    };
+                    
                     engine_handle.send(EngineMessage::MoveClip {
                         clip_id: drag_state.clip_id,
-                        new_start_samples: new_start_samples as u64,
+                        new_element_offset_samples: element_offset,
                         new_element_id: first_element.id,
                     });
                 }

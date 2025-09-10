@@ -34,16 +34,30 @@ pub fn calculate_clip_rect(
     )
 }
 
-/// Calculate element rectangle covering full track width
+/// Calculate element rectangle using timeline positioning
 pub fn calculate_element_rect(
+    start_samples: u64,
+    duration_samples: u64,
     track_top: f32,
     track_height: f32,
+    view_offset_samples: i64,
+    zoom: f32,
+    sample_rate: u32,
     timeline_rect: egui::Rect,
     padding: f32,
 ) -> egui::Rect {
+    let samples_to_pixels = zoom / sample_rate as f32;
+    let element_start_x = (start_samples as i64 - view_offset_samples) as f32 * samples_to_pixels;
+    let element_width = if duration_samples == 0 {
+        // If no explicit duration, span full visible area (legacy behavior)
+        timeline_rect.width()
+    } else {
+        duration_samples as f32 * samples_to_pixels
+    };
+    
     egui::Rect::from_min_size(
-        egui::pos2(timeline_rect.min.x, track_top + padding),
-        egui::vec2(timeline_rect.width(), track_height - 2.0 * padding),
+        egui::pos2(timeline_rect.min.x + element_start_x, track_top + padding),
+        egui::vec2(element_width, track_height - 2.0 * padding),
     )
 }
 

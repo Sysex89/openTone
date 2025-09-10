@@ -341,7 +341,10 @@ impl eframe::App for DawApp {
 
                         // Draw clips for this element
                         for clip in &element.clips {
-                            let clip_start_x = (clip.start_time_samples as i64 - self.view_offset_samples) as f32 * samples_to_pixels;
+                            // Calculate absolute clip position for rendering
+                            let element = &track.elements.iter().find(|e| e.id == clip.element_id).unwrap();
+                            let clip_absolute_start = element.start_time_samples + clip.element_offset_samples;
+                            let clip_start_x = (clip_absolute_start as i64 - self.view_offset_samples) as f32 * samples_to_pixels;
                             let clip_end_x = clip_start_x + clip.length_samples as f32 * samples_to_pixels;
 
                             if clip_end_x < 0.0 || clip_start_x > timeline_rect.width() {
@@ -425,9 +428,16 @@ impl eframe::App for DawApp {
                                 // For now, we'll move clips to the first element of the target layer
                                 // TODO: Add more sophisticated element selection during drag
                                 if let Some(first_element) = self.tracks[new_track_idx].elements.first() {
+                                    // Calculate offset within target element
+                                    let element_offset = if new_start_samples >= first_element.start_time_samples {
+                                        new_start_samples - first_element.start_time_samples
+                                    } else {
+                                        0
+                                    };
+                                    
                                     self.engine_handle.send(EngineMessage::MoveClip {
                                         clip_id: dragged_clip_id,
-                                        new_start_samples,
+                                        new_element_offset_samples: element_offset,
                                         new_element_id: first_element.id,
                                     });
                                 }
@@ -472,6 +482,8 @@ impl eframe::App for DawApp {
                                 layer_id: track_id,
                                 element_type: ElementType::Sequential,
                                 name: "Element 1".to_string(),
+                                start_time_samples: start_samples as u64,
+                                duration_samples: 0,
                             });
                             // Note: The actual element will be created asynchronously, 
                             // so for now we'll just skip the LoadSound - this is a limitation
@@ -479,10 +491,18 @@ impl eframe::App for DawApp {
                         } else {
                             let element_id = self.tracks[track_idx].elements[0].id;
                             println!("[Debug] Sending LoadSound: element_id={}, asset_id={}, start_samples={}", element_id, asset_id_arc, start_samples);
+                            // Calculate offset within element
+                            let element = &self.tracks[track_idx].elements[0];
+                            let element_offset = if start_samples >= element.start_time_samples as f64 {
+                                (start_samples - element.start_time_samples as f64) as u64
+                            } else {
+                                0
+                            };
+                            
                             self.engine_handle.send(EngineMessage::LoadSound {
                                 element_id,
                                 asset_id: asset_id_arc.to_string(),
-                                start_samples: start_samples as u64,
+                                element_offset_samples: element_offset,
                             });
                         }
                     }
@@ -520,6 +540,8 @@ impl eframe::App for DawApp {
                                             layer_id,
                                             element_type: ElementType::Sequential,
                                             name: format!("Element {}", self.tracks[track_idx].elements.len() + 1),
+                                            start_time_samples: 0,
+                                            duration_samples: 0,
                                         });
                                     }
                                     should_close = true;

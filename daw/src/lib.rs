@@ -1,5 +1,5 @@
 // Re-export commonly used types
-pub use runtime::{AudioEngineHandle, ElementType, LayerInfo};
+pub use runtime::{AudioEngineHandle, ElementType, LayerInfo, EngineMessage};
 
 // Core application modules
 pub mod app;

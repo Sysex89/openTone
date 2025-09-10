@@ -28,7 +28,8 @@ struct SoundClip {
     element_id: u64,
     asset_id: AssetId,
     shared_data: Arc<SharedClipData>,
-    start_time_samples: u64,
+    /// Position of clip relative to its containing element (in samples)
+    element_offset_samples: u64,
     // Each clip has its own resampler to convert its audio to the engine's sample rate.
     resampler: SincFixedIn<f32>,
     // A buffer to hold resampled audio that hasn't been sent to the output yet.
@@ -56,6 +57,9 @@ struct Element {
     element_type: ElementType,
     name: String,
     clips: Vec<SoundClip>,
+    // Timeline positioning
+    start_time_samples: u64,
+    duration_samples: u64,
     // State for element playback behavior
     current_index: usize, // For sequential/round-robin
 }
@@ -151,7 +155,7 @@ impl AudioEngine {
                     self.cue.layer_id_counter += 1;
                     needs_clip_update = true;
                 }
-                EngineMessage::AddElement { layer_id, element_type, name } => {
+                EngineMessage::AddElement { layer_id, element_type, name, start_time_samples, duration_samples } => {
                     let new_id = self.cue.element_id_counter;
                     self.cue.element_id_counter += 1;
                     
@@ -162,12 +166,14 @@ impl AudioEngine {
                             element_type,
                             name,
                             clips: Vec::new(),
+                            start_time_samples,
+                            duration_samples,
                             current_index: 0,
                         });
                     }
                     needs_clip_update = true;
                 }
-                EngineMessage::LoadSound { element_id, asset_id, start_samples } => {
+                EngineMessage::LoadSound { element_id, asset_id, element_offset_samples } => {
                     match self.asset_manager.get_or_load(&asset_id) {
                         Ok(shared_data) => {
                             let source_rate = shared_data.source.get_format().sample_rate;
@@ -199,7 +205,7 @@ impl AudioEngine {
                                         element_id,
                                         asset_id: asset_id.clone(),
                                         shared_data,
-                                        start_time_samples: start_samples,
+                                        element_offset_samples,
                                         resampler,
                                         resampled_buffer: Vec::new(),
                                         input_frames_consumed: 0,
@@ -215,7 +221,7 @@ impl AudioEngine {
                         }
                     }
                 }
-                EngineMessage::MoveClip { clip_id, new_start_samples, new_element_id } => {
+                EngineMessage::MoveClip { clip_id, new_element_offset_samples, new_element_id } => {
                     let mut clip_to_move = None;
                     // Find and remove the clip from its old element
                     for layer in self.cue.layers.iter_mut() {
@@ -234,7 +240,7 @@ impl AudioEngine {
                     if let Some(mut clip) = clip_to_move {
                         for layer in self.cue.layers.iter_mut() {
                             if let Some(new_element) = layer.elements.iter_mut().find(|e| e.id == new_element_id) {
-                                clip.start_time_samples = new_start_samples;
+                                clip.element_offset_samples = new_element_offset_samples;
                                 clip.element_id = new_element_id;
                                 new_element.clips.push(clip);
                                 break;
@@ -258,12 +264,15 @@ impl AudioEngine {
                                 
                                 let clip_input_len = clip.shared_data.resampler_input.get(0).map_or(0, |ch| ch.len());
 
-                                if position < clip.start_time_samples {
+                                // Calculate absolute clip position: element start + clip offset
+                                let clip_absolute_start = element.start_time_samples + clip.element_offset_samples;
+                                
+                                if position < clip_absolute_start {
                                     // Playhead is before this clip starts. Reset its consumption.
                                     clip.input_frames_consumed = 0;
                                 } else {
                                     // Playhead is within or after this clip.
-                                    let position_within_clip_output = position - clip.start_time_samples;
+                                    let position_within_clip_output = position - clip_absolute_start;
                                     
                                     // Convert the output sample position to an input sample position.
                                     let position_within_clip_input = (position_within_clip_output as f64 / ratio).round() as usize;
@@ -305,6 +314,8 @@ impl AudioEngine {
                                 element_type: element.element_type.clone(),
                                 name: format!("{} Copy", element.name),
                                 clips: Vec::new(), // Start with empty clips
+                                start_time_samples: element.start_time_samples,
+                                duration_samples: element.duration_samples,
                                 current_index: 0,
                             };
                             
@@ -313,6 +324,28 @@ impl AudioEngine {
                             break;
                         }
                     }
+                }
+                EngineMessage::MoveElement { element_id, new_layer_id, new_start_time_samples, new_duration_samples } => {
+                    // Find the element and remove it from current layer
+                    let mut element_to_move = None;
+                    for layer in self.cue.layers.iter_mut() {
+                        if let Some(pos) = layer.elements.iter().position(|e| e.id == element_id) {
+                            element_to_move = Some(layer.elements.remove(pos));
+                            break;
+                        }
+                    }
+                    
+                    // Add element to new layer with new positioning
+                    if let Some(mut element) = element_to_move {
+                        element.layer_id = new_layer_id;
+                        element.start_time_samples = new_start_time_samples;
+                        element.duration_samples = new_duration_samples;
+                        
+                        if let Some(target_layer) = self.cue.layers.iter_mut().find(|l| l.id == new_layer_id) {
+                            target_layer.elements.push(element);
+                        }
+                    }
+                    needs_clip_update = true;
                 }
             }
         }
@@ -367,7 +400,8 @@ impl AudioEngine {
                 // Determine the clip's time range in output samples.
                 let ratio = clip.shared_data.source.get_format().sample_rate as f64 / self.cue.sample_rate as f64;
                 let clip_output_len = (clip_input_len as f64 / ratio).ceil() as u64;
-                let clip_start_time = clip.start_time_samples;
+                // Calculate absolute clip position: element start + clip offset within element
+                let clip_start_time = element.start_time_samples + clip.element_offset_samples;
                 let clip_end_time = clip_start_time + clip_output_len;
 
                 // Skip clip if it's not in the current block's time range at all.
@@ -514,7 +548,7 @@ impl AudioEngine {
                         element_id: clip.element_id,
                         asset_id: clip.asset_id.clone(),
                         name: clip.shared_data.source.get_name().to_string(),
-                        start_time_samples: clip.start_time_samples,
+                        element_offset_samples: clip.element_offset_samples,
                         length_samples: clip_output_len,
                     }
                 }).collect();
@@ -524,6 +558,8 @@ impl AudioEngine {
                     element_type: element.element_type.clone(),
                     name: element.name.clone(),
                     clips: clips_info,
+                    start_time_samples: element.start_time_samples,
+                    duration_samples: element.duration_samples,
                 }
             }).collect();
             LayerInfo {
@@ -545,15 +581,23 @@ pub enum EngineMessage {
         layer_id: u64,
         element_type: ElementType,
         name: String,
+        start_time_samples: u64,
+        duration_samples: u64,
+    },
+    MoveElement {
+        element_id: u64,
+        new_layer_id: u64,
+        new_start_time_samples: u64,
+        new_duration_samples: u64,
     },
     LoadSound {
         element_id: u64,
         asset_id: String,
-        start_samples: u64,
+        element_offset_samples: u64,
     },
     MoveClip {
         clip_id: u64,
-        new_start_samples: u64,
+        new_element_offset_samples: u64,
         new_element_id: u64,
     },
     Seek(u64),

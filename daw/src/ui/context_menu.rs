@@ -71,6 +71,8 @@ impl ContextMenu {
                         layer_id,
                         element_type: ElementType::Sequential,
                         name: format!("Element {}", element_count + 1),
+                        start_time_samples: 0, // Start at beginning of timeline
+                        duration_samples: 0,  // Auto-size based on clips
                     });
                 }
                 should_close = true;

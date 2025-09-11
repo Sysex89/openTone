@@ -50,6 +50,57 @@ impl ContextMenu {
 
         if let Some(selected_element_id) = state.selection.selected_element_id {
             // Context menu for selected element
+            
+            // Find the selected element to get its current type
+            let mut current_type = ElementType::Sequential;
+            for track in &state.tracks {
+                if let Some(element) = track.elements.iter().find(|e| e.id == selected_element_id) {
+                    current_type = element.element_type.clone();
+                    break;
+                }
+            }
+            
+            // Element type submenu
+            ui.menu_button(format!("Type: {:?}", current_type), |ui| {
+                if ui.selectable_label(matches!(current_type, ElementType::Sequential), "Sequential").clicked() {
+                    engine_handle.send(EngineMessage::SetElementType { 
+                        element_id: selected_element_id, 
+                        element_type: ElementType::Sequential 
+                    });
+                    should_close = true;
+                }
+                if ui.selectable_label(matches!(current_type, ElementType::RoundRobin), "Round Robin").clicked() {
+                    engine_handle.send(EngineMessage::SetElementType { 
+                        element_id: selected_element_id, 
+                        element_type: ElementType::RoundRobin 
+                    });
+                    should_close = true;
+                }
+                if ui.selectable_label(matches!(current_type, ElementType::Random), "Random").clicked() {
+                    engine_handle.send(EngineMessage::SetElementType { 
+                        element_id: selected_element_id, 
+                        element_type: ElementType::Random 
+                    });
+                    should_close = true;
+                }
+                if ui.selectable_label(matches!(current_type, ElementType::Conditional), "Conditional").clicked() {
+                    engine_handle.send(EngineMessage::SetElementType { 
+                        element_id: selected_element_id, 
+                        element_type: ElementType::Conditional 
+                    });
+                    should_close = true;
+                }
+                if ui.selectable_label(matches!(current_type, ElementType::Crossfade), "Crossfade").clicked() {
+                    engine_handle.send(EngineMessage::SetElementType { 
+                        element_id: selected_element_id, 
+                        element_type: ElementType::Crossfade 
+                    });
+                    should_close = true;
+                }
+            });
+            
+            ui.separator();
+            
             if ui.button("Duplicate Element").clicked() {
                 engine_handle.send(EngineMessage::DuplicateElement(selected_element_id));
                 should_close = true;

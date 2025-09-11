@@ -62,6 +62,66 @@ struct Element {
     duration_samples: u64,
     // State for element playback behavior
     current_index: usize, // For sequential/round-robin
+    last_playhead: u64,   // Track last playhead position to detect loops
+    loop_count: u32,      // Track number of times element has looped
+}
+
+impl Element {
+    /// Get the clip that should be playing at the given playhead position
+    /// based on the element's type and current state.
+    fn get_active_clip_index(&mut self, playhead: u64) -> Option<usize> {
+        if self.clips.is_empty() {
+            return None;
+        }
+
+        // Check if we've looped
+        let element_end = self.start_time_samples + self.duration_samples;
+        if playhead >= self.start_time_samples && playhead < element_end {
+            // We're within the element's bounds
+            
+            // Check if we've crossed a loop boundary
+            if self.duration_samples > 0 {
+                let position_in_element = playhead - self.start_time_samples;
+                let current_loop = (position_in_element / self.duration_samples) as u32;
+                
+                if current_loop > self.loop_count {
+                    self.loop_count = current_loop;
+                    // Advance index for sequential/round-robin on loop
+                    match self.element_type {
+                        ElementType::Sequential | ElementType::RoundRobin => {
+                            self.current_index = (self.current_index + 1) % self.clips.len();
+                        }
+                        ElementType::Random => {
+                            // Use a simple pseudo-random based on loop count
+                            // In production, we'd want a proper RNG
+                            self.current_index = ((self.loop_count as usize * 7919) + self.id as usize) % self.clips.len();
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            
+            self.last_playhead = playhead;
+            
+            match self.element_type {
+                ElementType::Sequential | ElementType::RoundRobin | ElementType::Random => {
+                    Some(self.current_index)
+                }
+                ElementType::Conditional => {
+                    // For now, just play the first clip
+                    // In the future, this would check game state
+                    Some(0)
+                }
+                ElementType::Crossfade => {
+                    // For crossfade, we'd return multiple clips with blend weights
+                    // For now, just play all clips (existing behavior)
+                    None  // Signal to play all clips
+                }
+            }
+        } else {
+            None
+        }
+    }
 }
 
 /// Represents a single layer in the project.
@@ -140,6 +200,11 @@ impl AudioEngine {
                     self.cue.playhead = 0;
                     for layer in self.cue.layers.iter_mut() {
                         for element in layer.elements.iter_mut() {
+                            // Reset element state
+                            element.current_index = 0;
+                            element.last_playhead = 0;
+                            element.loop_count = 0;
+                            
                             for clip in element.clips.iter_mut() {
                                 clip.input_frames_consumed = 0;
                                 clip.output_frames_consumed = 0;
@@ -169,6 +234,8 @@ impl AudioEngine {
                             start_time_samples,
                             duration_samples,
                             current_index: 0,
+                            last_playhead: 0,
+                            loop_count: 0,
                         });
                     }
                     needs_clip_update = true;
@@ -253,6 +320,15 @@ impl AudioEngine {
                     self.cue.playhead = position;
                     for layer in self.cue.layers.iter_mut() {
                         for element in layer.elements.iter_mut() {
+                            // Reset element state for new position
+                            element.last_playhead = position;
+                            if position < element.start_time_samples {
+                                element.current_index = 0;
+                                element.loop_count = 0;
+                            } else if element.duration_samples > 0 {
+                                let position_in_element = position - element.start_time_samples;
+                                element.loop_count = (position_in_element / element.duration_samples) as u32;
+                            }
                             for clip in element.clips.iter_mut() {
                                 // Reset transient state for all clips
                                 clip.output_frames_consumed = 0;
@@ -317,6 +393,8 @@ impl AudioEngine {
                                 start_time_samples: element.start_time_samples,
                                 duration_samples: element.duration_samples,
                                 current_index: 0,
+                                last_playhead: 0,
+                                loop_count: 0,
                             };
                             
                             layer.elements.push(new_element);
@@ -343,6 +421,19 @@ impl AudioEngine {
                         
                         if let Some(target_layer) = self.cue.layers.iter_mut().find(|l| l.id == new_layer_id) {
                             target_layer.elements.push(element);
+                        }
+                    }
+                    needs_clip_update = true;
+                }
+                EngineMessage::SetElementType { element_id, element_type } => {
+                    // Find the element and update its type
+                    for layer in self.cue.layers.iter_mut() {
+                        if let Some(element) = layer.elements.iter_mut().find(|e| e.id == element_id) {
+                            element.element_type = element_type;
+                            // Reset playback state when changing type
+                            element.current_index = 0;
+                            element.loop_count = 0;
+                            break;
                         }
                     }
                     needs_clip_update = true;
@@ -388,7 +479,18 @@ impl AudioEngine {
                 let mut element_sum_sq = 0.0;
                 let mut element_samples_count = 0;
 
-                for clip in element.clips.iter_mut() {
+                // Determine which clip(s) should be active based on element type
+                let active_clip_index = element.get_active_clip_index(self.cue.playhead);
+                
+                // Process clips based on element type
+                for (clip_index, clip) in element.clips.iter_mut().enumerate() {
+                    // Skip clips that aren't active for this element type
+                    if let Some(active_idx) = active_clip_index {
+                        if clip_index != active_idx {
+                            continue;
+                        }
+                    }
+                    // If active_clip_index is None (e.g., Crossfade), play all clips
                 let mut clip_sum_sq = 0.0;
                 let mut clip_samples_count = 0;
 
@@ -589,6 +691,10 @@ pub enum EngineMessage {
         new_layer_id: u64,
         new_start_time_samples: u64,
         new_duration_samples: u64,
+    },
+    SetElementType {
+        element_id: u64,
+        element_type: ElementType,
     },
     LoadSound {
         element_id: u64,

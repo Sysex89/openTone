@@ -314,6 +314,23 @@ impl Timeline {
                 egui::FontId::proportional(9.0),
                 egui::Color32::LIGHT_GRAY,
             );
+            
+            // Draw element type indicator
+            let type_str = match element.element_type {
+                runtime::ElementType::Sequential => "SEQ",
+                runtime::ElementType::RoundRobin => "RR",
+                runtime::ElementType::Random => "RND",
+                runtime::ElementType::Conditional => "COND",
+                runtime::ElementType::Crossfade => "XFADE",
+            };
+            
+            ui.painter().text(
+                egui::pos2(element_rect.max.x - 5.0, element_rect.min.y + 2.0),
+                egui::Align2::RIGHT_TOP,
+                type_str,
+                egui::FontId::proportional(8.0),
+                egui::Color32::from_gray(150),
+            );
 
             // Draw clips for this element
             Self::draw_clips_for_element(state, ui, element, track_top, timeline_rect);

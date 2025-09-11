@@ -72,36 +72,14 @@ impl ContextMenu {
             }
             
             // Element type submenu
-            ui.menu_button(format!("Type: {:?}", current_type), |ui| {
-                if ui.selectable_label(matches!(current_type, ElementType::Sequential), "Sequential").clicked() {
-                    engine_handle.send(EngineMessage::SetElementType { 
-                        element_id: selected_element_id, 
-                        element_type: ElementType::Sequential 
-                    });
-                }
-                if ui.selectable_label(matches!(current_type, ElementType::RoundRobin), "Round Robin").clicked() {
-                    engine_handle.send(EngineMessage::SetElementType { 
-                        element_id: selected_element_id, 
-                        element_type: ElementType::RoundRobin 
-                    });
-                }
-                if ui.selectable_label(matches!(current_type, ElementType::Random), "Random").clicked() {
-                    engine_handle.send(EngineMessage::SetElementType { 
-                        element_id: selected_element_id, 
-                        element_type: ElementType::Random 
-                    });
-                }
-                if ui.selectable_label(matches!(current_type, ElementType::Conditional), "Conditional").clicked() {
-                    engine_handle.send(EngineMessage::SetElementType { 
-                        element_id: selected_element_id, 
-                        element_type: ElementType::Conditional 
-                    });
-                }
-                if ui.selectable_label(matches!(current_type, ElementType::Crossfade), "Crossfade").clicked() {
-                    engine_handle.send(EngineMessage::SetElementType { 
-                        element_id: selected_element_id, 
-                        element_type: ElementType::Crossfade 
-                    });
+            ui.menu_button(format!("Type: {}", current_type.name()), |ui| {
+                for element_type in ElementType::all() {
+                    if ui.selectable_label(current_type == *element_type, element_type.name()).clicked() {
+                        engine_handle.send(EngineMessage::SetElementType { 
+                            element_id: selected_element_id, 
+                            element_type: *element_type 
+                        });
+                    }
                 }
             });
             

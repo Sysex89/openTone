@@ -4,11 +4,12 @@ use std::sync::Arc;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use ringbuf::{HeapConsumer, HeapProducer};
 use rubato::{
-    SincFixedIn, SincInterpolationParameters, SincInterpolationType, Resampler
+    Resampler, SincFixedIn, SincInterpolationParameters, SincInterpolationType
 };
 
-use crate::asset_manager::{AssetId, AssetManager, SharedClipData};
-use crate::{ClipInfo, ElementInfo, ElementType, LayerInfo};
+use crate::asset_manager::{AssetId, AssetManager};
+use crate::element::{Element, ElementType, ElementInfo, ClipInfo, SoundClip};
+use crate::LayerInfo;
 
 #[derive(Debug, Clone)]
 pub enum UIEvent {
@@ -22,24 +23,6 @@ pub enum UIEvent {
     },
 }
 
-/// A sound clip on the cue, holding the sound data and its resampler.
-struct SoundClip {
-    id: u64,
-    element_id: u64,
-    asset_id: AssetId,
-    shared_data: Arc<SharedClipData>,
-    /// Position of clip relative to its containing element (in samples)
-    element_offset_samples: u64,
-    // Each clip has its own resampler to convert its audio to the engine's sample rate.
-    resampler: SincFixedIn<f32>,
-    // A buffer to hold resampled audio that hasn't been sent to the output yet.
-    // This is crucial for handling the boundaries between processing blocks correctly.
-    resampled_buffer: Vec<Vec<f32>>,
-    // Keep track of how many input frames have been consumed by the resampler.
-    input_frames_consumed: usize,
-    // Keep track of how many frames from the `resampled_buffer` have been played.
-    output_frames_consumed: usize,
-}
 
 /// The main audio engine.
 /// This will run on a dedicated real-time audio thread.
@@ -50,79 +33,6 @@ pub struct AudioEngine {
     cue: Cue,
 }
 
-/// Represents an element containing clips with interactive behaviors.
-struct Element {
-    id: u64,
-    layer_id: u64,
-    element_type: ElementType,
-    name: String,
-    clips: Vec<SoundClip>,
-    // Timeline positioning
-    start_time_samples: u64,
-    duration_samples: u64,
-    // State for element playback behavior
-    current_index: usize, // For sequential/round-robin
-    last_playhead: u64,   // Track last playhead position to detect loops
-    loop_count: u32,      // Track number of times element has looped
-}
-
-impl Element {
-    /// Get the clip that should be playing at the given playhead position
-    /// based on the element's type and current state.
-    fn get_active_clip_index(&mut self, playhead: u64) -> Option<usize> {
-        if self.clips.is_empty() {
-            return None;
-        }
-
-        // Check if we've looped
-        let element_end = self.start_time_samples + self.duration_samples;
-        if playhead >= self.start_time_samples && playhead < element_end {
-            // We're within the element's bounds
-            
-            // Check if we've crossed a loop boundary
-            if self.duration_samples > 0 {
-                let position_in_element = playhead - self.start_time_samples;
-                let current_loop = (position_in_element / self.duration_samples) as u32;
-                
-                if current_loop > self.loop_count {
-                    self.loop_count = current_loop;
-                    // Advance index for sequential/round-robin on loop
-                    match self.element_type {
-                        ElementType::Sequential | ElementType::RoundRobin => {
-                            self.current_index = (self.current_index + 1) % self.clips.len();
-                        }
-                        ElementType::Random => {
-                            // Use a simple pseudo-random based on loop count
-                            // In production, we'd want a proper RNG
-                            self.current_index = ((self.loop_count as usize * 7919) + self.id as usize) % self.clips.len();
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            
-            self.last_playhead = playhead;
-            
-            match self.element_type {
-                ElementType::Sequential | ElementType::RoundRobin | ElementType::Random => {
-                    Some(self.current_index)
-                }
-                ElementType::Conditional => {
-                    // For now, just play the first clip
-                    // In the future, this would check game state
-                    Some(0)
-                }
-                ElementType::Crossfade => {
-                    // For crossfade, we'd return multiple clips with blend weights
-                    // For now, just play all clips (existing behavior)
-                    None  // Signal to play all clips
-                }
-            }
-        } else {
-            None
-        }
-    }
-}
 
 /// Represents a single layer in the project.
 struct Layer {
@@ -267,7 +177,7 @@ impl AudioEngine {
                             // Find the element and add the clip to it
                             for layer in self.cue.layers.iter_mut() {
                                 if let Some(element) = layer.elements.iter_mut().find(|e| e.id == element_id) {
-                                    element.clips.push(SoundClip {
+                                    element.add_clip(SoundClip {
                                         id: new_id,
                                         element_id,
                                         asset_id: asset_id.clone(),
@@ -365,7 +275,7 @@ impl AudioEngine {
                 EngineMessage::DeleteClip(clip_id) => {
                     for layer in self.cue.layers.iter_mut() {
                         for element in layer.elements.iter_mut() {
-                            element.clips.retain(|c| c.id != clip_id);
+                            element.remove_clip(clip_id);
                         }
                     }
                     needs_clip_update = true;

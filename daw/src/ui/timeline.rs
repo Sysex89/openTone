@@ -316,13 +316,7 @@ impl Timeline {
             );
             
             // Draw element type indicator
-            let type_str = match element.element_type {
-                runtime::ElementType::Sequential => "SEQ",
-                runtime::ElementType::RoundRobin => "RR",
-                runtime::ElementType::Random => "RND",
-                runtime::ElementType::Conditional => "COND",
-                runtime::ElementType::Crossfade => "XFADE",
-            };
+            let type_str = element.element_type.abbreviation();
             
             ui.painter().text(
                 egui::pos2(element_rect.max.x - 5.0, element_rect.min.y + 2.0),

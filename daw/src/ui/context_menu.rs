@@ -16,22 +16,33 @@ impl ContextMenu {
         if let Some(menu_state) = state.interaction.context_menu.clone() {
             let popup_id = egui::Id::new("context_menu");
 
-            egui::Area::new(popup_id)
+            let response = egui::Area::new(popup_id)
                 .fixed_pos(menu_state.position)
+                .order(egui::Order::Foreground)  // Ensure it's on top
+                .interactable(true)
+                .movable(false)
                 .show(ctx, |ui| {
-                    egui::Frame::popup(ui.style()).show(ui, |ui| {
-                        should_close = Self::show_menu_content(
-                            state, 
-                            engine_handle, 
-                            ui, 
-                            &menu_state
-                        );
-                    });
+                    egui::Frame::popup(ui.style())
+                        .fill(egui::Color32::from_gray(50))  // Make sure it has a background
+                        .show(ui, |ui| {
+                            ui.set_min_width(150.0);  // Ensure minimum width
+                            should_close = Self::show_menu_content(
+                                state, 
+                                engine_handle, 
+                                ui, 
+                                &menu_state
+                            );
+                        });
                 });
 
-            // Close menu if clicked elsewhere
-            if ctx.input(|i| i.pointer.any_click()) {
-                should_close = true;
+            // Close menu if clicked elsewhere (but not on the initial right-click or within the menu)
+            if ctx.input(|i| i.pointer.any_click() && !i.pointer.secondary_clicked()) {
+                if let Some(pos) = ctx.input(|i| i.pointer.hover_pos()) {
+                    // Check if click is outside the menu area
+                    if !response.response.rect.contains(pos) {
+                        should_close = true;
+                    }
+                }
             }
         }
 
@@ -67,35 +78,30 @@ impl ContextMenu {
                         element_id: selected_element_id, 
                         element_type: ElementType::Sequential 
                     });
-                    should_close = true;
                 }
                 if ui.selectable_label(matches!(current_type, ElementType::RoundRobin), "Round Robin").clicked() {
                     engine_handle.send(EngineMessage::SetElementType { 
                         element_id: selected_element_id, 
                         element_type: ElementType::RoundRobin 
                     });
-                    should_close = true;
                 }
                 if ui.selectable_label(matches!(current_type, ElementType::Random), "Random").clicked() {
                     engine_handle.send(EngineMessage::SetElementType { 
                         element_id: selected_element_id, 
                         element_type: ElementType::Random 
                     });
-                    should_close = true;
                 }
                 if ui.selectable_label(matches!(current_type, ElementType::Conditional), "Conditional").clicked() {
                     engine_handle.send(EngineMessage::SetElementType { 
                         element_id: selected_element_id, 
                         element_type: ElementType::Conditional 
                     });
-                    should_close = true;
                 }
                 if ui.selectable_label(matches!(current_type, ElementType::Crossfade), "Crossfade").clicked() {
                     engine_handle.send(EngineMessage::SetElementType { 
                         element_id: selected_element_id, 
                         element_type: ElementType::Crossfade 
                     });
-                    should_close = true;
                 }
             });
             

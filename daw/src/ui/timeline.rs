@@ -290,8 +290,8 @@ impl Timeline {
             if element_response.clicked_by(egui::PointerButton::Secondary) {
                 if let Some(click_pos) = element_response.interact_pointer_pos() {
                     let track_idx = y_to_track_index(click_pos.y, timeline_rect, state.config.track_height);
-                    ContextMenu::open_at_position(state, click_pos, track_idx);
                     state.selection.selected_element_id = Some(element.id);
+                    ContextMenu::open_at_position(state, click_pos, track_idx);
                 }
             }
 

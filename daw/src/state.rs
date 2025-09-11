@@ -89,7 +89,7 @@ pub struct ContextMenuState {
 impl DawState {
     pub fn new(sample_rate: u32) -> Self {
         Self {
-            tracks: vec![LayerInfo { id: 0, elements: Vec::new() }],
+            tracks: vec![LayerInfo { id: 0, elements: Vec::new(), name: "Track 1".to_string(), mute: false, pan: 0.0, solo: false, volume: 1.0 }],
             imported_assets: Vec::new(),
             playhead_position: 0,
             sample_rate,

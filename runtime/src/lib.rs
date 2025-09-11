@@ -1,25 +1,31 @@
 use cpal::traits::{DeviceTrait, HostTrait};
 use ringbuf::{HeapConsumer, HeapProducer, HeapRb};
 
+// Core modules
 pub mod engine;
 pub mod sound;
 pub mod asset_manager;
+
+// New hierarchical modules
+pub mod session;
+pub mod bank;
+pub mod cue;
+pub mod layer;
 pub mod element;
+pub mod clip;
 
 use engine::{AudioEngine, UIEvent};
 
 // Re-export engine messages for external use
 pub use engine::EngineMessage;
 
-// Re-export element types for external use
+// Re-export types from new modules
+pub use session::{Session, SessionId, GlobalSettings};
+pub use bank::{Bank, BankId, LoadPriority};
+pub use cue::{Cue, CueId, PlaybackState, TriggerParameters};
+pub use layer::{Layer, LayerId, LayerInfo};
 pub use element::{ElementType, ElementInfo, ClipInfo};
-
-/// Information about a layer, sent to the UI for rendering.
-#[derive(Debug, Clone)]
-pub struct LayerInfo {
-    pub id: u64,
-    pub elements: Vec<ElementInfo>,
-}
+pub use clip::{Clip, ClipId};
 
 /// Starts the audio engine on a new thread and returns a handle to it.
 pub fn start_audio_engine() -> AudioEngineHandle {

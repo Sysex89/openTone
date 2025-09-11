@@ -576,7 +576,12 @@ impl AudioEngine {
             }).collect();
             LayerInfo {
                 id: layer.id,
+                name: String::from("Layer"), // TODO: Get actual layer name
                 elements: elements_info,
+                volume: 1.0,
+                pan: 0.0,
+                mute: false,
+                solo: false,
             }
         }).collect();
         let _ = self.sender.push(UIEvent::CueUpdated(layers_info));

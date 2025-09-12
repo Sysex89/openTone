@@ -60,6 +60,8 @@ pub struct InteractionState {
 pub struct ClipDragState {
     pub clip_id: u64,
     pub offset: egui::Vec2,
+    pub lane: usize,        // Which lane the clip was in
+    pub total_lanes: usize, // Total number of lanes in the element
 }
 
 /// Element drag and drop state

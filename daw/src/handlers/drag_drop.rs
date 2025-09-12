@@ -18,6 +18,27 @@ impl DragDropHandler {
             state.interaction.dragging_clip = Some(ClipDragState {
                 clip_id,
                 offset: pointer_pos - clip_rect_min,
+                lane: 0,
+                total_lanes: 1,
+            });
+        }
+    }
+    
+    /// Start dragging a clip with lane information
+    pub fn start_clip_drag_with_lane(
+        state: &mut DawState,
+        clip_id: u64,
+        pointer_pos: egui::Pos2,
+        clip_rect_min: egui::Pos2,
+        lane: usize,
+        total_lanes: usize,
+    ) {
+        if state.selection.selected_clip_id == Some(clip_id) {
+            state.interaction.dragging_clip = Some(ClipDragState {
+                clip_id,
+                offset: pointer_pos - clip_rect_min,
+                lane,
+                total_lanes,
             });
         }
     }
@@ -311,11 +332,19 @@ impl DragDropHandler {
                 for element in &track.elements {
                     if let Some(clip) = element.clips.iter().find(|c| c.id == drag_state.clip_id) {
                         let samples_to_pixels = state.viewport.zoom / state.sample_rate as f32;
+                        
+                        // Calculate height based on lanes
+                        let clip_height = if drag_state.total_lanes > 1 {
+                            (state.config.track_height - 20.0) / drag_state.total_lanes as f32
+                        } else {
+                            state.config.track_height - 20.0
+                        };
+                        
                         let preview_rect = egui::Rect::from_min_size(
                             new_clip_pos,
                             egui::vec2(
                                 clip.length_samples as f32 * samples_to_pixels,
-                                state.config.track_height - 20.0
+                                clip_height
                             ),
                         );
                         ui.painter().rect_stroke(
@@ -324,6 +353,17 @@ impl DragDropHandler {
                             egui::Stroke::new(2.0, egui::Color32::YELLOW),
                             egui::StrokeKind::Middle
                         );
+                        
+                        // Show lane indicator if multiple lanes
+                        if drag_state.total_lanes > 1 {
+                            ui.painter().text(
+                                preview_rect.left_top() + egui::vec2(5.0, 5.0),
+                                egui::Align2::LEFT_TOP,
+                                format!("Lane {}/{}", drag_state.lane + 1, drag_state.total_lanes),
+                                egui::FontId::proportional(10.0),
+                                egui::Color32::YELLOW,
+                            );
+                        }
                         return;
                     }
                 }

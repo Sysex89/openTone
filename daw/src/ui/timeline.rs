@@ -422,9 +422,17 @@ impl Timeline {
                 SelectionHandler::select_clip(state, clip.id);
             }
 
-            if clip_response.drag_started() {
+            if clip_response.drag_started_by(egui::PointerButton::Primary) {
                 let pointer_pos = ui.input(|i| i.pointer.interact_pos()).unwrap_or_default();
-                DragDropHandler::start_clip_drag(state, clip.id, pointer_pos, clip_rect.min);
+                // Store lane info in drag state for proper preview rendering
+                DragDropHandler::start_clip_drag_with_lane(
+                    state, 
+                    clip.id, 
+                    pointer_pos, 
+                    clip_rect.min,
+                    lane,
+                    num_lanes,
+                );
             }
 
             let is_being_dragged = state.interaction.dragging_clip

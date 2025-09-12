@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::collections::HashMap;
 use eframe::egui;
 use crate::{
     AudioEngineHandle,
@@ -325,6 +326,20 @@ impl Timeline {
                 egui::FontId::proportional(8.0),
                 egui::Color32::from_gray(150),
             );
+            
+            // Draw overlap indicator if clips are stacked
+            let clip_lanes = Self::calculate_clip_lanes(element);
+            let num_lanes = clip_lanes.values().max().copied().unwrap_or(0) + 1;
+            if num_lanes > 1 {
+                // Draw stacked indicator
+                ui.painter().text(
+                    egui::pos2(element_rect.max.x - 35.0, element_rect.min.y + 2.0),
+                    egui::Align2::RIGHT_TOP,
+                    format!("{}↕", num_lanes),
+                    egui::FontId::proportional(8.0),
+                    egui::Color32::from_rgb(150, 150, 100),
+                );
+            }
 
             // Draw clips for this element
             Self::draw_clips_for_element(state, ui, element, track_top, timeline_rect);
@@ -338,15 +353,53 @@ impl Timeline {
         track_top: f32,
         timeline_rect: egui::Rect,
     ) {
+        // Calculate lanes for overlapping clips
+        let clip_lanes = Self::calculate_clip_lanes(element);
+        let num_lanes = clip_lanes.values().max().copied().unwrap_or(0) + 1;
+        let lane_height = if num_lanes > 1 {
+            state.config.track_height / num_lanes as f32
+        } else {
+            state.config.track_height
+        };
+        
+        // Draw lane dividers if there are multiple lanes
+        if num_lanes > 1 {
+            for i in 1..num_lanes {
+                let y = track_top + (i as f32 * lane_height);
+                let element_rect = calculate_element_rect(
+                    element.start_time_samples,
+                    element.duration_samples,
+                    track_top,
+                    state.config.track_height,
+                    state.viewport.view_offset_samples,
+                    state.viewport.zoom,
+                    state.sample_rate,
+                    timeline_rect,
+                    state.config.element_padding,
+                );
+                
+                // Draw a subtle line to separate lanes
+                ui.painter().line_segment(
+                    [
+                        egui::pos2(element_rect.min.x, y),
+                        egui::pos2(element_rect.max.x, y),
+                    ],
+                    egui::Stroke::new(0.5, egui::Color32::from_gray(60)),
+                );
+            }
+        }
+        
         for clip in &element.clips {
+            let lane = clip_lanes.get(&clip.id).copied().unwrap_or(0);
+            let lane_offset = lane as f32 * lane_height;
             // Calculate absolute clip position: element start + clip offset
             let clip_absolute_start = element.start_time_samples + clip.element_offset_samples;
             
             let clip_rect = calculate_clip_rect(
                 clip_absolute_start,
                 clip.length_samples,
-                track_top,
-                state.config.track_height,
+                track_top + lane_offset,
+                lane_height,
                 state.viewport.view_offset_samples,
                 state.viewport.zoom,
                 state.sample_rate,
@@ -431,6 +484,44 @@ impl Timeline {
         }
     }
 
+    /// Calculate lane assignments for overlapping clips
+    fn calculate_clip_lanes(element: &runtime::ElementInfo) -> HashMap<u64, usize> {
+        let mut lanes = HashMap::new();
+        let mut lane_ends: Vec<u64> = Vec::new(); // Track when each lane becomes available
+        
+        // Sort clips by start time
+        let mut sorted_clips: Vec<_> = element.clips.iter().collect();
+        sorted_clips.sort_by_key(|clip| clip.element_offset_samples);
+        
+        for clip in sorted_clips {
+            let clip_start = clip.element_offset_samples;
+            let clip_end = clip_start + clip.length_samples;
+            
+            // Find the first available lane
+            let mut assigned_lane = None;
+            for (lane_idx, &lane_end) in lane_ends.iter().enumerate() {
+                if clip_start >= lane_end {
+                    // This lane is available
+                    assigned_lane = Some(lane_idx);
+                    lane_ends[lane_idx] = clip_end;
+                    break;
+                }
+            }
+            
+            // If no lane available, create a new one
+            let lane = if let Some(lane) = assigned_lane {
+                lane
+            } else {
+                lane_ends.push(clip_end);
+                lane_ends.len() - 1
+            };
+            
+            lanes.insert(clip.id, lane);
+        }
+        
+        lanes
+    }
+    
     fn draw_playhead(state: &DawState, ui: &mut egui::Ui, timeline_rect: egui::Rect) {
         let samples_to_pixels = state.viewport.zoom / state.sample_rate as f32;
         let playhead_x = timeline_rect.min.x + 

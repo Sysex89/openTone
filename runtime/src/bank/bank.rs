@@ -5,11 +5,12 @@ use crate::cue::{Cue, CueId};
 pub type BankId = u64;
 
 /// Loading priority for banks
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum LoadPriority {
     /// Always loaded (e.g., UI sounds, essential game sounds)
     Essential,
     /// Load when entering a specific scene or area
+    #[default]
     OnDemand,
     /// Load during idle time or in background
     Background,

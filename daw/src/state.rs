@@ -133,6 +133,8 @@ impl DawState {
 
     /// Update session information from the engine
     pub fn update_session(&mut self, session_info: SessionInfo) {
+        // Update the banks list with the full bank information
+        self.banks = session_info.banks.clone();
         self.session = Some(session_info);
     }
 

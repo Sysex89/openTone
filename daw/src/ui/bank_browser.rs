@@ -2,6 +2,17 @@ use eframe::egui;
 use runtime::{BankId, CueId, LoadPriority};
 use crate::{state::DawState, AudioEngineHandle};
 
+#[derive(Default)]
+pub struct BankBrowserState {
+    pub show_create_bank_dialog: bool,
+    pub show_create_cue_dialog: Option<BankId>,
+    pub show_delete_bank_dialog: Option<BankId>,
+    pub show_delete_cue_dialog: Option<(BankId, CueId)>,
+    pub new_bank_name: String,
+    pub new_cue_name: String,
+    pub selected_priority: LoadPriority,
+}
+
 pub struct BankBrowser;
 
 impl BankBrowser {
@@ -18,13 +29,24 @@ impl BankBrowser {
                     ui.separator();
                 }
 
-                // Bank creation
+                // Bank creation toolbar
                 ui.horizontal(|ui| {
-                    if ui.button("+ Bank").clicked() {
+                    if ui.button("📁 New Bank").clicked() {
+                        // Add state for dialog management to DawState later
                         engine.send(runtime::EngineMessage::CreateBank {
                             name: format!("Bank {}", state.banks.len() + 1),
                             load_priority: LoadPriority::OnDemand,
                         });
+                    }
+
+                    ui.separator();
+
+                    if ui.small_button("📤 Import").clicked() {
+                        // TODO: Implement bank import functionality
+                    }
+
+                    if ui.small_button("💾 Export").clicked() {
+                        // TODO: Implement bank export functionality
                     }
                 });
                 ui.separator();
@@ -37,7 +59,7 @@ impl BankBrowser {
 
                         ui.horizontal(|ui| {
                             // Bank status indicator
-                            let status_color = if is_loaded { egui::Color32::GREEN } else { egui::Color32::RED };
+                            let status_color = if is_loaded { egui::Color32::GREEN } else { egui::Color32::GRAY };
                             ui.colored_label(status_color, "●");
 
                             // Bank name - clickable to select
@@ -47,7 +69,8 @@ impl BankBrowser {
                                 egui::RichText::new(&bank.name)
                             };
 
-                            if ui.selectable_label(false, bank_text).clicked() {
+                            let bank_response = ui.selectable_label(is_current, bank_text);
+                            if bank_response.clicked() {
                                 state.current_bank_id = Some(bank.id);
                                 // Select first cue if available
                                 if let Some(first_cue) = bank.cue_infos.first() {
@@ -55,9 +78,34 @@ impl BankBrowser {
                                 }
                             }
 
+                            // Right-click context menu for bank
+                            bank_response.context_menu(|ui| {
+                                if ui.button("🎵 New Cue").clicked() {
+                                    engine.send(runtime::EngineMessage::CreateCue {
+                                        bank_id: bank.id,
+                                        name: format!("Cue {}", bank.cue_infos.len() + 1),
+                                    });
+                                    ui.close();
+                                }
+                                ui.separator();
+                                if ui.button("♾️ Rename Bank").clicked() {
+                                    // TODO: Add rename functionality
+                                    ui.close();
+                                }
+                                if ui.button("🗑️ Delete Bank").clicked() {
+                                    engine.send(runtime::EngineMessage::DeleteBank(bank.id));
+                                    ui.close();
+                                }
+                            });
+
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                // Delete button
+                                if ui.small_button("❌").clicked() {
+                                    engine.send(runtime::EngineMessage::DeleteBank(bank.id));
+                                }
+
                                 // Load/Unload button
-                                let button_text = if is_loaded { "Unload" } else { "Load" };
+                                let button_text = if is_loaded { "📤" } else { "💾" };
                                 if ui.small_button(button_text).clicked() {
                                     let message = if is_loaded {
                                         runtime::EngineMessage::UnloadBank(bank.id)
@@ -74,23 +122,64 @@ impl BankBrowser {
                             ui.indent("cues", |ui| {
                                 for cue in &bank.cue_infos {
                                     let is_current_cue = state.current_cue_id == Some(cue.id);
-                                    let cue_text = if is_current_cue {
-                                        egui::RichText::new(&cue.name).italics()
-                                    } else {
-                                        egui::RichText::new(&cue.name)
-                                    };
 
-                                    if ui.selectable_label(is_current_cue, cue_text).clicked() {
-                                        state.current_cue_id = Some(cue.id);
-                                        engine.send(runtime::EngineMessage::SelectCue {
-                                            bank_id: bank.id,
-                                            cue_id: cue.id,
+                                    ui.horizontal(|ui| {
+                                        let cue_text = if is_current_cue {
+                                            egui::RichText::new(&format!("🎵 {}", cue.name)).italics()
+                                        } else {
+                                            egui::RichText::new(&format!("🎵 {}", cue.name))
+                                        };
+
+                                        let cue_response = ui.selectable_label(is_current_cue, cue_text);
+                                        if cue_response.clicked() {
+                                            state.current_cue_id = Some(cue.id);
+                                            engine.send(runtime::EngineMessage::SelectCue {
+                                                bank_id: bank.id,
+                                                cue_id: cue.id,
+                                            });
+                                        }
+
+                                        // Right-click context menu for cue
+                                        cue_response.context_menu(|ui| {
+                                            if ui.button("♾️ Rename Cue").clicked() {
+                                                // TODO: Add rename functionality
+                                                ui.close();
+                                            }
+                                            if ui.button("📋 Duplicate Cue").clicked() {
+                                                // TODO: Add duplicate functionality
+                                                ui.close();
+                                            }
+                                            if ui.button("🗑️ Delete Cue").clicked() {
+                                                engine.send(runtime::EngineMessage::DeleteCue {
+                                                    bank_id: bank.id,
+                                                    cue_id: cue.id,
+                                                });
+                                                ui.close();
+                                            }
                                         });
-                                    }
+
+                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                            // Delete cue button
+                                            if ui.small_button("❌").clicked() {
+                                                engine.send(runtime::EngineMessage::DeleteCue {
+                                                    bank_id: bank.id,
+                                                    cue_id: cue.id,
+                                                });
+                                            }
+                                        });
+                                    });
+
+                                    // Show cue info
+                                    ui.horizontal(|ui| {
+                                        ui.small(format!("Layers: {}", cue.layers.len()));
+                                        ui.small(format!("Duration: {:.2}s", cue.duration_samples as f32 / state.sample_rate as f32));
+                                    });
                                 }
 
+                                ui.separator();
+
                                 // Add cue button
-                                if ui.small_button("+ Cue").clicked() {
+                                if ui.button("🎵 New Cue").clicked() {
                                     engine.send(runtime::EngineMessage::CreateCue {
                                         bank_id: bank.id,
                                         name: format!("Cue {}", bank.cue_infos.len() + 1),

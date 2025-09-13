@@ -76,7 +76,7 @@ impl AudioEngine {
         session.add_bank(default_bank);
         session.load_bank(0).unwrap();
 
-        Self {
+        let mut engine = Self {
             receiver,
             sender,
             asset_manager: AssetManager::new(),
@@ -92,7 +92,11 @@ impl AudioEngine {
                 is_playing: false,
                 sample_rate,
             },
-        }
+        };
+
+        // Send initial session update so DAW shows the default bank immediately
+        engine.send_session_update();
+        engine
     }
 
     /// Get the current active cue for backward compatibility

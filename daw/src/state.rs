@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 use eframe::egui;
 use runtime::{SessionInfo, BankInfo, CueInfo, LayerInfo, BankId, CueId};
 use crate::config::{DawConfig, Theme};
+use crate::ui::bank_browser::BankBrowserState;
 
 /// Main application state
 #[derive(Debug)]
@@ -35,6 +36,9 @@ pub struct DawState {
     // Configuration
     pub config: DawConfig,
     pub theme: Theme,
+
+    // UI state
+    pub bank_browser_state: BankBrowserState,
 }
 
 /// Viewport and zoom state
@@ -128,6 +132,7 @@ impl DawState {
             clip_volumes: HashMap::new(),
             config: DawConfig::default(),
             theme: Theme::default(),
+            bank_browser_state: BankBrowserState::default(),
         }
     }
 

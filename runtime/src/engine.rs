@@ -413,6 +413,12 @@ impl AudioEngine {
                         self.send_session_update();
                     }
                 }
+                EngineMessage::RenameBank { bank_id, new_name } => {
+                    if let Some(bank) = self.session.get_bank_mut(bank_id) {
+                        bank.name = new_name;
+                        self.send_session_update();
+                    }
+                }
                 EngineMessage::CreateCue { bank_id, name } => {
                     if let Some(bank) = self.session.get_bank_mut(bank_id) {
                         let cue_id = bank.cues.len() as u64;
@@ -715,6 +721,7 @@ pub enum EngineMessage {
     LoadBank(BankId),
     UnloadBank(BankId),
     DeleteBank(BankId),
+    RenameBank { bank_id: BankId, new_name: String },
 
     // Cue management
     CreateCue { bank_id: BankId, name: String },

@@ -2,14 +2,16 @@ use eframe::egui;
 use runtime::{BankId, CueId, LoadPriority};
 use crate::{state::DawState, AudioEngineHandle};
 
-#[derive(Default)]
+#[derive(Default, Debug)]
 pub struct BankBrowserState {
     pub show_create_bank_dialog: bool,
     pub show_create_cue_dialog: Option<BankId>,
     pub show_delete_bank_dialog: Option<BankId>,
     pub show_delete_cue_dialog: Option<(BankId, CueId)>,
+    pub show_rename_bank_dialog: Option<BankId>,
     pub new_bank_name: String,
     pub new_cue_name: String,
+    pub rename_bank_name: String,
     pub selected_priority: LoadPriority,
 }
 
@@ -89,7 +91,8 @@ impl BankBrowser {
                                 }
                                 ui.separator();
                                 if ui.button("♾️ Rename Bank").clicked() {
-                                    // TODO: Add rename functionality
+                                    state.bank_browser_state.show_rename_bank_dialog = Some(bank.id);
+                                    state.bank_browser_state.rename_bank_name = bank.name.clone();
                                     ui.close();
                                 }
                                 if ui.button("🗑️ Delete Bank").clicked() {
@@ -207,5 +210,38 @@ impl BankBrowser {
                     ui.small(format!("Sample rate: {} Hz", session.global_settings.sample_rate));
                 }
             });
+
+        // Handle rename dialog
+        if let Some(bank_id) = state.bank_browser_state.show_rename_bank_dialog {
+            let mut open = true;
+            egui::Window::new("Rename Bank")
+                .open(&mut open)
+                .show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label("Name:");
+                        ui.text_edit_singleline(&mut state.bank_browser_state.rename_bank_name);
+                    });
+
+                    ui.horizontal(|ui| {
+                        if ui.button("Rename").clicked() {
+                            engine.send(runtime::EngineMessage::RenameBank {
+                                bank_id,
+                                new_name: state.bank_browser_state.rename_bank_name.clone(),
+                            });
+                            state.bank_browser_state.show_rename_bank_dialog = None;
+                            state.bank_browser_state.rename_bank_name.clear();
+                        }
+                        if ui.button("Cancel").clicked() {
+                            state.bank_browser_state.show_rename_bank_dialog = None;
+                            state.bank_browser_state.rename_bank_name.clear();
+                        }
+                    });
+                });
+
+            if !open {
+                state.bank_browser_state.show_rename_bank_dialog = None;
+                state.bank_browser_state.rename_bank_name.clear();
+            }
+        }
     }
 }

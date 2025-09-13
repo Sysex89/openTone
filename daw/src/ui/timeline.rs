@@ -20,11 +20,11 @@ impl Timeline {
         engine_handle: &mut AudioEngineHandle,
         ui: &mut egui::Ui,
     ) -> egui::Response {
-        // Get the layer count from the current cue, fallback to legacy tracks if no cue selected
+        // Get the layer count from the current cue
         let layer_count = if let Some(current_cue) = state.current_cue() {
             current_cue.layers.len()
         } else {
-            state.tracks.len()
+            0
         };
 
         let timeline_height = (state.config.track_height * layer_count as f32)
@@ -209,7 +209,7 @@ impl Timeline {
         let layers = if let Some(current_cue) = state.current_cue() {
             current_cue.layers.clone()
         } else {
-            state.tracks.clone()
+            vec![]
         };
 
         let track_count = layers.len();
@@ -569,7 +569,7 @@ impl Timeline {
                 format!("🎵 {}", current_cue.name)
             }
         } else {
-            "📝 Legacy Tracks (Select a cue to edit)".to_string()
+            "📝 No cue selected (Select a cue to edit)".to_string()
         };
 
         // Draw indicator in the top-right of the ruler area

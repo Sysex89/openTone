@@ -55,10 +55,14 @@ impl DragDropHandler {
            state.selection.selected_element_ids.contains(&element_id) {
             
             // Find the element's current layer for tracking
-            let original_layer_id = state.tracks.iter()
-                .find(|track| track.elements.iter().any(|e| e.id == element_id))
-                .map(|track| track.id)
-                .unwrap_or(0);
+            let original_layer_id = if let Some(current_cue) = state.current_cue() {
+                current_cue.layers.iter()
+                    .find(|layer| layer.elements.iter().any(|e| e.id == element_id))
+                    .map(|layer| layer.id)
+                    .unwrap_or(0)
+            } else {
+                0
+            };
                 
             state.interaction.dragging_element = Some(ElementDragState {
                 element_id, // The primary element being dragged
@@ -76,16 +80,18 @@ impl DragDropHandler {
     ) {
         if state.selection.selected_element_id == Some(element_id) {
             // Find the element to get its current dimensions
-            for track in &state.tracks {
-                for element in &track.elements {
-                    if element.id == element_id {
-                        state.interaction.resizing_element = Some(ElementResizeState {
-                            element_id,
-                            edge,
-                            original_start_samples: element.start_time_samples,
-                            original_duration_samples: element.duration_samples,
-                        });
-                        return;
+            if let Some(current_cue) = state.current_cue() {
+                for layer in &current_cue.layers {
+                    for element in &layer.elements {
+                        if element.id == element_id {
+                            state.interaction.resizing_element = Some(ElementResizeState {
+                                element_id,
+                                edge,
+                                original_start_samples: element.start_time_samples,
+                                original_duration_samples: element.duration_samples,
+                            });
+                            return;
+                        }
                     }
                 }
             }
@@ -101,38 +107,33 @@ impl DragDropHandler {
         timeline_rect: egui::Rect,
     ) {
         let track_idx = y_to_track_index(drop_pos.y, timeline_rect, state.config.track_height);
-        
-        if track_idx >= state.tracks.len() {
+
+        // Get the current layers from cue
+        let layers = if let Some(current_cue) = state.current_cue() {
+            &current_cue.layers
+        } else {
+            // No cue selected - can't add clips
+            return;
+        };
+
+        if track_idx >= layers.len() {
             return;
         }
 
-        let track_id = state.tracks[track_idx].id;
+        let track_id = layers[track_idx].id;
         let x_in_widget = drop_pos.x - timeline_rect.min.x;
         let start_samples = state.viewport.view_offset_samples + 
             pixels_to_samples(x_in_widget, state.viewport.zoom, state.sample_rate);
 
-        // Get the current layers (from cue or legacy tracks)
-        let layers = if let Some(current_cue) = state.current_cue() {
-            &current_cue.layers
-        } else {
-            &state.tracks
-        };
+        // Already have layers from above
 
         // Create element if none exists, otherwise use first element
         if track_idx < layers.len() && layers[track_idx].elements.is_empty() {
-            // Check if we're working with a selected cue or legacy tracks
+            // We're working with a selected cue
             if let (Some(bank_id), Some(cue_id)) = (state.current_bank_id, state.current_cue_id) {
                 engine_handle.send(EngineMessage::AddElementToCue {
                     bank_id,
                     cue_id,
-                    layer_id: track_id,
-                    element_type: ElementType::Sequential,
-                    name: "Element 1".to_string(),
-                    start_time_samples: start_samples as u64,
-                    duration_samples: 48000, // 1 second for visibility
-                });
-            } else {
-                engine_handle.send(EngineMessage::AddElement {
                     layer_id: track_id,
                     element_type: ElementType::Sequential,
                     name: "Element 1".to_string(),
@@ -175,13 +176,22 @@ impl DragDropHandler {
                 state.config.track_height
             );
 
-            if new_track_idx < state.tracks.len() {
+            // Get the current layers from cue
+            let layers = if let Some(current_cue) = state.current_cue() {
+                &current_cue.layers
+            } else {
+                // No cue selected - can't move clips
+                state.interaction.dragging_clip = None;
+                return;
+            };
+
+            if new_track_idx < layers.len() {
                 let x_pos = new_clip_pos.x - timeline_rect.left();
                 let new_start_samples = state.viewport.view_offset_samples + 
                     pixels_to_samples(x_pos, state.viewport.zoom, state.sample_rate);
 
                 // Smart element selection: find which element the clip is dropped onto
-                let target_track = &state.tracks[new_track_idx];
+                let target_track = &layers[new_track_idx];
                 
                 // Find element at the drop position
                 if let Some(target_element_id) = find_element_at_position(new_start_samples as u64, target_track) {
@@ -242,12 +252,21 @@ impl DragDropHandler {
 
             let primary_element_id = drag_state.element_id;
 
+            // Get the current layers from cue
+            let layers = if let Some(current_cue) = state.current_cue() {
+                &current_cue.layers
+            } else {
+                // No cue selected - can't move elements
+                state.interaction.dragging_element = None;
+                return;
+            };
+
             // Find the primary element's original position and track
             let mut primary_element_original_start = 0u64;
             let mut primary_element_original_track_idx = 0usize;
-            
-            for (track_idx, track) in state.tracks.iter().enumerate() {
-                for element in &track.elements {
+
+            for (track_idx, layer) in layers.iter().enumerate() {
+                for element in &layer.elements {
                     if element.id == primary_element_id {
                         primary_element_original_start = element.start_time_samples;
                         primary_element_original_track_idx = track_idx;
@@ -262,24 +281,28 @@ impl DragDropHandler {
 
             // Move all selected elements with their individual deltas applied
             for &element_id in &state.selection.selected_element_ids {
-                for (track_idx, track) in state.tracks.iter().enumerate() {
-                    for element in &track.elements {
+                for (track_idx, layer) in layers.iter().enumerate() {
+                    for element in &layer.elements {
                         if element.id == element_id {
                             // Calculate new position for this specific element
                             let element_new_start = (element.start_time_samples as i64 + time_delta).max(0) as u64;
-                            
+
                             // Calculate new track for this specific element
                             let element_new_track_idx = (track_idx as i32 + track_delta)
                                 .max(0)
-                                .min(state.tracks.len() as i32 - 1) as usize;
-                            let element_new_layer_id = state.tracks[element_new_track_idx].id;
+                                .min(layers.len() as i32 - 1) as usize;
+                            let element_new_layer_id = layers[element_new_track_idx].id;
                             
-                            engine_handle.send(EngineMessage::MoveElement {
-                                element_id,
-                                new_layer_id: element_new_layer_id,
-                                new_start_time_samples: element_new_start,
-                                new_duration_samples: element.duration_samples,
-                            });
+                            if let (Some(bank_id), Some(cue_id)) = (state.current_bank_id, state.current_cue_id) {
+                                engine_handle.send(EngineMessage::MoveElementInCue {
+                                    bank_id,
+                                    cue_id,
+                                    element_id,
+                                    new_layer_id: element_new_layer_id,
+                                    new_start_time_samples: element_new_start,
+                                    new_duration_samples: element.duration_samples,
+                                });
+                            }
                             break;
                         }
                     }
@@ -322,15 +345,26 @@ impl DragDropHandler {
                 }
             };
 
-            engine_handle.send(EngineMessage::MoveElement {
-                element_id,
-                new_layer_id: state.tracks.iter()
-                    .find(|track| track.elements.iter().any(|e| e.id == element_id))
-                    .map(|track| track.id)
-                    .unwrap_or(0),
-                new_start_time_samples: new_start_samples,
-                new_duration_samples: new_duration_samples,
-            });
+            // Get the current layers from cue
+            let layer_id = if let Some(current_cue) = state.current_cue() {
+                current_cue.layers.iter()
+                    .find(|layer| layer.elements.iter().any(|e| e.id == element_id))
+                    .map(|layer| layer.id)
+                    .unwrap_or(0)
+            } else {
+                0
+            };
+
+            if let (Some(bank_id), Some(cue_id)) = (state.current_bank_id, state.current_cue_id) {
+                engine_handle.send(EngineMessage::MoveElementInCue {
+                    bank_id,
+                    cue_id,
+                    element_id,
+                    new_layer_id: layer_id,
+                    new_start_time_samples: new_start_samples,
+                    new_duration_samples: new_duration_samples,
+                });
+            }
         }
         
         state.interaction.resizing_element = None;
@@ -348,9 +382,10 @@ impl DragDropHandler {
             let new_clip_pos = pointer_pos - drag_state.offset;
 
             // Find the clip being dragged to get its dimensions
-            for track in &state.tracks {
-                for element in &track.elements {
-                    if let Some(clip) = element.clips.iter().find(|c| c.id == drag_state.clip_id) {
+            if let Some(current_cue) = state.current_cue() {
+                for layer in &current_cue.layers {
+                    for element in &layer.elements {
+                        if let Some(clip) = element.clips.iter().find(|c| c.id == drag_state.clip_id) {
                         let samples_to_pixels = state.viewport.zoom / state.sample_rate as f32;
                         
                         // Calculate height based on lanes
@@ -383,8 +418,9 @@ impl DragDropHandler {
                                 egui::FontId::proportional(10.0),
                                 egui::Color32::YELLOW,
                             );
+                            }
+                            return;
                         }
-                        return;
                     }
                 }
             }
@@ -395,9 +431,10 @@ impl DragDropHandler {
             let new_element_pos = pointer_pos - drag_state.offset;
 
             // Find the element being dragged to get its dimensions
-            for track in &state.tracks {
-                for element in &track.elements {
-                    if element.id == drag_state.element_id {
+            if let Some(current_cue) = state.current_cue() {
+                for layer in &current_cue.layers {
+                    for element in &layer.elements {
+                        if element.id == drag_state.element_id {
                         let samples_to_pixels = state.viewport.zoom / state.sample_rate as f32;
                         let element_width = if element.duration_samples == 0 {
                             200.0 // Default width for auto-sized elements
@@ -416,7 +453,8 @@ impl DragDropHandler {
                             egui::Stroke::new(2.0, egui::Color32::LIGHT_BLUE),
                             egui::StrokeKind::Middle
                         );
-                        return;
+                            return;
+                        }
                     }
                 }
             }

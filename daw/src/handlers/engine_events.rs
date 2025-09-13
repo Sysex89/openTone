@@ -11,8 +11,8 @@ pub fn handle_engine_events(state: &mut DawState, engine_handle: &mut AudioEngin
             UIEvent::SessionUpdated(session_info) => {
                 state.update_session(session_info);
             }
-            UIEvent::CueUpdated(tracks) => {
-                state.tracks = tracks;
+            UIEvent::CueUpdated(_) => {
+                // CueUpdated events are no longer needed since we use SessionUpdated
             }
             UIEvent::BankLoaded(bank_id) => {
                 println!("Bank {} loaded", bank_id);

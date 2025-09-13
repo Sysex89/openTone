@@ -13,8 +13,6 @@ pub struct DawState {
     pub current_bank_id: Option<BankId>,
     pub current_cue_id: Option<CueId>,
 
-    // Legacy compatibility - keeping for now during transition
-    pub tracks: Vec<LayerInfo>,
     pub imported_assets: Vec<String>,
 
     // Playback state
@@ -108,8 +106,6 @@ impl DawState {
             current_bank_id: None,
             current_cue_id: None,
 
-            // Legacy state for backward compatibility
-            tracks: vec![LayerInfo { id: 0, elements: Vec::new(), name: "Track 1".to_string(), mute: false, pan: 0.0, solo: false, volume: 1.0 }],
             imported_assets: Vec::new(),
             playhead_position: 0,
             sample_rate,
@@ -189,10 +185,13 @@ impl DawState {
         }
         
         if let Some(clip_id) = self.selection.selected_clip_id {
-            for track in &self.tracks {
-                for element in &track.elements {
-                    if let Some(clip) = element.clips.iter().find(|c| c.id == clip_id) {
-                        return clip.asset_id.clone();
+            // Look for the clip in the current cue
+            if let Some(current_cue) = self.current_cue() {
+                for layer in &current_cue.layers {
+                    for element in &layer.elements {
+                        if let Some(clip) = element.clips.iter().find(|c| c.id == clip_id) {
+                            return clip.asset_id.clone();
+                        }
                     }
                 }
             }

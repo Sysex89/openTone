@@ -64,10 +64,12 @@ impl ContextMenu {
             
             // Find the selected element to get its current type
             let mut current_type = ElementType::Sequential;
-            for track in &state.tracks {
-                if let Some(element) = track.elements.iter().find(|e| e.id == selected_element_id) {
-                    current_type = element.element_type.clone();
-                    break;
+            if let Some(current_cue) = state.current_cue() {
+                for layer in &current_cue.layers {
+                    if let Some(element) = layer.elements.iter().find(|e| e.id == selected_element_id) {
+                        current_type = element.element_type.clone();
+                        break;
+                    }
                 }
             }
             
@@ -75,10 +77,14 @@ impl ContextMenu {
             ui.menu_button(format!("Type: {}", current_type.name()), |ui| {
                 for element_type in ElementType::all() {
                     if ui.selectable_label(current_type == *element_type, element_type.name()).clicked() {
-                        engine_handle.send(EngineMessage::SetElementType { 
-                            element_id: selected_element_id, 
-                            element_type: *element_type 
-                        });
+                        if let (Some(bank_id), Some(cue_id)) = (state.current_bank_id, state.current_cue_id) {
+                            engine_handle.send(EngineMessage::SetElementTypeInCue {
+                                bank_id,
+                                cue_id,
+                                element_id: selected_element_id,
+                                element_type: *element_type
+                            });
+                        }
                     }
                 }
             });
@@ -86,19 +92,31 @@ impl ContextMenu {
             ui.separator();
             
             if ui.button("Duplicate Element").clicked() {
-                engine_handle.send(EngineMessage::DuplicateElement(selected_element_id));
+                if let (Some(bank_id), Some(cue_id)) = (state.current_bank_id, state.current_cue_id) {
+                    engine_handle.send(EngineMessage::DuplicateElementInCue {
+                        bank_id,
+                        cue_id,
+                        element_id: selected_element_id
+                    });
+                }
                 should_close = true;
             }
-            
+
             if ui.button("Delete Element").clicked() {
-                engine_handle.send(EngineMessage::DeleteElement(selected_element_id));
+                if let (Some(bank_id), Some(cue_id)) = (state.current_bank_id, state.current_cue_id) {
+                    engine_handle.send(EngineMessage::DeleteElementInCue {
+                        bank_id,
+                        cue_id,
+                        element_id: selected_element_id
+                    });
+                }
                 state.selection.selected_element_id = None;
                 should_close = true;
             }
         } else {
             // Context menu for empty track space
             if ui.button("Add Empty Element").clicked() {
-                // Check if we're working with a selected cue or legacy tracks
+                // Check if we're working with a selected cue
                 if let (Some(bank_id), Some(cue_id)) = (state.current_bank_id, state.current_cue_id) {
                     // Working with a selected cue
                     if let Some(current_cue) = state.current_cue() {
@@ -117,20 +135,6 @@ impl ContextMenu {
                                 duration_samples: 48000,  // 1 second at 48kHz for visibility
                             });
                         }
-                    }
-                } else {
-                    // Fallback to legacy tracks
-                    if menu_state.track_index < state.tracks.len() {
-                        let layer_id = state.tracks[menu_state.track_index].id;
-                        let element_count = state.tracks[menu_state.track_index].elements.len();
-
-                        engine_handle.send(EngineMessage::AddElement {
-                            layer_id,
-                            element_type: ElementType::Sequential,
-                            name: format!("Element {}", element_count + 1),
-                            start_time_samples: 0, // Start at beginning of timeline
-                            duration_samples: 48000,  // 1 second at 48kHz for visibility
-                        });
                     }
                 }
                 should_close = true;

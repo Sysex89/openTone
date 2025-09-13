@@ -359,6 +359,16 @@ impl AudioEngine {
                     }
                     needs_clip_update = true;
                 }
+                EngineMessage::DeleteElementInCue { bank_id, cue_id, element_id } => {
+                    if let Some(bank) = self.session.get_bank_mut(bank_id) {
+                        if let Some(cue) = bank.cues.get_mut(&cue_id) {
+                            for layer in cue.layers.iter_mut() {
+                                layer.elements.retain(|e| e.id != element_id);
+                            }
+                        }
+                    }
+                    self.send_session_update();
+                }
                 EngineMessage::DuplicateElement(element_id) => {
                     // Find the element to duplicate
                     for layer in self.cue.layers.iter_mut() {
@@ -386,6 +396,36 @@ impl AudioEngine {
                         }
                     }
                 }
+                EngineMessage::DuplicateElementInCue { bank_id, cue_id, element_id } => {
+                    if let Some(bank) = self.session.get_bank_mut(bank_id) {
+                        if let Some(cue) = bank.cues.get_mut(&cue_id) {
+                            // Find the element to duplicate
+                            let new_element_id = cue.next_element_id();
+                            for layer in cue.layers.iter_mut() {
+                                if let Some(element) = layer.elements.iter().find(|e| e.id == element_id) {
+                                    // Create new element with new ID and name
+
+                                    let new_element = Element {
+                                        id: new_element_id,
+                                        layer_id: element.layer_id,
+                                        element_type: element.element_type.clone(),
+                                        name: format!("{} Copy", element.name),
+                                        clips: Vec::new(), // Start with empty clips
+                                        start_time_samples: element.start_time_samples,
+                                        duration_samples: element.duration_samples,
+                                        current_index: 0,
+                                        last_playhead: 0,
+                                        loop_count: 0,
+                                    };
+
+                                    layer.elements.push(new_element);
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    self.send_session_update();
+                }
                 EngineMessage::MoveElement { element_id, new_layer_id, new_start_time_samples, new_duration_samples } => {
                     // Find the element and remove it from current layer
                     let mut element_to_move = None;
@@ -407,6 +447,46 @@ impl AudioEngine {
                         }
                     }
                     needs_clip_update = true;
+                }
+                EngineMessage::MoveElementInCue { bank_id, cue_id, element_id, new_layer_id, new_start_time_samples, new_duration_samples } => {
+                    if let Some(bank) = self.session.get_bank_mut(bank_id) {
+                        if let Some(cue) = bank.cues.get_mut(&cue_id) {
+                            // Find the element and remove it from current layer
+                            let mut element_to_move = None;
+                            for layer in cue.layers.iter_mut() {
+                                if let Some(pos) = layer.elements.iter().position(|e| e.id == element_id) {
+                                    element_to_move = Some(layer.elements.remove(pos));
+                                    break;
+                                }
+                            }
+
+                            // Add element to new layer with new positioning
+                            if let Some(mut element) = element_to_move {
+                                element.layer_id = new_layer_id;
+                                element.start_time_samples = new_start_time_samples;
+                                element.duration_samples = new_duration_samples;
+
+                                if let Some(target_layer) = cue.layers.iter_mut().find(|l| l.id == new_layer_id) {
+                                    target_layer.elements.push(element);
+                                }
+                            }
+                        }
+                    }
+                    self.send_session_update();
+                }
+                EngineMessage::SetElementTypeInCue { bank_id, cue_id, element_id, element_type } => {
+                    if let Some(bank) = self.session.get_bank_mut(bank_id) {
+                        if let Some(cue) = bank.cues.get_mut(&cue_id) {
+                            // Find the element and update its type
+                            for layer in cue.layers.iter_mut() {
+                                if let Some(element) = layer.elements.iter_mut().find(|e| e.id == element_id) {
+                                    element.element_type = element_type;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    self.send_session_update();
                 }
                 EngineMessage::SetElementType { element_id, element_type } => {
                     // Find the element and update its type
@@ -739,7 +819,21 @@ pub enum EngineMessage {
         new_start_time_samples: u64,
         new_duration_samples: u64,
     },
+    MoveElementInCue {
+        bank_id: BankId,
+        cue_id: CueId,
+        element_id: u64,
+        new_layer_id: u64,
+        new_start_time_samples: u64,
+        new_duration_samples: u64,
+    },
     SetElementType {
+        element_id: u64,
+        element_type: ElementType,
+    },
+    SetElementTypeInCue {
+        bank_id: BankId,
+        cue_id: CueId,
         element_id: u64,
         element_type: ElementType,
     },
@@ -756,7 +850,17 @@ pub enum EngineMessage {
     Seek(u64),
     DeleteClip(u64),
     DeleteElement(u64),
+    DeleteElementInCue {
+        bank_id: BankId,
+        cue_id: CueId,
+        element_id: u64,
+    },
     DuplicateElement(u64),
+    DuplicateElementInCue {
+        bank_id: BankId,
+        cue_id: CueId,
+        element_id: u64,
+    },
 
     // Session management
     CreateBank { name: String, load_priority: crate::LoadPriority },

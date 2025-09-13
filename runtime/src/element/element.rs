@@ -237,3 +237,31 @@ pub struct ElementInfo {
     /// Duration of the element in samples (0 = auto-size based on clips)
     pub duration_samples: u64,
 }
+
+impl From<&SoundClip> for ClipInfo {
+    fn from(clip: &SoundClip) -> Self {
+        use crate::sound::TimeUnit;
+        Self {
+            id: clip.id,
+            element_id: clip.element_id,
+            asset_id: clip.shared_data.source.get_path().to_string(),
+            name: clip.shared_data.source.get_name().to_string(),
+            element_offset_samples: clip.element_offset_samples,
+            length_samples: clip.shared_data.source.get_length(TimeUnit::Samples),
+        }
+    }
+}
+
+impl From<&Element> for ElementInfo {
+    fn from(element: &Element) -> Self {
+        Self {
+            id: element.id,
+            layer_id: element.layer_id,
+            element_type: element.element_type,
+            name: element.name.clone(),
+            clips: element.clips.iter().map(ClipInfo::from).collect(),
+            start_time_samples: element.start_time_samples,
+            duration_samples: element.duration_samples,
+        }
+    }
+}

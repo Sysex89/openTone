@@ -128,7 +128,7 @@ impl From<&Layer> for LayerInfo {
         Self {
             id: layer.id,
             name: layer.name.clone(),
-            elements: Vec::new(), // Elements need to be converted separately
+            elements: layer.elements.iter().map(|e| e.into()).collect(),
             volume: layer.volume,
             pan: layer.pan,
             mute: layer.mute,

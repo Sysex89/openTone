@@ -20,7 +20,14 @@ impl Timeline {
         engine_handle: &mut AudioEngineHandle,
         ui: &mut egui::Ui,
     ) -> egui::Response {
-        let timeline_height = (state.config.track_height * state.tracks.len() as f32)
+        // Get the layer count from the current cue, fallback to legacy tracks if no cue selected
+        let layer_count = if let Some(current_cue) = state.current_cue() {
+            current_cue.layers.len()
+        } else {
+            state.tracks.len()
+        };
+
+        let timeline_height = (state.config.track_height * layer_count as f32)
             .max(state.config.track_height);
 
         let (timeline_rect, _) = ui.allocate_exact_size(
@@ -76,7 +83,10 @@ impl Timeline {
         // Draw time ruler
         Self::draw_time_ruler(state, ui, timeline_rect);
 
-        // Draw tracks, elements, and clips
+        // Draw cue indicator
+        Self::draw_cue_indicator(state, ui, timeline_rect);
+
+        // Draw tracks, elements, and clips (now from selected cue)
         Self::draw_tracks_and_clips(state, ui, timeline_rect);
 
         // Handle drag and drop
@@ -195,13 +205,20 @@ impl Timeline {
     }
 
     fn draw_tracks_and_clips(state: &mut DawState, ui: &mut egui::Ui, timeline_rect: egui::Rect) {
-        let track_count = state.tracks.len();
+        // Clone the layers to avoid borrow checker issues
+        let layers = if let Some(current_cue) = state.current_cue() {
+            current_cue.layers.clone()
+        } else {
+            state.tracks.clone()
+        };
+
+        let track_count = layers.len();
         for track_idx in 0..track_count {
-            let track_top = timeline_rect.min.y + 
-                state.config.ruler_height + 
+            let track_top = timeline_rect.min.y +
+                state.config.ruler_height +
                 track_idx as f32 * state.config.track_height;
-            
-            let track_data = state.tracks[track_idx].clone();
+
+            let track_data = layers[track_idx].clone();
             let track_rect = egui::Rect::from_min_size(
                 egui::pos2(timeline_rect.min.x, track_top),
                 egui::vec2(timeline_rect.width(), state.config.track_height),
@@ -532,15 +549,64 @@ impl Timeline {
     
     fn draw_playhead(state: &DawState, ui: &mut egui::Ui, timeline_rect: egui::Rect) {
         let samples_to_pixels = state.viewport.zoom / state.sample_rate as f32;
-        let playhead_x = timeline_rect.min.x + 
+        let playhead_x = timeline_rect.min.x +
             (state.playhead_position as i64 - state.viewport.view_offset_samples) as f32 * samples_to_pixels;
-            
+
         ui.painter().line_segment(
             [
                 egui::pos2(playhead_x, timeline_rect.top()),
                 egui::pos2(playhead_x, timeline_rect.bottom()),
             ],
             egui::Stroke::new(2.0, state.theme.playhead),
+        );
+    }
+
+    fn draw_cue_indicator(state: &DawState, ui: &mut egui::Ui, timeline_rect: egui::Rect) {
+        let indicator_text = if let Some(current_cue) = state.current_cue() {
+            if let Some(current_bank) = state.current_bank() {
+                format!("🎵 {} / {}", current_bank.name, current_cue.name)
+            } else {
+                format!("🎵 {}", current_cue.name)
+            }
+        } else {
+            "📝 Legacy Tracks (Select a cue to edit)".to_string()
+        };
+
+        // Draw indicator in the top-right of the ruler area
+        let indicator_pos = egui::pos2(
+            timeline_rect.max.x - 10.0,
+            timeline_rect.min.y + 5.0,
+        );
+
+        ui.painter().text(
+            indicator_pos,
+            egui::Align2::RIGHT_TOP,
+            indicator_text,
+            egui::FontId::proportional(11.0),
+            egui::Color32::from_gray(160),
+        );
+    }
+
+    fn draw_no_cue_message(state: &DawState, ui: &mut egui::Ui, timeline_rect: egui::Rect) {
+        let message_rect = egui::Rect::from_min_size(
+            timeline_rect.min + egui::vec2(0.0, state.config.ruler_height),
+            egui::vec2(timeline_rect.width(), timeline_rect.height() - state.config.ruler_height),
+        );
+
+        // Draw subtle background
+        ui.painter().rect_filled(message_rect, 0.0, egui::Color32::from_gray(35));
+
+        // Draw message text in the center
+        let text = "Select a cue from the Bank Browser to view its timeline";
+        let font_id = egui::FontId::proportional(14.0);
+        let text_color = egui::Color32::from_gray(120);
+
+        ui.painter().text(
+            message_rect.center(),
+            egui::Align2::CENTER_CENTER,
+            text,
+            font_id,
+            text_color,
         );
     }
 }

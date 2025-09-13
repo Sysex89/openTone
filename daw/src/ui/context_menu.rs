@@ -98,17 +98,40 @@ impl ContextMenu {
         } else {
             // Context menu for empty track space
             if ui.button("Add Empty Element").clicked() {
-                if menu_state.track_index < state.tracks.len() {
-                    let layer_id = state.tracks[menu_state.track_index].id;
-                    let element_count = state.tracks[menu_state.track_index].elements.len();
-                    
-                    engine_handle.send(EngineMessage::AddElement {
-                        layer_id,
-                        element_type: ElementType::Sequential,
-                        name: format!("Element {}", element_count + 1),
-                        start_time_samples: 0, // Start at beginning of timeline
-                        duration_samples: 0,  // Auto-size based on clips
-                    });
+                // Check if we're working with a selected cue or legacy tracks
+                if let (Some(bank_id), Some(cue_id)) = (state.current_bank_id, state.current_cue_id) {
+                    // Working with a selected cue
+                    if let Some(current_cue) = state.current_cue() {
+                        if menu_state.track_index < current_cue.layers.len() {
+                            let layer = &current_cue.layers[menu_state.track_index];
+                            let layer_id = layer.id;
+                            let element_count = layer.elements.len();
+
+                            engine_handle.send(EngineMessage::AddElementToCue {
+                                bank_id,
+                                cue_id,
+                                layer_id,
+                                element_type: ElementType::Sequential,
+                                name: format!("Element {}", element_count + 1),
+                                start_time_samples: 0, // Start at beginning of timeline
+                                duration_samples: 48000,  // 1 second at 48kHz for visibility
+                            });
+                        }
+                    }
+                } else {
+                    // Fallback to legacy tracks
+                    if menu_state.track_index < state.tracks.len() {
+                        let layer_id = state.tracks[menu_state.track_index].id;
+                        let element_count = state.tracks[menu_state.track_index].elements.len();
+
+                        engine_handle.send(EngineMessage::AddElement {
+                            layer_id,
+                            element_type: ElementType::Sequential,
+                            name: format!("Element {}", element_count + 1),
+                            start_time_samples: 0, // Start at beginning of timeline
+                            duration_samples: 48000,  // 1 second at 48kHz for visibility
+                        });
+                    }
                 }
                 should_close = true;
             }

@@ -111,19 +111,39 @@ impl DragDropHandler {
         let start_samples = state.viewport.view_offset_samples + 
             pixels_to_samples(x_in_widget, state.viewport.zoom, state.sample_rate);
 
+        // Get the current layers (from cue or legacy tracks)
+        let layers = if let Some(current_cue) = state.current_cue() {
+            &current_cue.layers
+        } else {
+            &state.tracks
+        };
+
         // Create element if none exists, otherwise use first element
-        if state.tracks[track_idx].elements.is_empty() {
-            engine_handle.send(EngineMessage::AddElement {
-                layer_id: track_id,
-                element_type: ElementType::Sequential,
-                name: "Element 1".to_string(),
-                start_time_samples: start_samples as u64,
-                duration_samples: 0, // Auto-size based on clips
-            });
+        if track_idx < layers.len() && layers[track_idx].elements.is_empty() {
+            // Check if we're working with a selected cue or legacy tracks
+            if let (Some(bank_id), Some(cue_id)) = (state.current_bank_id, state.current_cue_id) {
+                engine_handle.send(EngineMessage::AddElementToCue {
+                    bank_id,
+                    cue_id,
+                    layer_id: track_id,
+                    element_type: ElementType::Sequential,
+                    name: "Element 1".to_string(),
+                    start_time_samples: start_samples as u64,
+                    duration_samples: 48000, // 1 second for visibility
+                });
+            } else {
+                engine_handle.send(EngineMessage::AddElement {
+                    layer_id: track_id,
+                    element_type: ElementType::Sequential,
+                    name: "Element 1".to_string(),
+                    start_time_samples: start_samples as u64,
+                    duration_samples: 48000, // 1 second for visibility
+                });
+            }
             // Note: The actual element will be created asynchronously
             // TODO: Queue the LoadSound to be sent after the element is created
-        } else {
-            let element = &state.tracks[track_idx].elements[0];
+        } else if track_idx < layers.len() && !layers[track_idx].elements.is_empty() {
+            let element = &layers[track_idx].elements[0];
             let element_id = element.id;
             // Calculate offset within element: drop position - element start
             let element_offset = if start_samples >= element.start_time_samples as i64 {

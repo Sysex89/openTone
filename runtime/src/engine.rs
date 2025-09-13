@@ -171,6 +171,19 @@ impl AudioEngine {
                     self.cue.layer_id_counter += 1;
                     needs_clip_update = true;
                 }
+                EngineMessage::AddLayerToCue { bank_id, cue_id } => {
+                    if let Some(bank) = self.session.get_bank_mut(bank_id) {
+                        if let Some(cue) = bank.cues.get_mut(&cue_id) {
+                            let new_layer_id = cue.next_layer_id();
+
+                            cue.layers.push(crate::layer::Layer::new(
+                                new_layer_id,
+                                format!("Layer {}", cue.layers.len())
+                            ));
+                        }
+                    }
+                    self.send_session_update();
+                }
                 EngineMessage::AddElement { layer_id, element_type, name, start_time_samples, duration_samples } => {
                     let new_id = self.cue.element_id_counter;
                     self.cue.element_id_counter += 1;
@@ -190,6 +203,25 @@ impl AudioEngine {
                         });
                     }
                     needs_clip_update = true;
+                }
+                EngineMessage::AddElementToCue { bank_id, cue_id, layer_id, element_type, name, start_time_samples, duration_samples } => {
+                    if let Some(bank) = self.session.get_bank_mut(bank_id) {
+                        if let Some(cue) = bank.cues.get_mut(&cue_id) {
+                            let new_element_id = cue.next_element_id();
+
+                            if let Some(layer) = cue.layers.iter_mut().find(|l| l.id == layer_id) {
+                                layer.elements.push(crate::element::Element::new(
+                                    new_element_id,
+                                    layer_id,
+                                    element_type,
+                                    name,
+                                    start_time_samples,
+                                    duration_samples,
+                                ));
+                            }
+                        }
+                    }
+                    self.send_session_update();
                 }
                 EngineMessage::LoadSound { element_id, asset_id, element_offset_samples } => {
                     match self.asset_manager.get_or_load(&asset_id) {
@@ -684,7 +716,17 @@ pub enum EngineMessage {
     Pause,
     Stop,
     AddLayer,
+    AddLayerToCue { bank_id: BankId, cue_id: CueId },
     AddElement {
+        layer_id: u64,
+        element_type: ElementType,
+        name: String,
+        start_time_samples: u64,
+        duration_samples: u64,
+    },
+    AddElementToCue {
+        bank_id: BankId,
+        cue_id: CueId,
         layer_id: u64,
         element_type: ElementType,
         name: String,

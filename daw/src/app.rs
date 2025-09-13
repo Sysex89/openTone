@@ -4,10 +4,11 @@ use crate::{
     handlers::engine_events::handle_engine_events, 
     state::DawState, 
     ui::{
-        asset_browser::AssetBrowser, 
-        context_menu::ContextMenu, 
-        status_panel::StatusPanel, 
-        timeline::Timeline, 
+        asset_browser::AssetBrowser,
+        bank_browser::BankBrowser,
+        context_menu::ContextMenu,
+        status_panel::StatusPanel,
+        timeline::Timeline,
         transport_controls::TransportControls
     }
 };
@@ -35,6 +36,7 @@ impl eframe::App for DawApp {
 
         // Show UI components
         StatusPanel::show(&self.state, ctx);
+        BankBrowser::show(&mut self.state, &mut self.engine_handle, ctx);
         AssetBrowser::show(&mut self.state, ctx);
         ContextMenu::show(&mut self.state, &mut self.engine_handle, ctx);
 

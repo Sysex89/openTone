@@ -2,37 +2,46 @@
 
 This document outlines potential future directions and feature enhancements for the openTone DAW project. The ideas are inspired by best practices and analysis of advanced audio engine design.
 
-## Core Engine Enhancements
+## Architecture Evolution
 
-These are foundational improvements to the audio engine's architecture for greater stability and capability.
+The next phase of openTone development focuses on a unified architecture that supports advanced audio capabilities through coordinated improvements to both the core engine and layer system.
+
+### Core Engine Enhancements
+
+These foundational improvements enable the advanced layer types and provide the infrastructure for complex audio processing:
 
 -   **Integrate a DSP Graph Library:**
-    -   **Concept:** Instead of manual mixing loops, adopt a library like `fundsp`. This would allow us to build complex audio processing chains (e.g., `sound source -> filter -> panner -> mixer`) in a declarative and modular way.
-    -   **Benefit:** Radically simplifies the implementation of synthesizers, audio effects, and complex routing.
+    -   **Concept:** Replace manual mixing loops with a library like `fundsp` for declarative audio processing chains (e.g., `sound source -> filter -> panner -> mixer`).
+    -   **Enables:** O-Layer synthesis chains, A-Layer effects processing, and modular audio routing across all layer types.
+    -   **Benefit:** Simplifies implementation of synthesizers, audio effects, and complex routing while providing a unified processing model.
 
 -   **Enforce Real-Time Safety:**
-    -   **Concept:** Integrate a tool like the `assert_no_alloc` crate to statically guarantee that no memory allocation occurs on the audio thread during runtime.
-    -   **Benefit:** Eliminates a major source of audio glitches ("pops" and "clicks"), leading to professional-grade stability.
+    -   **Concept:** Integrate tools like `assert_no_alloc` to guarantee no memory allocation on the audio thread.
+    -   **Critical For:** O-Layer real-time synthesis where allocations would cause glitches in procedural audio generation.
+    -   **Benefit:** Eliminates audio artifacts across all layer types, enabling professional-grade stability for runtime synthesis.
 
 -   **Dedicated Event-Processing Thread:**
-    -   **Concept:** Isolate the processing of `EngineMessage`s into its own thread, separate from the audio generation callback.
-    -   **Benefit:** Keeps the real-time audio callback as lean and fast as possible, reducing its workload to only essential audio generation.
-
-## Layer Architecture Evolution
+    -   **Concept:** Separate `EngineMessage` processing from the audio generation callback into its own thread.
+    -   **Essential For:** D-Layer event handling (MIDI, OSC, automation) without disrupting real-time audio processing.
+    -   **Benefit:** Keeps audio callback lean while enabling complex event processing and cross-layer coordination.
 
 ### Advanced Layer Types
-openTone will support multiple layer types for different data and processing needs:
+
+Building on the core engine improvements, openTone will support multiple specialized layer types that leverage the unified processing infrastructure:
 
 #### A-Layer (Audio Layer)
 - **Purpose**: Standard audio playback (current implementation)
+- **Core Dependencies**: DSP graph for effects processing, real-time safety for glitch-free playback
 - **Features**:
   - Pre-recorded audio clips with resampling
   - Traditional DAW-style audio playback
   - Sample-accurate timing
   - Volume, pan, and fade automation
+  - Effects chains via DSP graph integration
   
 #### D-Layer (Data Layer)
 - **Purpose**: Event-based and control data
+- **Core Dependencies**: Dedicated event-processing thread for handling complex events without audio dropouts
 - **Features**:
   - MIDI event sequences
   - OSC (Open Sound Control) messages
@@ -40,6 +49,7 @@ openTone will support multiple layer types for different data and processing nee
   - Parameter automation curves
   - Tempo maps and synchronization markers
   - Trigger commands for other layers
+  - Cross-layer parameter modulation
 - **Use Cases**:
   - Musical notation and performance data
   - Game event triggers
@@ -48,13 +58,15 @@ openTone will support multiple layer types for different data and processing nee
   
 #### O-Layer (Object Layer)
 - **Purpose**: Runtime synthesis and procedural audio
+- **Core Dependencies**: All three core improvements - DSP graph for synthesis chains, real-time safety for glitch-free generation, event thread for parameter control
 - **Features**:
   - Real-time sound synthesis
-  - Dynamic DSP processing chains
+  - Dynamic DSP processing chains via graph library
   - Parametric sound objects
   - Physics-based audio simulation
   - Granular synthesis
   - Spectral processing
+  - O-Set integration for advanced capabilities
 - **Use Cases**:
   - Procedural game audio (footsteps, weather)
   - Dynamic music generation
@@ -112,14 +124,15 @@ enum LayerPlayback {
 }
 ```
 
-### Benefits of Multi-Layer Architecture
+### Unified Architecture Benefits
 
-1. **Flexibility**: Mix traditional audio with procedural/data content
-2. **Efficiency**: D-Layers use minimal memory vs audio
-3. **Scalability**: Add features without breaking compatibility
-4. **Innovation**: Enable cutting-edge techniques
-5. **Game Integration**: Perfect for dynamic game audio
-6. **Future-Proof**: Extensible for new audio technologies
+1. **Coordinated Infrastructure**: Core improvements enable all layer types through shared systems
+2. **Flexibility**: Mix traditional audio (A-Layer) with procedural synthesis (O-Layer) and event data (D-Layer)
+3. **Efficiency**: Shared DSP graph processing, dedicated event handling, and real-time safety across all layers
+4. **Scalability**: Modular O-Sets extend capabilities without core architecture changes
+5. **Performance**: Event thread isolation and real-time guarantees ensure stable audio across all layer types
+6. **Game Integration**: Perfect for dynamic game audio with coordinated audio, data, and synthesis layers
+7. **Future-Proof**: Extensible architecture supports new audio technologies through O-Sets and layer evolution
 
 ## Feature Roadmap
 

@@ -20,9 +20,9 @@ use engine::{AudioEngine, UIEvent};
 pub use engine::EngineMessage;
 
 // Re-export types from new modules
-pub use session::{Session, SessionId, GlobalSettings};
-pub use bank::{Bank, BankId, LoadPriority};
-pub use cue::{Cue, CueId, PlaybackState, TriggerParameters};
+pub use session::{Session, SessionId, GlobalSettings, SessionInfo};
+pub use bank::{Bank, BankId, LoadPriority, BankCategory, BankInfo};
+pub use cue::{Cue, CueId, PlaybackState, TriggerParameters, CueInfo};
 pub use layer::{Layer, LayerId, LayerInfo};
 pub use element::{ElementType, ElementInfo, ClipInfo};
 pub use clip::{Clip, ClipId};

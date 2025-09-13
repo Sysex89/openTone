@@ -8,8 +8,19 @@ pub fn handle_engine_events(state: &mut DawState, engine_handle: &mut AudioEngin
             UIEvent::UpdatePlayhead(position) => {
                 state.playhead_position = position;
             }
+            UIEvent::SessionUpdated(session_info) => {
+                state.update_session(session_info);
+            }
             UIEvent::CueUpdated(tracks) => {
                 state.tracks = tracks;
+            }
+            UIEvent::BankLoaded(bank_id) => {
+                println!("Bank {} loaded", bank_id);
+                // Bank info will be updated via SessionUpdated event
+            }
+            UIEvent::BankUnloaded(bank_id) => {
+                println!("Bank {} unloaded", bank_id);
+                // Bank info will be updated via SessionUpdated event
             }
             UIEvent::VolumeUpdate { clips, .. } => {
                 state.clip_volumes = clips;

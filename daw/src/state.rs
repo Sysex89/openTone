@@ -1,14 +1,21 @@
 use std::collections::{HashMap, HashSet};
 use eframe::egui;
-use crate::{LayerInfo, config::{DawConfig, Theme}};
+use runtime::{SessionInfo, BankInfo, CueInfo, LayerInfo, BankId, CueId};
+use crate::config::{DawConfig, Theme};
 
 /// Main application state
 #[derive(Debug)]
 pub struct DawState {
-    // Project state
+    // Hierarchy state
+    pub session: Option<SessionInfo>,
+    pub banks: Vec<BankInfo>,
+    pub current_bank_id: Option<BankId>,
+    pub current_cue_id: Option<CueId>,
+
+    // Legacy compatibility - keeping for now during transition
     pub tracks: Vec<LayerInfo>,
     pub imported_assets: Vec<String>,
-    
+
     // Playback state
     pub playhead_position: u64,
     pub sample_rate: u32,
@@ -91,6 +98,13 @@ pub struct ContextMenuState {
 impl DawState {
     pub fn new(sample_rate: u32) -> Self {
         Self {
+            // Initialize hierarchy state
+            session: None,
+            banks: Vec::new(),
+            current_bank_id: None,
+            current_cue_id: None,
+
+            // Legacy state for backward compatibility
             tracks: vec![LayerInfo { id: 0, elements: Vec::new(), name: "Track 1".to_string(), mute: false, pan: 0.0, solo: false, volume: 1.0 }],
             imported_assets: Vec::new(),
             playhead_position: 0,
@@ -115,6 +129,50 @@ impl DawState {
             config: DawConfig::default(),
             theme: Theme::default(),
         }
+    }
+
+    /// Update session information from the engine
+    pub fn update_session(&mut self, session_info: SessionInfo) {
+        self.session = Some(session_info);
+    }
+
+    /// Add or update a bank
+    pub fn update_bank(&mut self, bank_info: BankInfo) {
+        if let Some(existing) = self.banks.iter_mut().find(|b| b.id == bank_info.id) {
+            *existing = bank_info;
+        } else {
+            self.banks.push(bank_info);
+        }
+    }
+
+    /// Get the current bank
+    pub fn current_bank(&self) -> Option<&BankInfo> {
+        self.current_bank_id.and_then(|id| self.banks.iter().find(|b| b.id == id))
+    }
+
+    /// Get the current cue from the current bank
+    pub fn current_cue(&self) -> Option<&CueInfo> {
+        let bank = self.current_bank()?;
+        let cue_id = self.current_cue_id?;
+        bank.cue_infos.iter().find(|c| c.id == cue_id)
+    }
+
+    /// Set the current bank and cue
+    pub fn select_cue(&mut self, bank_id: BankId, cue_id: CueId) {
+        self.current_bank_id = Some(bank_id);
+        self.current_cue_id = Some(cue_id);
+    }
+
+    /// List all available cues in all banks
+    pub fn available_cues(&self) -> Vec<(BankId, CueId, String, String)> {
+        self.banks
+            .iter()
+            .flat_map(|bank| {
+                bank.cue_infos.iter().map(move |cue| {
+                    (bank.id, cue.id, bank.name.clone(), cue.name.clone())
+                })
+            })
+            .collect()
     }
 
     /// Get the currently selected asset path for display

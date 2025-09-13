@@ -8,13 +8,17 @@ use rubato::{
 };
 
 use crate::asset_manager::{AssetId, AssetManager};
+use crate::{Session, SessionId, SessionInfo, Bank, BankId, BankInfo, Cue, CueId, CueInfo};
+use crate::{Layer, LayerId, LayerInfo};
 use crate::element::{Element, ElementType, ElementInfo, ClipInfo, SoundClip};
-use crate::LayerInfo;
 
 #[derive(Debug, Clone)]
 pub enum UIEvent {
     UpdatePlayhead(u64),
+    SessionUpdated(SessionInfo),
     CueUpdated(Vec<LayerInfo>),
+    BankLoaded(BankId),
+    BankUnloaded(BankId),
     VolumeUpdate {
         master: f32,
         clips: HashMap<u64, f32>,
@@ -30,26 +34,31 @@ pub struct AudioEngine {
     receiver: HeapConsumer<EngineMessage>,
     sender: HeapProducer<UIEvent>,
     asset_manager: AssetManager,
-    cue: Cue,
+    // New hierarchy support
+    session: Session,
+    current_cue_id: Option<(BankId, CueId)>,
+    // Legacy compatibility - keeping old structure for now
+    cue: LegacyCue,
 }
 
+/// Legacy cue structure for backward compatibility
+struct LegacyCue {
+    layers: Vec<LegacyLayer>,
+    layer_id_counter: u64,
+    element_id_counter: u64,
+    clip_id_counter: u64,
+    playhead: u64,
+    is_playing: bool,
+    sample_rate: u32,
+}
 
-/// Represents a single layer in the project.
-struct Layer {
+/// Legacy layer structure for backward compatibility
+struct LegacyLayer {
     id: u64,
     elements: Vec<Element>,
 }
 
-/// Represents a cue, containing all audio data and playback state.
-struct Cue {
-    layers: Vec<Layer>,
-    layer_id_counter: u64,
-    element_id_counter: u64,
-    clip_id_counter: u64,
-    playhead: u64, // Position in samples
-    is_playing: bool,
-    sample_rate: u32,
-}
+
 
 impl AudioEngine {
     pub fn new(
@@ -57,12 +66,25 @@ impl AudioEngine {
         sender: HeapProducer<UIEvent>,
         sample_rate: u32,
     ) -> Self {
+        let mut session = Session::new("Default Session".to_string());
+        session.global_settings.sample_rate = sample_rate;
+
+        // Create a default bank and cue for the hierarchy
+        let mut default_bank = crate::Bank::new(0, "Default Bank".to_string(), crate::LoadPriority::Essential);
+        let default_cue = crate::Cue::new(0, "Default Cue".to_string(), sample_rate);
+        default_bank.add_cue(default_cue);
+        session.add_bank(default_bank);
+        session.load_bank(0).unwrap();
+
         Self {
             receiver,
             sender,
             asset_manager: AssetManager::new(),
-            cue: Cue {
-                layers: vec![Layer { id: 0, elements: Vec::new() }], // Start with one layer
+            session,
+            current_cue_id: Some((0, 0)),
+            // Legacy cue structure for backward compatibility
+            cue: LegacyCue {
+                layers: vec![LegacyLayer { id: 0, elements: Vec::new() }],
                 layer_id_counter: 1,
                 element_id_counter: 0,
                 clip_id_counter: 0,
@@ -71,6 +93,21 @@ impl AudioEngine {
                 sample_rate,
             },
         }
+    }
+
+    /// Get the current active cue for backward compatibility
+    fn get_current_cue(&mut self) -> Option<&mut crate::Cue> {
+        if let Some((bank_id, cue_id)) = self.current_cue_id {
+            self.session.get_bank_mut(bank_id)?.get_cue_mut(cue_id)
+        } else {
+            None
+        }
+    }
+
+    /// Send session update to UI
+    fn send_session_update(&mut self) {
+        let session_info = SessionInfo::from(&self.session);
+        let _ = self.sender.push(UIEvent::SessionUpdated(session_info));
     }
 
     pub fn run(mut self) {
@@ -126,7 +163,7 @@ impl AudioEngine {
                 }
                 EngineMessage::AddLayer => {
                     let new_id = self.cue.layer_id_counter;
-                    self.cue.layers.push(Layer { id: new_id, elements: Vec::new() });
+                    self.cue.layers.push(LegacyLayer { id: new_id, elements: Vec::new() });
                     self.cue.layer_id_counter += 1;
                     needs_clip_update = true;
                 }
@@ -347,6 +384,49 @@ impl AudioEngine {
                         }
                     }
                     needs_clip_update = true;
+                }
+                // New session/bank management messages
+                EngineMessage::CreateBank { name, load_priority } => {
+                    let bank_id = self.session.banks.len() as u64;
+                    let bank = crate::Bank::new(bank_id, name, load_priority);
+                    self.session.add_bank(bank);
+                    self.send_session_update();
+                }
+                EngineMessage::LoadBank(bank_id) => {
+                    if let Ok(()) = self.session.load_bank(bank_id) {
+                        let _ = self.sender.push(UIEvent::BankLoaded(bank_id));
+                        self.send_session_update();
+                    }
+                }
+                EngineMessage::UnloadBank(bank_id) => {
+                    if let Ok(()) = self.session.unload_bank(bank_id) {
+                        let _ = self.sender.push(UIEvent::BankUnloaded(bank_id));
+                        self.send_session_update();
+                    }
+                }
+                EngineMessage::DeleteBank(bank_id) => {
+                    if let Ok(_) = self.session.remove_bank(bank_id) {
+                        self.send_session_update();
+                    }
+                }
+                EngineMessage::CreateCue { bank_id, name } => {
+                    if let Some(bank) = self.session.get_bank_mut(bank_id) {
+                        let cue_id = bank.cues.len() as u64;
+                        let cue = crate::Cue::new(cue_id, name, self.cue.sample_rate);
+                        bank.add_cue(cue);
+                        self.send_session_update();
+                    }
+                }
+                EngineMessage::SelectCue { bank_id, cue_id } => {
+                    self.current_cue_id = Some((bank_id, cue_id));
+                    // TODO: Sync the selected cue with the legacy cue structure
+                    self.send_session_update();
+                }
+                EngineMessage::DeleteCue { bank_id, cue_id } => {
+                    if let Some(bank) = self.session.get_bank_mut(bank_id) {
+                        bank.remove_cue(cue_id);
+                        self.send_session_update();
+                    }
                 }
             }
         }
@@ -625,4 +705,15 @@ pub enum EngineMessage {
     DeleteClip(u64),
     DeleteElement(u64),
     DuplicateElement(u64),
+
+    // Session management
+    CreateBank { name: String, load_priority: crate::LoadPriority },
+    LoadBank(BankId),
+    UnloadBank(BankId),
+    DeleteBank(BankId),
+
+    // Cue management
+    CreateCue { bank_id: BankId, name: String },
+    SelectCue { bank_id: BankId, cue_id: CueId },
+    DeleteCue { bank_id: BankId, cue_id: CueId },
 }

@@ -13,6 +13,7 @@ pub mod ui {
     pub mod status_panel;
     pub mod transport_controls;
     pub mod context_menu;
+    pub mod bank_browser;
 }
 
 // Event handling and business logic

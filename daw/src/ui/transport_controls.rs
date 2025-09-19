@@ -14,18 +14,15 @@ impl TransportControls {
         ui.horizontal(|ui| {
             // Add Track button
             if ui.button("Add Track").clicked() {
-                // If a cue is selected, add layer to that cue, otherwise use legacy AddLayer
                 if let (Some(bank_id), Some(cue_id)) = (state.current_bank_id, state.current_cue_id) {
                     engine_handle.send(EngineMessage::AddLayerToCue { bank_id, cue_id });
-                } else {
-                    engine_handle.send(EngineMessage::AddLayer);
                 }
             }
             
             // Delete Element button (only show if element is selected)
-            if let Some(element_id) = state.selection.selected_element_id {
+            if let (Some(element_id), Some(bank_id), Some(cue_id)) = (state.selection.selected_element_id, state.current_bank_id, state.current_cue_id) {
                 if ui.button("Delete Element").clicked() {
-                    engine_handle.send(EngineMessage::DeleteElement(element_id));
+                    engine_handle.send(EngineMessage::DeleteElementInCue { bank_id, cue_id, element_id });
                     state.selection.selected_element_id = None;
                 }
             }

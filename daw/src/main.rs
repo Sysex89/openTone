@@ -8,6 +8,6 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "openTone",
         eframe::NativeOptions::default(),
-        Box::new(|_cc| Ok(Box::new(DawApp::new(engine_handle)))),
+        Box::new(|cc| Ok(Box::new(DawApp::new(cc, engine_handle)))),
     )
 }

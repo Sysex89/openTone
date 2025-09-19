@@ -56,17 +56,25 @@ pub struct Theme {
 
 impl Default for Theme {
     fn default() -> Self {
+        // Default to Windows 95 style palette
+        Self::windows95()
+    }
+}
+
+impl Theme {
+    /// Classic Windows 95 inspired palette (medium-light greys with blue selection)
+    pub fn windows95() -> Self {
         Self {
-            track_bg_primary: egui::Color32::from_gray(50),
-            track_bg_secondary: egui::Color32::from_gray(60),
-            track_separator: egui::Color32::from_gray(40),
-            element_bg: egui::Color32::from_rgb(80, 70, 80),
-            element_bg_selected: egui::Color32::from_rgb(100, 90, 95),
-            clip_bg: egui::Color32::from_rgb(80, 80, 120),
-            clip_bg_selected: egui::Color32::from_rgb(100, 100, 150),
-            playhead: egui::Color32::RED,
-            ruler_text: egui::Color32::from_gray(150),
-            ruler_lines: egui::Color32::from_gray(120),
+            track_bg_primary: egui::Color32::from_rgb(195, 195, 195), // slightly lighter
+            track_bg_secondary: egui::Color32::from_rgb(185, 185, 185),
+            track_separator: egui::Color32::from_rgb(128, 128, 128),   // dark shadow line
+            element_bg: egui::Color32::from_rgb(214, 211, 206),        // window face (#D6D3CE)
+            element_bg_selected: egui::Color32::from_rgb(0, 0, 128),   // classic navy selection
+            clip_bg: egui::Color32::from_rgb(0, 128, 128),             // teal accent (Win95 logo color)
+            clip_bg_selected: egui::Color32::from_rgb(0, 0, 160),      // deeper blue
+            playhead: egui::Color32::from_rgb(200, 0, 0),              // red for visibility
+            ruler_text: egui::Color32::from_rgb(0, 0, 0),              // black text
+            ruler_lines: egui::Color32::from_rgb(110, 110, 110),       // subtle darker tick lines
         }
     }
 }

@@ -320,6 +320,14 @@ impl AudioEngine {
                         cue.loop_end = e;
                     }
                 }
+                EngineMessage::SaveProject { path } => {
+                    // Placeholder: set session project path and emit session update.
+                    self.session.project_path = Some(path.clone());
+                    self.send_session_update();
+                }
+                EngineMessage::LoadProject { path: _path } => {
+                    // Placeholder: future loading logic will rebuild session from .rgxproj
+                }
             }
         }
 
@@ -465,4 +473,6 @@ pub enum EngineMessage {
     DeleteCue { bank_id: BankId, cue_id: CueId },
     SetLoopEnabled { enabled: bool },
     SetLoopRange { start: u64, end: u64 },
+    SaveProject { path: std::path::PathBuf },
+    LoadProject { path: std::path::PathBuf },
 }

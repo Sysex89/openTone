@@ -25,6 +25,9 @@ pub struct Cue {
     pub playback_state: PlaybackState,
     pub playhead: u64,  // Position in samples
     pub sample_rate: u32,
+    pub loop_enabled: bool,
+    pub loop_start: u64,
+    pub loop_end: u64,
     
     // Counters for generating IDs
     layer_id_counter: u64,
@@ -43,6 +46,9 @@ impl Cue {
             playback_state: PlaybackState::Stopped,
             playhead: 0,
             sample_rate,
+            loop_enabled: false,
+            loop_start: 0,
+            loop_end: 0,
             layer_id_counter: 0,
             element_id_counter: 0,
             clip_id_counter: 0,

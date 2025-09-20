@@ -304,6 +304,17 @@ impl AudioEngine {
                 }
                 EngineMessage::SelectCue { bank_id, cue_id } => { self.current_cue_id = Some((bank_id, cue_id)); self.send_session_update(); }
                 EngineMessage::DeleteCue { bank_id, cue_id } => { if let Some(bank) = self.session.get_bank_mut(bank_id) { bank.remove_cue(cue_id); self.send_session_update(); } }
+                EngineMessage::SetLoopEnabled { enabled } => { if let Some(cue) = self.get_current_cue() { cue.loop_enabled = enabled; } }
+                EngineMessage::SetLoopRange { start, end } => {
+                    if let Some(cue) = self.get_current_cue() {
+                        let min_len = (cue.sample_rate as f32 * 0.01) as u64; // 10ms minimum
+                        let s = start;
+                        let mut e = end.max(s + 1);
+                        if e - s < min_len { e = s + min_len; }
+                        cue.loop_start = s;
+                        cue.loop_end = e;
+                    }
+                }
             }
         }
 
@@ -380,7 +391,17 @@ impl AudioEngine {
 
         let master_sum_sq: f32 = data.iter().map(|s| s*s).sum();
         let master_rms = (master_sum_sq / data.len() as f32).sqrt();
-    let updated_playhead = if let Some(cue) = self.get_current_cue() { cue.playhead += frames_to_process as u64; Some(cue.playhead) } else { None };
+    let (loop_enabled, loop_start, loop_end) = if let Some(cue) = self.get_current_cue() { (cue.loop_enabled, cue.loop_start, cue.loop_end) } else { (false,0,0) };
+    let updated_playhead = if let Some(cue) = self.get_current_cue() {
+        cue.playhead += frames_to_process as u64;
+        if loop_enabled && loop_end > loop_start && cue.playhead >= loop_end {
+            let span = loop_end - loop_start;
+            let overshoot = cue.playhead - loop_end;
+            cue.playhead = loop_start + overshoot.min(span - 1);
+            for layer in cue.layers.iter_mut() { for element in layer.elements.iter_mut() { element.reset_to_position(cue.playhead); } }
+        }
+        Some(cue.playhead)
+    } else { None };
     if let Some(ph) = updated_playhead { let _ = self.sender.push(UIEvent::UpdatePlayhead(ph)); }
         let _ = self.sender.push(UIEvent::VolumeUpdate { master: master_rms, clips: clip_volumes, elements: element_volumes, layers: layer_volumes });
     }
@@ -427,4 +448,6 @@ pub enum EngineMessage {
     CreateCue { bank_id: BankId, name: String },
     SelectCue { bank_id: BankId, cue_id: CueId },
     DeleteCue { bank_id: BankId, cue_id: CueId },
+    SetLoopEnabled { enabled: bool },
+    SetLoopRange { start: u64, end: u64 },
 }

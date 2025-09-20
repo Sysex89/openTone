@@ -14,6 +14,9 @@ pub struct CueInfo {
     pub playback_state: PlaybackState,
     pub playhead: u64,
     pub duration_samples: u64,
+    pub loop_enabled: bool,
+    pub loop_start: u64,
+    pub loop_end: u64,
 }
 
 impl From<&Cue> for CueInfo {
@@ -26,6 +29,9 @@ impl From<&Cue> for CueInfo {
             playback_state: cue.playback_state,
             playhead: cue.playhead,
             duration_samples: cue.duration_samples(),
+            loop_enabled: cue.loop_enabled,
+            loop_start: cue.loop_start,
+            loop_end: cue.loop_end,
         }
     }
 }

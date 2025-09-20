@@ -13,6 +13,7 @@ pub struct SessionInfo {
     pub project_path: Option<PathBuf>,
     pub banks: Vec<BankInfo>,
     pub loaded_bank_ids: Vec<BankId>,
+    // Future global session loop (currently per-cue; placeholder for export persistence)
 }
 
 impl From<&Session> for SessionInfo {

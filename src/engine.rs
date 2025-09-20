@@ -266,6 +266,8 @@ impl AudioEngine {
                                 loop_count: 0,
                                 clip_weights: Vec::new(),
                                 last_random_index: None,
+                                active_mix: [(0,0.0);4],
+                                active_mix_len: 0,
                             };
                             layer.elements.push(new_element);
                             break;
@@ -342,16 +344,12 @@ impl AudioEngine {
                 for element in layer.elements.iter_mut() {
                     let mut element_sum_sq = 0.0;
                     let mut element_samples_count = 0;
-                    let active_clip_index = element.select_active_clip_index(cue.playhead);
-                    let crossfade = if matches!(element.element_type, ElementType::Crossfade) && active_clip_index.is_none() {
-                        element.update_crossfade_weights(cue.playhead)
-                    } else { false };
-                    for (clip_index, clip) in element.clips.iter_mut().enumerate() {
-                        if !crossfade {
-                            if let Some(active_idx) = active_clip_index { if clip_index != active_idx { continue; } }
-                        } else {
-                            if element.clip_weights.get(clip_index).copied().unwrap_or(0.0) <= 0.0001 { continue; }
-                        }
+                    let mix_len = element.prepare_mix_set(cue.playhead) as usize;
+                    for mi in 0..mix_len {
+                        let (clip_index_u16, weight) = element.active_mix[mi];
+                        let clip_index = clip_index_u16 as usize;
+                        if clip_index >= element.clips.len() { continue; }
+                        let clip = &mut element.clips[clip_index];
                         let mut clip_sum_sq = 0.0; let mut clip_samples_count = 0;
                         let clip_input_len = clip.shared_data.resampler_input.get(0).map_or(0, |ch| ch.len());
                         if clip.input_frames_consumed >= clip_input_len && clip.resampled_buffer.is_empty() { continue; }
@@ -368,7 +366,7 @@ impl AudioEngine {
                         let buffered_frames = if clip.resampled_buffer.is_empty() { 0 } else { clip.resampled_buffer[0].len() };
                         if buffered_frames > 0 {
                             let frames_to_copy = (buffered_frames - clip.output_frames_consumed).min(frames_to_generate);
-                            for i in 0..frames_to_copy { for ch in 0..output_channels { let sc = if clip.resampled_buffer.len()==1 {0} else {ch}; let mut sample = clip.resampled_buffer[sc][clip.output_frames_consumed + i]; if crossfade { sample *= element.clip_weights[clip_index]; } data[(offset_in_block + i)*output_channels + ch] += sample; clip_sum_sq += sample*sample; } }
+                            for i in 0..frames_to_copy { for ch in 0..output_channels { let sc = if clip.resampled_buffer.len()==1 {0} else {ch}; let mut sample = clip.resampled_buffer[sc][clip.output_frames_consumed + i]; if mix_len>1 { sample *= weight; } data[(offset_in_block + i)*output_channels + ch] += sample; clip_sum_sq += sample*sample; } }
                             clip_samples_count += frames_to_copy * output_channels; frames_mixed += frames_to_copy; clip.output_frames_consumed += frames_to_copy; if clip.output_frames_consumed == buffered_frames { clip.resampled_buffer.iter_mut().for_each(|c| c.clear()); clip.output_frames_consumed = 0; }
                         }
                         if frames_mixed < frames_to_generate {
@@ -380,7 +378,7 @@ impl AudioEngine {
                                 clip.input_frames_consumed += input_consumed;
                                 if output_written > 0 {
                                     let frames_to_copy_now = (frames_to_generate - frames_mixed).min(output_written);
-                                    for i in 0..frames_to_copy_now { for ch in 0..output_channels { let sc = if temp_resampler_output.len()==1 {0} else {ch}; let mut sample = temp_resampler_output[sc][i]; if crossfade { sample *= element.clip_weights[clip_index]; } data[(offset_in_block + frames_mixed + i)*output_channels + ch] += sample; clip_sum_sq += sample*sample; } }
+                                    for i in 0..frames_to_copy_now { for ch in 0..output_channels { let sc = if temp_resampler_output.len()==1 {0} else {ch}; let mut sample = temp_resampler_output[sc][i]; if mix_len>1 { sample *= weight; } data[(offset_in_block + frames_mixed + i)*output_channels + ch] += sample; clip_sum_sq += sample*sample; } }
                                     clip_samples_count += frames_to_copy_now * output_channels;
                                     if output_written > frames_to_copy_now {
                                         let leftover = output_written - frames_to_copy_now;

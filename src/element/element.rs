@@ -86,6 +86,9 @@ pub struct Element {
     pub loop_count: u32,      // Track number of times element has looped
     pub clip_weights: Vec<f32>, // Reusable buffer for weighted (crossfade) behaviors
     pub last_random_index: Option<usize>, // Avoid immediate repeats for Random
+    // Fixed-size active mix set used by engine mixing loop (indices into clips + weight)
+    pub active_mix: [(u16, f32); 4],
+    pub active_mix_len: u8,
 }
 
 impl Element {
@@ -111,6 +114,8 @@ impl Element {
             loop_count: 0,
             clip_weights: Vec::new(),
             last_random_index: None,
+            active_mix: [(0,0.0); 4],
+            active_mix_len: 0,
         }
     }
 
@@ -235,6 +240,53 @@ impl Element {
     /// Public helper primarily for tests to simulate a loop boundary.
     /// Not intended for real-time engine use outside controlled scenarios.
     pub fn advance_loop_for_test(&mut self) { self.on_loop(); }
+
+    /// Prepares the active mix set for the current playhead. Returns number of active entries.
+    pub fn prepare_mix_set(&mut self, playhead: u64) -> u8 {
+        self.active_mix_len = 0;
+        if self.clips.is_empty() { return 0; }
+        let element_end = self.start_time_samples + self.duration_samples;
+        if !(playhead >= self.start_time_samples && playhead < element_end) { return 0; }
+
+        // Loop detection (reuse logic from selection path)
+        if self.duration_samples > 0 {
+            let position_in_element = playhead - self.start_time_samples;
+            let current_loop = (position_in_element / self.duration_samples) as u32;
+            if current_loop > self.loop_count { self.loop_count = current_loop; self.on_loop(); }
+        }
+        self.last_playhead = playhead;
+
+        match self.element_type {
+            ElementType::Crossfade => {
+                if self.duration_samples == 0 || self.clips.len() < 2 {
+                    // Single clip fallback
+                    let idx = self.current_index.min(self.clips.len()-1) as u16;
+                    self.active_mix[0] = (idx, 1.0);
+                    self.active_mix_len = 1;
+                } else {
+                    let element_pos = (playhead.saturating_sub(self.start_time_samples)) as f64;
+                    let dur = self.duration_samples as f64;
+                    if dur <= 0.0 { return 0; }
+                    let mut phase = (element_pos / dur) % 1.0; if phase.is_sign_negative() { phase = 0.0; }
+                    let n = self.clips.len();
+                    let seg = phase * n as f64;
+                    let i0 = seg.floor() as usize % n;
+                    let t = (seg - seg.floor()) as f32;
+                    let i1 = (i0 + 1) % n;
+                    self.active_mix[0] = (i0 as u16, 1.0 - t);
+                    self.active_mix[1] = (i1 as u16, t);
+                    self.active_mix_len = 2;
+                }
+            }
+            _ => {
+                // Single-clip behaviors
+                let idx = self.current_index.min(self.clips.len()-1) as u16;
+                self.active_mix[0] = (idx, 1.0);
+                self.active_mix_len = 1;
+            }
+        }
+        self.active_mix_len
+    }
 
     fn ensure_weights(&mut self) {
         if self.clip_weights.len() != self.clips.len() {

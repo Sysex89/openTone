@@ -84,6 +84,8 @@ pub struct Element {
     pub current_index: usize, // For sequential/round-robin
     pub last_playhead: u64,   // Track last playhead position to detect loops
     pub loop_count: u32,      // Track number of times element has looped
+    pub clip_weights: Vec<f32>, // Reusable buffer for weighted (crossfade) behaviors
+    pub last_random_index: Option<usize>, // Avoid immediate repeats for Random
 }
 
 impl Element {
@@ -107,6 +109,8 @@ impl Element {
             current_index: 0,
             last_playhead: 0,
             loop_count: 0,
+            clip_weights: Vec::new(),
+            last_random_index: None,
         }
     }
 
@@ -115,6 +119,7 @@ impl Element {
         self.current_index = 0;
         self.last_playhead = 0;
         self.loop_count = 0;
+        self.last_random_index = None;
         
         for clip in &mut self.clips {
             clip.input_frames_consumed = 0;
@@ -162,18 +167,36 @@ impl Element {
             self.last_playhead = playhead;
             
             match self.element_type {
-                ElementType::Sequential | ElementType::RoundRobin | ElementType::Random => {
-                    Some(self.current_index)
-                }
+                ElementType::Sequential => Some(self.current_index.min(self.clips.len()-1)),
+                ElementType::RoundRobin => Some(self.current_index.min(self.clips.len()-1)),
+                ElementType::Random => Some(self.current_index.min(self.clips.len()-1)),
                 ElementType::Conditional => {
                     // For now, just play the first clip
                     // In the future, this would check game state
                     Some(0)
                 }
                 ElementType::Crossfade => {
-                    // For crossfade, we'd return multiple clips with blend weights
-                    // For now, just play all clips (existing behavior)
-                    None  // Signal to play all clips
+                    // Crossfade between adjacent clips based on phase within element
+                    if self.duration_samples == 0 || self.clips.len() < 2 {
+                        self.ensure_weights();
+                        self.clip_weights.fill(0.0);
+                        if !self.clips.is_empty() { self.clip_weights[0] = 1.0; }
+                        return Some(0); // treat as single clip
+                    }
+                    let element_pos = (playhead.saturating_sub(self.start_time_samples)) as f64;
+                    let dur = self.duration_samples as f64;
+                    let mut phase = (element_pos / dur) % 1.0;
+                    if phase.is_sign_negative() { phase = 0.0; }
+                    let n = self.clips.len();
+                    self.ensure_weights();
+                    self.clip_weights.fill(0.0);
+                    let seg = phase * n as f64;
+                    let i0 = seg.floor() as usize % n;
+                    let t = (seg - seg.floor()) as f32;
+                    let i1 = (i0 + 1) % n;
+                    self.clip_weights[i0] = 1.0 - t;
+                    self.clip_weights[i1] = t;
+                    None  // mixing layer will use weights for all clips
                 }
             }
         } else {
@@ -184,15 +207,29 @@ impl Element {
     /// Called when the element loops to advance to the next clip
     fn on_loop(&mut self) {
         match self.element_type {
-            ElementType::Sequential | ElementType::RoundRobin => {
+            ElementType::Sequential => {
+                // advance until end then hold last
+                if self.current_index + 1 < self.clips.len() { self.current_index += 1; }
+            }
+            ElementType::RoundRobin => {
                 self.current_index = (self.current_index + 1) % self.clips.len();
             }
             ElementType::Random => {
-                // Use a simple pseudo-random based on loop count
-                // In production, we'd want a proper RNG
-                self.current_index = ((self.loop_count as usize * 7919) + self.id as usize) % self.clips.len();
+                if self.clips.len() == 1 { self.current_index = 0; return; }
+                // simple hash-based pseudo-random
+                let base = (self.loop_count as usize).wrapping_mul(1103515245) ^ (self.id as usize * 12345);
+                let mut candidate = base % self.clips.len();
+                if let Some(last) = self.last_random_index { if candidate == last { candidate = (candidate + 1) % self.clips.len(); } }
+                self.current_index = candidate;
+                self.last_random_index = Some(candidate);
             }
             _ => {}
+        }
+    }
+
+    fn ensure_weights(&mut self) {
+        if self.clip_weights.len() != self.clips.len() {
+            self.clip_weights.resize(self.clips.len(), 0.0);
         }
     }
 

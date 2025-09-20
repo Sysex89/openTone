@@ -13,7 +13,7 @@ fn main() -> eframe::Result<()> {
     let engine_handle = runtime::start_audio_engine();
     let _sample_rate = engine_handle.sample_rate;
     eframe::run_native(
-        "openTone",
+        "Regxis",
         eframe::NativeOptions::default(),
         Box::new(|_cc| Ok(Box::new(DawApp::new(engine_handle)))),
     )

@@ -1,4 +1,4 @@
-# openTone AI Coding Agent Instructions
+# Regxis AI Coding Agent Instructions
 
 Concise, project-specific guidance for AI assistants working in this repo. Focus on real architectural facts—avoid speculative redesigns unless explicitly asked.
 

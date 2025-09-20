@@ -1,0 +1,62 @@
+use serde::{Serialize, Deserialize};
+use crate::version::ProjectFileVersion;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Project {
+    pub version: ProjectFileVersion,
+    pub session: ProjectSession,
+    pub ui_state: Option<UiState>,
+    pub metadata: Option<ProjectMetadata>,
+    pub assets: Vec<ProjectAsset>,
+    pub extras: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProjectSession {
+    pub sample_rate: u32,
+    pub banks: Vec<ProjectBank>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProjectBank {
+    pub name: String,
+    pub cues: Vec<ProjectCue>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProjectCue {
+    pub name: String,
+    pub layers: Vec<ProjectLayer>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProjectLayer {
+    pub elements: Vec<ProjectElement>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProjectElement {
+    pub name: String,
+    pub behavior: String, // placeholder; map to runtime enum on export
+    pub start_time_samples: u64,
+    pub duration_samples: u64,
+    pub clips: Vec<ProjectClip>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProjectClip {
+    pub name: String,
+    pub asset_path: String,
+    pub element_offset_samples: u64,
+    pub length_samples: u64,
+    pub gain_db: Option<f32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProjectAsset { pub path: String }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UiState { pub last_selected_cue: Option<String>, pub zoom: Option<f32> }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProjectMetadata { pub title: Option<String>, pub author: Option<String> }

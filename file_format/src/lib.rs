@@ -1,14 +1,12 @@
-pub fn add(left: u64, right: u64) -> u64 {
-    left + right
-}
+//! File format crate: separates editable project representation from exported runtime format.
+//! Phases: project load/save (human-readable), export build (optimized runtime structure).
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+pub mod version;
+pub mod project;
+pub mod export;
+pub mod manifest;
+pub mod keys;
+pub mod diagnostics;
 
-    #[test]
-    fn it_works() {
-        let result = add(2, 2);
-        assert_eq!(result, 4);
-    }
-}
+pub use version::{ProjectFileVersion, ExportFileVersion, CURRENT_PROJECT_VERSION, CURRENT_EXPORT_VERSION};
+pub use diagnostics::{ExportDiagnostic, ExportDiagnosticLevel};

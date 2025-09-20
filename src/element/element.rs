@@ -1,6 +1,7 @@
 use std::sync::Arc;
 use rubato::{Resampler, SincFixedIn};
 use crate::asset_manager::{AssetId, SharedClipData};
+use serde_json::Value;
 
 /// Element types that define how clips within an element behave.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -89,6 +90,7 @@ pub struct Element {
     // Fixed-size active mix set used by engine mixing loop (indices into clips + weight)
     pub active_mix: [(u16, f32); 4],
     pub active_mix_len: u8,
+    pub compiled_conditional: Option<CompiledConditional>,
 }
 
 impl Element {
@@ -116,6 +118,7 @@ impl Element {
             last_random_index: None,
             active_mix: [(0,0.0); 4],
             active_mix_len: 0,
+            compiled_conditional: None,
         }
     }
 
@@ -241,6 +244,62 @@ impl Element {
     /// Not intended for real-time engine use outside controlled scenarios.
     pub fn advance_loop_for_test(&mut self) { self.on_loop(); }
 
+    /// Compile conditional params JSON (export format) into fast runtime structure.
+    pub fn compile_conditional_from_params(&mut self, params: &Value) {
+        // Expect keys: strategy, default_clip, rules: [ { target_clip, predicate:{kind,...}, weight?, priority? } ]
+        let strategy_str = params.get("strategy").and_then(|v| v.as_str()).unwrap_or("FirstMatch");
+        let strategy = match strategy_str {
+            "Weighted" => ConditionalStrategy::Weighted,
+            "AllPass" => ConditionalStrategy::AllPass,
+            _ => ConditionalStrategy::FirstMatch,
+        };
+        let default_clip = params.get("default_clip").and_then(|v| v.as_u64()).map(|v| v as u32);
+        let mut compiled_rules = Vec::new();
+        if let Some(rules) = params.get("rules").and_then(|v| v.as_array()) {
+            for r in rules {
+                let target_clip = r.get("target_clip").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+                let weight = r.get("weight").and_then(|v| v.as_f64()).map(|f| f as f32).unwrap_or(1.0);
+                let priority = r.get("priority").and_then(|v| v.as_u64()).map(|v| v as u8).unwrap_or(0);
+                let pred_val = r.get("predicate").unwrap_or(&Value::Null);
+                let predicate = CompiledPredicate::from_json(pred_val);
+                compiled_rules.push(CompiledRule { target_clip, weight, priority, predicate });
+            }
+        }
+        // Basic sort for FirstMatch by priority ascending
+        if matches!(strategy, ConditionalStrategy::FirstMatch) {
+            compiled_rules.sort_by_key(|r| r.priority);
+        }
+        self.compiled_conditional = Some(CompiledConditional { strategy, default_clip, rules: compiled_rules });
+    }
+
+    /// Evaluate conditional behavior if compiled. Populates active_mix. Returns true if applied.
+    pub fn evaluate_conditional(&mut self, playhead: u64) -> bool {
+        let Some(cc) = &self.compiled_conditional else { return false; };
+        if self.clips.is_empty() { return false; }
+        self.active_mix_len = 0;
+        match cc.strategy {
+            ConditionalStrategy::FirstMatch => {
+                for rule in &cc.rules {
+                    if rule.predicate.evaluate(playhead, self.loop_count) {
+                        if (rule.target_clip as usize) < self.clips.len() {
+                            self.active_mix[0] = (rule.target_clip as u16, 1.0);
+                            self.active_mix_len = 1;
+                            return true;
+                        }
+                    }
+                }
+                if let Some(dc) = cc.default_clip { if (dc as usize) < self.clips.len() { self.active_mix[0]=(dc as u16,1.0); self.active_mix_len=1; return true; } }
+            }
+            ConditionalStrategy::Weighted | ConditionalStrategy::AllPass => {
+                let mut total = 0.0f32;
+                for (i,rule) in cc.rules.iter().enumerate() { if i>= self.active_mix.len() { break; } if rule.predicate.evaluate(playhead, self.loop_count) { if (rule.target_clip as usize) < self.clips.len() { let w = if matches!(cc.strategy, ConditionalStrategy::AllPass) {1.0} else {rule.weight.max(0.0)}; self.active_mix[self.active_mix_len as usize] = (rule.target_clip as u16, w); self.active_mix_len +=1; total += w; } } }
+                if self.active_mix_len==0 { if let Some(dc)=cc.default_clip { if (dc as usize) < self.clips.len() { self.active_mix[0]=(dc as u16,1.0); self.active_mix_len=1; return true; }} }
+                else if total>0.0 { for i in 0..self.active_mix_len as usize { let (_,ref mut w)= self.active_mix[i]; *w /= total; } return true; }
+            }
+        }
+        self.active_mix_len>0
+    }
+
     /// Prepares the active mix set for the current playhead. Returns number of active entries.
     pub fn prepare_mix_set(&mut self, playhead: u64) -> u8 {
         self.active_mix_len = 0;
@@ -276,6 +335,12 @@ impl Element {
                     self.active_mix[0] = (i0 as u16, 1.0 - t);
                     self.active_mix[1] = (i1 as u16, t);
                     self.active_mix_len = 2;
+                }
+            }
+            ElementType::Conditional => {
+                if !self.evaluate_conditional(playhead) {
+                    // fallback silent or first clip if exists
+                    if !self.clips.is_empty() { self.active_mix[0]=(0,1.0); self.active_mix_len=1; }
                 }
             }
             _ => {
@@ -360,6 +425,69 @@ impl From<&Element> for ElementInfo {
             clips: element.clips.iter().map(ClipInfo::from).collect(),
             start_time_samples: element.start_time_samples,
             duration_samples: element.duration_samples,
+        }
+    }
+}
+
+// ------- Conditional runtime compilation structures -------
+
+#[derive(Debug, Clone, Copy)]
+pub enum ConditionalStrategy { FirstMatch, Weighted, AllPass }
+
+#[derive(Debug, Clone)]
+pub struct CompiledConditional { pub strategy: ConditionalStrategy, pub default_clip: Option<u32>, pub rules: Vec<CompiledRule> }
+
+#[derive(Debug, Clone)]
+pub struct CompiledRule { pub target_clip: u32, pub weight: f32, pub priority: u8, pub predicate: CompiledPredicate }
+
+#[derive(Debug, Clone)]
+pub enum CompiledPredicate {
+    Always,
+    PlayheadRange { start: u64, end: u64 },
+    LoopCountModulo { modulo: u32, equals: u32 },
+    RandomChance { probability: f32, state: u32 },
+    ExternalParamCmp { key: String, op: CmpOp, value: f32 }, // placeholder (no param store yet)
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum CmpOp { Lt, Le, Eq, Ge, Gt, Ne }
+
+impl CompiledPredicate {
+    pub fn from_json(v: &serde_json::Value) -> Self {
+        let kind = v.get("kind").and_then(|k| k.as_str()).unwrap_or("Always");
+        match kind {
+            "PlayheadRange" => Self::PlayheadRange { start: v.get("start").and_then(|x| x.as_u64()).unwrap_or(0), end: v.get("end").and_then(|x| x.as_u64()).unwrap_or(0) },
+            "LoopCountModulo" => Self::LoopCountModulo { modulo: v.get("modulo").and_then(|x| x.as_u64()).unwrap_or(1) as u32, equals: v.get("equals").and_then(|x| x.as_u64()).unwrap_or(0) as u32 },
+            "RandomChance" => {
+                let p = v.get("probability").and_then(|x| x.as_f64()).unwrap_or(1.0).clamp(0.0, 1.0) as f32;
+                Self::RandomChance { probability: p, state: 0x12345678 }
+            }
+            "ExternalParamCmp" => {
+                let op_str = v.get("op").and_then(|x| x.as_str()).unwrap_or("Eq");
+                let op = match op_str { "Lt"=>CmpOp::Lt, "Le"=>CmpOp::Le, "Ge"=>CmpOp::Ge, "Gt"=>CmpOp::Gt, "Ne"=>CmpOp::Ne, _=>CmpOp::Eq };
+                Self::ExternalParamCmp { key: v.get("key").and_then(|x| x.as_str()).unwrap_or("").to_string(), op, value: v.get("value").and_then(|x| x.as_f64()).unwrap_or(0.0) as f32 }
+            }
+            _ => Self::Always,
+        }
+    }
+
+    pub fn evaluate(&self, playhead: u64, loop_count: u32) -> bool {
+        match self {
+            CompiledPredicate::Always => true,
+            CompiledPredicate::PlayheadRange { start, end } => playhead >= *start && playhead < *end,
+            CompiledPredicate::LoopCountModulo { modulo, equals } => if *modulo == 0 { false } else { loop_count % *modulo == *equals },
+            CompiledPredicate::RandomChance { probability, state } => {
+                // simple xorshift32 (mutate local then write back via pointer cast)
+                let mut s = *state;
+                s ^= s << 13;
+                s ^= s >> 17;
+                s ^= s << 5;
+                let val = s as f32 / u32::MAX as f32;
+                // SAFETY: state comes from &self field; we treat it as interior mutable for deterministic PRNG.
+                unsafe { *(state as *const u32 as *mut u32) = s; }
+                val < *probability
+            }
+            CompiledPredicate::ExternalParamCmp { .. } => false, // not implemented yet
         }
     }
 }

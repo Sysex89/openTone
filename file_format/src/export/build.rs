@@ -1,9 +1,9 @@
 use anyhow::{Result, anyhow};
 use crate::{
     diagnostics::ExportDiagnostic,
-    project::model::{Project, ProjectBehavior},
+    project::model::{Project, ElementPlaybackMode},
     export::model::{
-        RuntimeSession, RuntimeBank, RuntimeCue, RuntimeLayer, RuntimeElement, RuntimeClip, RuntimeAssetRef, RuntimeBehavior
+        RuntimeSession, RuntimeBank, RuntimeCue, RuntimeLayer, RuntimeElement, RuntimeClip, RuntimeAssetRef, RuntimePlaybackMode
     },
     version::CURRENT_EXPORT_VERSION,
     keys::{AssetKey, CueKey, ElementKey, ClipKey, hash_str},
@@ -141,17 +141,17 @@ fn build_layers_for_cue(
     (layers_out, cue_max_len, diags)
 }
 
-fn map_behavior(src: &ProjectBehavior, diags: &mut Vec<ExportDiagnostic>) -> RuntimeBehavior {
+fn map_behavior(src: &ElementPlaybackMode, diags: &mut Vec<ExportDiagnostic>) -> RuntimePlaybackMode {
     match src {
-        ProjectBehavior::Sequential => RuntimeBehavior::Sequential,
-        ProjectBehavior::RoundRobin => RuntimeBehavior::RoundRobin,
-        ProjectBehavior::Random => RuntimeBehavior::Random,
-        ProjectBehavior::Unknown => {
+        ElementPlaybackMode::Sequential => RuntimePlaybackMode::Sequential,
+        ElementPlaybackMode::RoundRobin => RuntimePlaybackMode::RoundRobin,
+        ElementPlaybackMode::Random => RuntimePlaybackMode::Random,
+        ElementPlaybackMode::Unknown => {
             diags.push(ExportDiagnostic::warning(
                 "UNKNOWN_BEHAVIOR",
                 "Unknown project behavior; defaulting to Sequential",
             ));
-            RuntimeBehavior::Sequential
+            RuntimePlaybackMode::Sequential
         }
     }
 }

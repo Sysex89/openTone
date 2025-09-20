@@ -1,6 +1,7 @@
 use eframe::egui;
 use crate::state::DawState;
 use file_format::{export::build::{build_export, ExportOptions}, project::model::*};
+use runtime::ElementType;
 use std::fs;
 use anyhow::Result;
 use crate::utils::time_format::format_time;
@@ -51,9 +52,16 @@ fn attempt_export(state: &DawState) -> Result<()> {
                         length_samples: clip.length_samples,
                         gain_db: None,
                     }).collect();
+                    let behavior = match e.element_type {
+                        ElementType::Sequential => ElementPlaybackMode::Sequential,
+                        ElementType::RoundRobin => ElementPlaybackMode::RoundRobin,
+                        ElementType::Random => ElementPlaybackMode::Random,
+                        // For element types not representable yet in project schema
+                        ElementType::Conditional | ElementType::Crossfade => ElementPlaybackMode::Sequential,
+                    };
                     elements.push(ProjectElement {
                         name: e.name.clone(),
-                        behavior: ProjectBehavior::Sequential, // TODO: map from runtime ElementType
+                        behavior,
                         start_time_samples: e.start_time_samples,
                         duration_samples: e.duration_samples,
                         clips,

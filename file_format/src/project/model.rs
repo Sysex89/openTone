@@ -37,7 +37,7 @@ pub struct ProjectLayer {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProjectElement {
     pub name: String,
-    pub behavior: ProjectBehavior,
+    pub behavior: ElementPlaybackMode,
     pub start_time_samples: u64,
     pub duration_samples: u64,
     pub clips: Vec<ProjectClip>,
@@ -54,7 +54,7 @@ pub struct ProjectClip {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", content = "data")]
-pub enum ProjectBehavior {
+pub enum ElementPlaybackMode {
     Sequential,
     RoundRobin,
     Random,

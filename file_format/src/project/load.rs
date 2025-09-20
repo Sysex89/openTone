@@ -8,7 +8,45 @@ pub fn load_project_from_reader<R: Read>(mut r: R) -> Result<Project> {
     let version = json.get("version")
         .and_then(|v| serde_json::from_value::<ProjectFileVersion>(v.clone()).ok())
         .unwrap_or(CURRENT_PROJECT_VERSION);
-    // TODO: run migrations if version < CURRENT_PROJECT_VERSION
+    if version != CURRENT_PROJECT_VERSION {
+        run_migrations(version, &mut json)?;
+    }
     let project: Project = serde_json::from_value(json)?;
     Ok(project)
+}
+
+// Perform in-place JSON migrations to upgrade older project versions.
+// Keep this lightweight; avoid allocations where possible.
+fn run_migrations(_from: ProjectFileVersion, json: &mut Value) -> Result<()> {
+    // Example future migration scaffold:
+    // if from.major == 0 && from.minor < 2 { upgrade_clip_gain_field(json)?; }
+    // For now, we only normalize any unknown behavior strings into the serde catch-all.
+    if let Some(session) = json.get_mut("session") {
+        if let Some(banks) = session.get_mut("banks").and_then(|b| b.as_array_mut()) {
+            for bank in banks {
+                if let Some(cues) = bank.get_mut("cues").and_then(|c| c.as_array_mut()) {
+                    for cue in cues {
+                        if let Some(layers) = cue.get_mut("layers").and_then(|l| l.as_array_mut()) {
+                            for layer in layers {
+                                if let Some(elements) = layer.get_mut("elements").and_then(|e| e.as_array_mut()) {
+                                    for element in elements {
+                                        if let Some(behavior_val) = element.get_mut("behavior") {
+                                            // If it is a string not matching known variants, replace with "Unknown"
+                                            if let Some(s) = behavior_val.as_str() {
+                                                match s {
+                                                    "Sequential" | "RoundRobin" | "Random" => {},
+                                                    _ => { *behavior_val = Value::String("Unknown".to_string()); }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
 }

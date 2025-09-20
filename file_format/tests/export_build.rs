@@ -7,7 +7,7 @@ fn demo_project() -> Project {
             ProjectBank { name: "BankA".into(), cues: vec![
                 ProjectCue { name: "Cue1".into(), layers: vec![
                     ProjectLayer { elements: vec![
-                        ProjectElement { name: "Elem1".into(), behavior: ProjectBehavior::Sequential, start_time_samples: 0, duration_samples: 48000, clips: vec![
+                        ProjectElement { name: "Elem1".into(), behavior: ElementPlaybackMode::Sequential, start_time_samples: 0, duration_samples: 48000, clips: vec![
                             ProjectClip { name: "ClipA".into(), asset_path: "assets/a.wav".into(), element_offset_samples: 0, length_samples: 24000, gain_db: Some(-3.0) },
                             ProjectClip { name: "ClipB".into(), asset_path: "assets/b.wav".into(), element_offset_samples: 24000, length_samples: 30000, gain_db: None },
                         ]}

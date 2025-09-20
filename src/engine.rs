@@ -268,6 +268,7 @@ impl AudioEngine {
                                 last_random_index: None,
                                 active_mix: [(0,0.0);4],
                                 active_mix_len: 0,
+                                compiled_conditional: None,
                             };
                             layer.elements.push(new_element);
                             break;
@@ -405,7 +406,14 @@ impl AudioEngine {
             let span = loop_end - loop_start;
             let overshoot = cue.playhead - loop_end;
             cue.playhead = loop_start + overshoot.min(span - 1);
-            for layer in cue.layers.iter_mut() { for element in layer.elements.iter_mut() { element.reset_to_position(cue.playhead); } }
+            let wrapped_playhead = cue.playhead;
+            let cue_sr_now = cue.sample_rate;
+            for layer in cue.layers.iter_mut() {
+                for element in layer.elements.iter_mut() {
+                    element.reset_to_position(wrapped_playhead);
+                    element.retime_clips_for_playhead(wrapped_playhead, cue_sr_now);
+                }
+            }
         }
         Some(cue.playhead)
     } else { None };

@@ -2,6 +2,7 @@ use std::sync::Arc;
 use rubato::{Resampler, SincFixedIn};
 use crate::asset_manager::{AssetId, SharedClipData};
 use serde_json::Value;
+use std::cell::Cell;
 
 /// Element types that define how clips within an element behave.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -244,6 +245,25 @@ impl Element {
     /// Not intended for real-time engine use outside controlled scenarios.
     pub fn advance_loop_for_test(&mut self) { self.on_loop(); }
 
+    /// Recompute clip resampler consumption for a new absolute playhead position (similar to Seek logic).
+    pub fn retime_clips_for_playhead(&mut self, position: u64, cue_sample_rate: u32) {
+        self.last_playhead = position;
+        for clip in self.clips.iter_mut() {
+            clip.output_frames_consumed = 0;
+            clip.resampled_buffer.iter_mut().for_each(|ch| ch.clear());
+            let source_rate = clip.shared_data.source.get_format().sample_rate;
+            let ratio = cue_sample_rate as f64 / source_rate as f64;
+            let clip_input_len = clip.shared_data.resampler_input.get(0).map_or(0, |ch| ch.len());
+            let clip_absolute_start = self.start_time_samples + clip.element_offset_samples;
+            if position < clip_absolute_start { clip.input_frames_consumed = 0; }
+            else {
+                let position_within_clip_output = position - clip_absolute_start;
+                let position_within_clip_input = (position_within_clip_output as f64 / ratio).round() as usize;
+                clip.input_frames_consumed = clip_input_len.min(position_within_clip_input);
+            }
+        }
+    }
+
     /// Compile conditional params JSON (export format) into fast runtime structure.
     pub fn compile_conditional_from_params(&mut self, params: &Value) {
         // Expect keys: strategy, default_clip, rules: [ { target_clip, predicate:{kind,...}, weight?, priority? } ]
@@ -445,7 +465,7 @@ pub enum CompiledPredicate {
     Always,
     PlayheadRange { start: u64, end: u64 },
     LoopCountModulo { modulo: u32, equals: u32 },
-    RandomChance { probability: f32, state: u32 },
+    RandomChance { probability: f32, state: Cell<u32> },
     ExternalParamCmp { key: String, op: CmpOp, value: f32 }, // placeholder (no param store yet)
 }
 
@@ -460,7 +480,7 @@ impl CompiledPredicate {
             "LoopCountModulo" => Self::LoopCountModulo { modulo: v.get("modulo").and_then(|x| x.as_u64()).unwrap_or(1) as u32, equals: v.get("equals").and_then(|x| x.as_u64()).unwrap_or(0) as u32 },
             "RandomChance" => {
                 let p = v.get("probability").and_then(|x| x.as_f64()).unwrap_or(1.0).clamp(0.0, 1.0) as f32;
-                Self::RandomChance { probability: p, state: 0x12345678 }
+                Self::RandomChance { probability: p, state: Cell::new(0x12345678) }
             }
             "ExternalParamCmp" => {
                 let op_str = v.get("op").and_then(|x| x.as_str()).unwrap_or("Eq");
@@ -477,14 +497,12 @@ impl CompiledPredicate {
             CompiledPredicate::PlayheadRange { start, end } => playhead >= *start && playhead < *end,
             CompiledPredicate::LoopCountModulo { modulo, equals } => if *modulo == 0 { false } else { loop_count % *modulo == *equals },
             CompiledPredicate::RandomChance { probability, state } => {
-                // simple xorshift32 (mutate local then write back via pointer cast)
-                let mut s = *state;
+                let mut s = state.get();
                 s ^= s << 13;
                 s ^= s >> 17;
                 s ^= s << 5;
                 let val = s as f32 / u32::MAX as f32;
-                // SAFETY: state comes from &self field; we treat it as interior mutable for deterministic PRNG.
-                unsafe { *(state as *const u32 as *mut u32) = s; }
+                state.set(s);
                 val < *probability
             }
             CompiledPredicate::ExternalParamCmp { .. } => false, // not implemented yet

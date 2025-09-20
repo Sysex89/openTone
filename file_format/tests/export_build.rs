@@ -12,7 +12,7 @@ fn demo_project() -> Project {
                             ProjectClip { name: "ClipB".into(), asset_path: "assets/b.wav".into(), element_offset_samples: 24000, length_samples: 30000, gain_db: None },
                         ]}
                     ]}
-                ]}
+                ], loop_enabled: None, loop_start: None, loop_end: None }
             ] }
         ]},
         ui_state: None,

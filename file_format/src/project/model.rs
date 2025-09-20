@@ -27,6 +27,9 @@ pub struct ProjectBank {
 pub struct ProjectCue {
     pub name: String,
     pub layers: Vec<ProjectLayer>,
+    pub loop_enabled: Option<bool>,
+    pub loop_start: Option<u64>,
+    pub loop_end: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

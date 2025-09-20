@@ -69,7 +69,7 @@ fn attempt_export(state: &DawState) -> Result<()> {
                 }
                 layers.push(ProjectLayer { elements });
             }
-            cues.push(ProjectCue { name: c.name.clone(), layers });
+            cues.push(ProjectCue { name: c.name.clone(), layers, loop_enabled: Some(c.loop_enabled), loop_start: Some(c.loop_start), loop_end: Some(c.loop_end) });
         }
         banks.push(ProjectBank { name: b.name.clone(), cues });
     }

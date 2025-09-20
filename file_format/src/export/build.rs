@@ -50,7 +50,11 @@ pub fn build_export(project: &Project, opts: &ExportOptions) -> Result<ExportArt
             if layers.is_empty() {
                 diagnostics.push(ExportDiagnostic::warning("EMPTY_CUE", format!("Cue '{}' has no layers", cue.name)));
             }
-            runtime_cues.push(RuntimeCue { key: cue_key, layers, max_length_samples: max_len });
+            let loop_enabled = cue.loop_enabled.unwrap_or(false);
+            let loop_start = cue.loop_start.unwrap_or(0);
+            let loop_end = cue.loop_end.unwrap_or(max_len);
+            let sanitized_end = if loop_end <= loop_start { loop_start + 1 } else { loop_end };
+            runtime_cues.push(RuntimeCue { key: cue_key, layers, max_length_samples: max_len, loop_enabled, loop_start, loop_end: sanitized_end });
             cue_keys.push(cue_key);
         }
         runtime_banks.push(RuntimeBank { name: opts.include_debug_names.then(|| bank.name.clone()), cue_keys });

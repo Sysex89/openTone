@@ -15,7 +15,7 @@ pub struct RuntimeSession {
 pub struct RuntimeBank { pub name: Option<String>, pub cue_keys: Vec<CueKey> }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct RuntimeCue { pub key: CueKey, pub layers: Vec<RuntimeLayer>, pub max_length_samples: u64 }
+pub struct RuntimeCue { pub key: CueKey, pub layers: Vec<RuntimeLayer>, pub max_length_samples: u64, pub loop_enabled: bool, pub loop_start: u64, pub loop_end: u64 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RuntimeLayer { pub elements: Vec<RuntimeElement> }

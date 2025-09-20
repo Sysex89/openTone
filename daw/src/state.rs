@@ -227,4 +227,9 @@ impl DawState {
         self.selection.selected_clip_id = None;
         self.selection.selected_element_id = None;
     }
+
+    /// Swap the active UI theme at runtime
+    pub fn set_theme(&mut self, new_theme: crate::config::Theme) {
+        self.theme = new_theme;
+    }
 }

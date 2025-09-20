@@ -66,15 +66,11 @@ impl Timeline {
         let inner_response = ui.allocate_response(timeline_rect.size(), egui::Sense::hover());
 
         // Draw background
-        ui.painter().rect_filled(timeline_rect, 0.0, egui::Color32::from_gray(40));
+    ui.painter().rect_filled(timeline_rect, 0.0, state.theme.timeline_bg);
 
         // Visual cue for dropping
         if inner_response.dnd_hover_payload::<Arc<String>>().is_some() {
-            ui.painter().rect_filled(
-                timeline_rect,
-                0.0,
-                egui::Color32::from_rgba_unmultiplied(80, 100, 80, 128),
-            );
+            ui.painter().rect_filled(timeline_rect, 0.0, state.theme.dnd_hover_overlay);
         }
 
         // Handle zoom and pan
@@ -316,8 +312,8 @@ impl Timeline {
             let element_color = if state.selection.selected_element_id == Some(element.id) {
                 state.theme.element_bg_selected
             } else if state.selection.selected_element_ids.contains(&element.id) {
-                // Multi-selected but not primary selection - use a different color
-                egui::Color32::from_rgb(90, 80, 90) // Slightly lighter than normal but darker than primary
+                // Multi-selected but not primary selection
+                state.theme.element_bg_multi
             } else {
                 state.theme.element_bg
             };
@@ -330,7 +326,7 @@ impl Timeline {
                 egui::Align2::LEFT_TOP,
                 &element.name,
                 egui::FontId::proportional(9.0),
-                egui::Color32::LIGHT_GRAY,
+                state.theme.element_name_text,
             );
             
             // Draw element type indicator
@@ -341,7 +337,7 @@ impl Timeline {
                 egui::Align2::RIGHT_TOP,
                 type_str,
                 egui::FontId::proportional(8.0),
-                egui::Color32::from_gray(150),
+                state.theme.element_type_text,
             );
             
             // Draw overlap indicator if clips are stacked
@@ -354,7 +350,7 @@ impl Timeline {
                     egui::Align2::RIGHT_TOP,
                     format!("{}↕", num_lanes),
                     egui::FontId::proportional(8.0),
-                    egui::Color32::from_rgb(150, 150, 100),
+                    state.theme.stack_indicator_text,
                 );
             }
 
@@ -401,7 +397,7 @@ impl Timeline {
                         egui::pos2(element_rect.min.x, y),
                         egui::pos2(element_rect.max.x, y),
                     ],
-                    egui::Stroke::new(0.5, egui::Color32::from_gray(60)),
+                    egui::Stroke::new(0.5, state.theme.lane_divider),
                 );
             }
         }
@@ -463,9 +459,9 @@ impl Timeline {
             };
 
             let stroke_color = if is_being_dragged {
-                egui::Color32::WHITE
+                state.theme.clip_dragging_stroke
             } else {
-                egui::Color32::BLACK
+                state.theme.clip_stroke
             };
 
             ui.painter().rect_filled(clip_rect, 5.0, fill_color);
@@ -481,7 +477,7 @@ impl Timeline {
                 egui::Align2::LEFT_TOP,
                 &clip.name,
                 egui::FontId::proportional(12.0),
-                egui::Color32::WHITE,
+                state.theme.clip_text,
             );
         }
     }
@@ -583,7 +579,7 @@ impl Timeline {
             egui::Align2::RIGHT_TOP,
             indicator_text,
             egui::FontId::proportional(11.0),
-            egui::Color32::from_gray(160),
+            state.theme.cue_indicator_text,
         );
     }
 
@@ -594,12 +590,12 @@ impl Timeline {
         );
 
         // Draw subtle background
-        ui.painter().rect_filled(message_rect, 0.0, egui::Color32::from_gray(35));
+    ui.painter().rect_filled(message_rect, 0.0, state.theme.empty_cue_bg);
 
         // Draw message text in the center
         let text = "Select a cue from the Bank Browser to view its timeline";
         let font_id = egui::FontId::proportional(14.0);
-        let text_color = egui::Color32::from_gray(120);
+    let text_color = state.theme.empty_cue_text;
 
         ui.painter().text(
             message_rect.center(),

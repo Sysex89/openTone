@@ -1,0 +1,8 @@
+[
+  {
+    "level": "Warning",
+    "code": "EMPTY_CUE",
+    "message": "Cue 'Default Cue' has no layers",
+    "context": null
+  }
+]

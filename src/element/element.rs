@@ -141,9 +141,10 @@ impl Element {
         }
     }
 
-    /// Get the clip that should be playing at the given playhead position
-    /// based on the element's type and current state.
-    pub fn get_active_clip_index(&mut self, playhead: u64) -> Option<usize> {
+    /// Select which clip index (if any) is active for behaviors that yield a single clip.
+    /// For multi-clip (weighted) behaviors like Crossfade this returns None and the
+    /// caller should invoke `update_crossfade_weights` to populate `clip_weights`.
+    pub fn select_active_clip_index(&mut self, playhead: u64) -> Option<usize> {
         if self.clips.is_empty() {
             return None;
         }
@@ -167,41 +168,45 @@ impl Element {
             self.last_playhead = playhead;
             
             match self.element_type {
-                ElementType::Sequential => Some(self.current_index.min(self.clips.len()-1)),
-                ElementType::RoundRobin => Some(self.current_index.min(self.clips.len()-1)),
-                ElementType::Random => Some(self.current_index.min(self.clips.len()-1)),
-                ElementType::Conditional => {
-                    // For now, just play the first clip
-                    // In the future, this would check game state
-                    Some(0)
+                ElementType::Sequential | ElementType::RoundRobin | ElementType::Random => {
+                    Some(self.current_index.min(self.clips.len() - 1))
                 }
+                ElementType::Conditional => Some(0), // placeholder
                 ElementType::Crossfade => {
-                    // Crossfade between adjacent clips based on phase within element
                     if self.duration_samples == 0 || self.clips.len() < 2 {
-                        self.ensure_weights();
-                        self.clip_weights.fill(0.0);
-                        if !self.clips.is_empty() { self.clip_weights[0] = 1.0; }
-                        return Some(0); // treat as single clip
+                        // Degenerate: behave like single clip
+                        Some(0)
+                    } else {
+                        None // indicate multi-clip mix required
                     }
-                    let element_pos = (playhead.saturating_sub(self.start_time_samples)) as f64;
-                    let dur = self.duration_samples as f64;
-                    let mut phase = (element_pos / dur) % 1.0;
-                    if phase.is_sign_negative() { phase = 0.0; }
-                    let n = self.clips.len();
-                    self.ensure_weights();
-                    self.clip_weights.fill(0.0);
-                    let seg = phase * n as f64;
-                    let i0 = seg.floor() as usize % n;
-                    let t = (seg - seg.floor()) as f32;
-                    let i1 = (i0 + 1) % n;
-                    self.clip_weights[i0] = 1.0 - t;
-                    self.clip_weights[i1] = t;
-                    None  // mixing layer will use weights for all clips
                 }
             }
         } else {
             None
         }
+    }
+
+    /// Compute weights for crossfade behavior at a given playhead position.
+    /// Returns true if weights were updated (multi-clip case) or false if
+    /// behavior falls back to single-clip (no change / not crossfade).
+    pub fn update_crossfade_weights(&mut self, playhead: u64) -> bool {
+        if !matches!(self.element_type, ElementType::Crossfade) { return false; }
+        if self.duration_samples == 0 || self.clips.len() < 2 { return false; }
+        let element_pos = (playhead.saturating_sub(self.start_time_samples)) as f64;
+        let dur = self.duration_samples as f64;
+        if dur <= 0.0 { return false; }
+        let mut phase = (element_pos / dur) % 1.0;
+        if phase.is_sign_negative() { phase = 0.0; }
+        let n = self.clips.len();
+        self.ensure_weights();
+        self.clip_weights.fill(0.0);
+        let seg = phase * n as f64;
+        let i0 = seg.floor() as usize % n;
+        let t = (seg - seg.floor()) as f32;
+        let i1 = (i0 + 1) % n;
+        self.clip_weights[i0] = 1.0 - t;
+        self.clip_weights[i1] = t;
+        true
     }
 
     /// Called when the element loops to advance to the next clip
@@ -226,6 +231,10 @@ impl Element {
             _ => {}
         }
     }
+
+    /// Public helper primarily for tests to simulate a loop boundary.
+    /// Not intended for real-time engine use outside controlled scenarios.
+    pub fn advance_loop_for_test(&mut self) { self.on_loop(); }
 
     fn ensure_weights(&mut self) {
         if self.clip_weights.len() != self.clips.len() {

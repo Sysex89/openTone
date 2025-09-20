@@ -342,8 +342,10 @@ impl AudioEngine {
                 for element in layer.elements.iter_mut() {
                     let mut element_sum_sq = 0.0;
                     let mut element_samples_count = 0;
-                    let active_clip_index = element.get_active_clip_index(cue.playhead);
-                    let crossfade = matches!(element.element_type, ElementType::Crossfade) && active_clip_index.is_none();
+                    let active_clip_index = element.select_active_clip_index(cue.playhead);
+                    let crossfade = if matches!(element.element_type, ElementType::Crossfade) && active_clip_index.is_none() {
+                        element.update_crossfade_weights(cue.playhead)
+                    } else { false };
                     for (clip_index, clip) in element.clips.iter_mut().enumerate() {
                         if !crossfade {
                             if let Some(active_idx) = active_clip_index { if clip_index != active_idx { continue; } }

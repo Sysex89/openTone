@@ -880,8 +880,11 @@ dependencies = [
  "anyhow",
  "eframe",
  "egui",
+ "file_format",
  "rfd",
  "runtime",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

@@ -21,10 +21,13 @@ pub struct RuntimeCue { pub key: CueKey, pub layers: Vec<RuntimeLayer>, pub max_
 pub struct RuntimeLayer { pub elements: Vec<RuntimeElement> }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct RuntimeElement { pub key: ElementKey, pub behavior: String, pub clips: Vec<RuntimeClip> }
+pub struct RuntimeElement { pub key: ElementKey, pub behavior: RuntimeBehavior, pub clips: Vec<RuntimeClip> }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RuntimeClip { pub key: ClipKey, pub asset_key: AssetKey, pub start_samples: u64, pub length_samples: u64, pub resample_ratio: f32, pub gain_db: f32 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RuntimeAssetRef { pub key: AssetKey, pub original_name: Option<String> }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum RuntimeBehavior { Sequential, RoundRobin, Random }

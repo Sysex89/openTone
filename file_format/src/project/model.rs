@@ -37,7 +37,7 @@ pub struct ProjectLayer {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProjectElement {
     pub name: String,
-    pub behavior: String, // placeholder; map to runtime enum on export
+    pub behavior: ProjectBehavior,
     pub start_time_samples: u64,
     pub duration_samples: u64,
     pub clips: Vec<ProjectClip>,
@@ -50,6 +50,16 @@ pub struct ProjectClip {
     pub element_offset_samples: u64,
     pub length_samples: u64,
     pub gain_db: Option<f32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", content = "data")]
+pub enum ProjectBehavior {
+    Sequential,
+    RoundRobin,
+    Random,
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

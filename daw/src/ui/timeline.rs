@@ -90,6 +90,9 @@ impl Timeline {
 
         // Draw playhead
         Self::draw_playhead(state, ui, timeline_rect);
+    // Draw loop range if enabled
+    Self::draw_loop_region(state, ui, timeline_rect);
+    Self::handle_loop_interaction(state, engine_handle, ui, timeline_rect);
     }
 
     fn handle_zoom_and_pan(
@@ -555,6 +558,57 @@ impl Timeline {
             ],
             egui::Stroke::new(2.0, state.theme.playhead),
         );
+    }
+
+    fn draw_loop_region(state: &DawState, ui: &mut egui::Ui, timeline_rect: egui::Rect) {
+        if !state.loop_enabled || state.loop_end <= state.loop_start { return; }
+        let samples_to_pixels = state.viewport.zoom / state.sample_rate as f32;
+        let start_x = timeline_rect.min.x + (state.loop_start as i64 - state.viewport.view_offset_samples) as f32 * samples_to_pixels;
+        let end_x = timeline_rect.min.x + (state.loop_end as i64 - state.viewport.view_offset_samples) as f32 * samples_to_pixels;
+        let clamped_start = start_x.max(timeline_rect.min.x);
+        let clamped_end = end_x.min(timeline_rect.max.x);
+        if clamped_end <= clamped_start { return; }
+        let rect = egui::Rect::from_min_max(
+            egui::pos2(clamped_start, timeline_rect.top()),
+            egui::pos2(clamped_end, timeline_rect.bottom()),
+        );
+        ui.painter().rect_filled(rect, 0.0, egui::Color32::from_rgba_unmultiplied(50, 50, 150, 40));
+        // Draw handles
+        let handle_color = egui::Color32::from_rgb(20, 20, 120);
+        let handle_w = 4.0;
+        ui.painter().rect_filled(
+            egui::Rect::from_min_max(
+                egui::pos2(start_x - handle_w*0.5, timeline_rect.top()),
+                egui::pos2(start_x + handle_w*0.5, timeline_rect.bottom()),
+            ), 0.0, handle_color
+        );
+        ui.painter().rect_filled(
+            egui::Rect::from_min_max(
+                egui::pos2(end_x - handle_w*0.5, timeline_rect.top()),
+                egui::pos2(end_x + handle_w*0.5, timeline_rect.bottom()),
+            ), 0.0, handle_color
+        );
+    }
+
+    fn handle_loop_interaction(state: &mut DawState, engine_handle: &mut AudioEngineHandle, ui: &mut egui::Ui, timeline_rect: egui::Rect) {
+        if !state.loop_enabled { return; }
+        if ui.input(|i| i.pointer.any_pressed()) {
+            if let Some(pos) = ui.input(|i| i.pointer.hover_pos()) {
+                // Alt+click in ruler area sets loop start or end depending on proximity
+                if ui.input(|i| i.modifiers.alt) && pos.y >= timeline_rect.top() && pos.y <= timeline_rect.top() + state.config.ruler_height {
+                    let samples_to_pixels = state.viewport.zoom / state.sample_rate as f32;
+                    let clicked_samples = state.viewport.view_offset_samples + ((pos.x - timeline_rect.min.x) / samples_to_pixels) as i64;
+                    if clicked_samples >= 0 {
+                        let cs = clicked_samples as u64;
+                        // Decide whether to move start or end (closest boundary)
+                        let dist_start = (cs as i64 - state.loop_start as i64).abs();
+                        let dist_end = (cs as i64 - state.loop_end as i64).abs();
+                        if dist_start <= dist_end { state.loop_start = cs.min(state.loop_end.saturating_sub(1)); } else { state.loop_end = cs.max(state.loop_start+1); }
+                        engine_handle.send(runtime::engine::EngineMessage::SetLoopRange { start: state.loop_start, end: state.loop_end });
+                    }
+                }
+            }
+        }
     }
 
     fn draw_cue_indicator(state: &DawState, ui: &mut egui::Ui, timeline_rect: egui::Rect) {

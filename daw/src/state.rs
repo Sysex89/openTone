@@ -18,6 +18,10 @@ pub struct DawState {
     // Playback state
     pub playhead_position: u64,
     pub sample_rate: u32,
+    // Looping
+    pub loop_enabled: bool,
+    pub loop_start: u64,
+    pub loop_end: u64,
     
     // View state
     pub viewport: ViewportState,
@@ -109,6 +113,9 @@ impl DawState {
             imported_assets: Vec::new(),
             playhead_position: 0,
             sample_rate,
+            loop_enabled: false,
+            loop_start: 0,
+            loop_end: 0,
             viewport: ViewportState {
                 zoom: 100.0,
                 view_offset_samples: 0,

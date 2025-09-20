@@ -588,26 +588,81 @@ impl Timeline {
                 egui::pos2(end_x + handle_w*0.5, timeline_rect.bottom()),
             ), 0.0, handle_color
         );
+        // Length label (center)
+        let loop_len_samples = state.loop_end - state.loop_start;
+        let seconds = loop_len_samples as f64 / state.sample_rate as f64;
+        let label = format!("Loop {:.3}s", seconds);
+        ui.painter().text(
+            egui::pos2((clamped_start+clamped_end)/2.0, timeline_rect.top()+2.0),
+            egui::Align2::CENTER_TOP,
+            label,
+            egui::FontId::proportional(10.0),
+            egui::Color32::from_rgb(10,10,80)
+        );
     }
 
     fn handle_loop_interaction(state: &mut DawState, engine_handle: &mut AudioEngineHandle, ui: &mut egui::Ui, timeline_rect: egui::Rect) {
         if !state.loop_enabled { return; }
-        if ui.input(|i| i.pointer.any_pressed()) {
-            if let Some(pos) = ui.input(|i| i.pointer.hover_pos()) {
-                // Alt+click in ruler area sets loop start or end depending on proximity
-                if ui.input(|i| i.modifiers.alt) && pos.y >= timeline_rect.top() && pos.y <= timeline_rect.top() + state.config.ruler_height {
-                    let samples_to_pixels = state.viewport.zoom / state.sample_rate as f32;
-                    let clicked_samples = state.viewport.view_offset_samples + ((pos.x - timeline_rect.min.x) / samples_to_pixels) as i64;
-                    if clicked_samples >= 0 {
-                        let cs = clicked_samples as u64;
-                        // Decide whether to move start or end (closest boundary)
-                        let dist_start = (cs as i64 - state.loop_start as i64).abs();
-                        let dist_end = (cs as i64 - state.loop_end as i64).abs();
-                        if dist_start <= dist_end { state.loop_start = cs.min(state.loop_end.saturating_sub(1)); } else { state.loop_end = cs.max(state.loop_start+1); }
-                        engine_handle.send(runtime::engine::EngineMessage::SetLoopRange { start: state.loop_start, end: state.loop_end });
+        let samples_to_pixels = state.viewport.zoom / state.sample_rate as f32;
+        if let Some(pos) = ui.input(|i| i.pointer.hover_pos()) {
+            let start_x = timeline_rect.min.x + (state.loop_start as i64 - state.viewport.view_offset_samples) as f32 * samples_to_pixels;
+            let end_x = timeline_rect.min.x + (state.loop_end as i64 - state.viewport.view_offset_samples) as f32 * samples_to_pixels;
+            let handle_w = 6.0;
+            let start_handle = egui::Rect::from_min_max(
+                egui::pos2(start_x - handle_w, timeline_rect.top()),
+                egui::pos2(start_x + handle_w, timeline_rect.bottom())
+            );
+            let end_handle = egui::Rect::from_min_max(
+                egui::pos2(end_x - handle_w, timeline_rect.top()),
+                egui::pos2(end_x + handle_w, timeline_rect.bottom())
+            );
+            let pointer = ui.input(|i| i.pointer.clone());
+            let mut changed = false;
+            if pointer.any_pressed() {
+                if start_handle.contains(pos) { ui.memory_mut(|m| m.data.insert_temp::<bool>(ui.id().with("loop_drag_start"), true)); }
+                if end_handle.contains(pos) { ui.memory_mut(|m| m.data.insert_temp::<bool>(ui.id().with("loop_drag_end"), true)); }
+            }
+            if pointer.any_released() {
+                ui.memory_mut(|m| { m.data.remove::<bool>(ui.id().with("loop_drag_start")); m.data.remove::<bool>(ui.id().with("loop_drag_end")); });
+            }
+            let dragging_start = ui.memory(|m| m.data.get_temp::<bool>(ui.id().with("loop_drag_start"))).unwrap_or(false);
+            let dragging_end = ui.memory(|m| m.data.get_temp::<bool>(ui.id().with("loop_drag_end"))).unwrap_or(false);
+            if dragging_start || dragging_end {
+                // Track last pointer x in memory to compute delta manually
+                let last_x_id = ui.id().with("loop_last_pointer_x");
+                let current_x = pos.x;
+                let last_x_opt = ui.memory(|m| m.data.get_temp::<f32>(last_x_id));
+                if let Some(last_x) = last_x_opt { if (current_x - last_x).abs() > f32::EPSILON {
+                    let delta_x = current_x - last_x;
+                    let delta_samples = (delta_x * (state.sample_rate as f32 / state.viewport.zoom)) as i64;
+                    if delta_samples != 0 {
+                        if dragging_start {
+                            let new_start = (state.loop_start as i64 + delta_samples).max(0) as u64;
+                            if new_start < state.loop_end { state.loop_start = new_start; changed = true; }
+                        }
+                        if dragging_end {
+                            let new_end = (state.loop_end as i64 + delta_samples).max((state.loop_start + 1) as i64) as u64;
+                            if new_end > state.loop_start { state.loop_end = new_end; changed = true; }
+                        }
                     }
+                }}
+                ui.memory_mut(|m| m.data.insert_temp(last_x_id, current_x));
+            } else {
+                // Clear last pointer when not dragging
+                ui.memory_mut(|m| { m.data.remove::<f32>(ui.id().with("loop_last_pointer_x")); });
+            }
+            // Alt click fallback
+            if pointer.any_pressed() && ui.input(|i| i.modifiers.alt) && pos.y >= timeline_rect.top() && pos.y <= timeline_rect.top() + state.config.ruler_height {
+                let clicked_samples = state.viewport.view_offset_samples + ((pos.x - timeline_rect.min.x) / samples_to_pixels) as i64;
+                if clicked_samples >= 0 {
+                    let cs = clicked_samples as u64;
+                    let dist_start = (cs as i64 - state.loop_start as i64).abs();
+                    let dist_end = (cs as i64 - state.loop_end as i64).abs();
+                    if dist_start <= dist_end { state.loop_start = cs.min(state.loop_end.saturating_sub(1)); } else { state.loop_end = cs.max(state.loop_start+1); }
+                    changed = true;
                 }
             }
+            if changed { engine_handle.send(runtime::engine::EngineMessage::SetLoopRange { start: state.loop_start, end: state.loop_end }); }
         }
     }
 

@@ -141,9 +141,25 @@ impl DawState {
 
     /// Update session information from the engine
     pub fn update_session(&mut self, session_info: SessionInfo) {
-        // Update the banks list with the full bank information
-        self.banks = session_info.banks.clone();
+        // Capture selected ids before overwriting session
+        let current_bank_id = self.current_bank_id;
+        let current_cue_id = self.current_cue_id;
+        // Update banks & session
+        let banks_clone = session_info.banks.clone();
+        self.banks = banks_clone;
         self.session = Some(session_info);
+        // Pull loop info after new session set
+        if let (Some(bid), Some(cid)) = (current_bank_id, current_cue_id) {
+            if let Some(bank) = self.banks.iter().find(|b| b.id == bid) {
+                if let Some(cue) = bank.cue_infos.iter().find(|c| c.id == cid) {
+                    if cue.loop_enabled {
+                        self.loop_enabled = cue.loop_enabled;
+                        self.loop_start = cue.loop_start;
+                        self.loop_end = cue.loop_end;
+                    }
+                }
+            }
+        }
     }
 
     /// Add or update a bank

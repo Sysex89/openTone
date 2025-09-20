@@ -48,7 +48,10 @@ impl TransportControls {
 
             // Loop toggle
             let loop_label = if state.loop_enabled { "Loop On" } else { "Loop Off" };
-            if ui.button(loop_label).clicked() {
+            let loop_btn = egui::Button::new(loop_label).fill(
+                if state.loop_enabled { egui::Color32::from_rgb(0,120,0) } else { ui.style().visuals.widgets.inactive.bg_fill }
+            );
+            if ui.add(loop_btn).clicked() {
                 state.loop_enabled = !state.loop_enabled;
                 if state.loop_enabled {
                     if state.loop_end <= state.loop_start { state.loop_end = state.loop_start + state.sample_rate as u64 * 4; }

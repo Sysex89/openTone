@@ -146,3 +146,11 @@ pub fn calculate_ruler_tick_x(
 ) -> f32 {
     timeline_rect.min.x + ((time_seconds - view_start_seconds) * zoom as f64) as f32
 }
+
+/// Snap a sample position to the nearest grid interval if snapping enabled.
+pub fn snap_samples(pos: i64, interval: u64, enabled: bool) -> i64 {
+    if !enabled || interval == 0 { return pos.max(0); }
+    let interval_i = interval as i64;
+    let snapped = ((pos + interval_i / 2) / interval_i) * interval_i; // round to nearest
+    snapped.max(0)
+}

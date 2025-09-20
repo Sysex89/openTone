@@ -38,7 +38,7 @@ impl eframe::App for DawApp {
         handle_engine_events(&mut self.state, &mut self.engine_handle);
 
         // Show UI components
-        StatusPanel::show(&self.state, ctx);
+    StatusPanel::show(&mut self.state, ctx);
         BankBrowser::show(&mut self.state, &mut self.engine_handle, ctx);
         AssetBrowser::show(&mut self.state, ctx);
         ContextMenu::show(&mut self.state, &mut self.engine_handle, ctx);

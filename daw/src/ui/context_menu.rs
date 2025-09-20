@@ -1,6 +1,7 @@
 use eframe::egui;
 use runtime::engine::EngineMessage;
 use crate::{AudioEngineHandle, ElementType, state::{DawState, ContextMenuState}};
+use crate::utils::coordinates::snap_samples;
 
 /// Context menu for right-click operations
 pub struct ContextMenu;
@@ -113,6 +114,10 @@ impl ContextMenu {
                 state.selection.selected_element_id = None;
                 should_close = true;
             }
+            if ui.button("Quantize Selection").clicked() {
+                Self::quantize_selection(state, engine_handle);
+                ui.close();
+            }
         } else {
             // Context menu for empty track space
             if ui.button("Add Empty Element").clicked() {
@@ -142,6 +147,48 @@ impl ContextMenu {
         }
 
         should_close
+    }
+
+    fn quantize_selection(state: &mut DawState, engine_handle: &mut AudioEngineHandle) {
+        if !state.snap_enabled || state.snap_interval_samples == 0 { return; }
+        let interval = state.snap_interval_samples;
+        // Move selected elements
+        if let (Some(bank_id), Some(cue_id)) = (state.current_bank_id, state.current_cue_id) {
+            if let Some(cue) = state.current_cue() {
+                for layer in &cue.layers {
+                    for element in &layer.elements {
+                        if state.selection.selected_element_id == Some(element.id) || state.selection.selected_element_ids.contains(&element.id) {
+                            let snapped = snap_samples(element.start_time_samples as i64, interval, true) as u64;
+                            if snapped != element.start_time_samples {
+                                engine_handle.send(EngineMessage::MoveElementInCue {
+                                    bank_id,
+                                    cue_id,
+                                    element_id: element.id,
+                                    new_layer_id: layer.id,
+                                    new_start_time_samples: snapped,
+                                    new_duration_samples: element.duration_samples,
+                                });
+                            }
+                        }
+                        // Quantize clips inside selected elements or selected clip itself
+                        if state.selection.selected_clip_id.is_some() || state.selection.selected_element_id == Some(element.id) || state.selection.selected_element_ids.contains(&element.id) {
+                            for clip in &element.clips {
+                                if state.selection.selected_clip_id == Some(clip.id) || state.selection.selected_element_id == Some(element.id) || state.selection.selected_element_ids.contains(&element.id) {
+                                    let new_offset = snap_samples(clip.element_offset_samples as i64, interval, true) as u64;
+                                    if new_offset != clip.element_offset_samples {
+                                        engine_handle.send(EngineMessage::MoveClip { 
+                                            clip_id: clip.id, 
+                                            new_element_offset_samples: new_offset, 
+                                            new_element_id: element.id 
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     pub fn open_at_position(state: &mut DawState, position: egui::Pos2, track_index: usize) {

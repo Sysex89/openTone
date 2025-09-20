@@ -79,6 +79,9 @@ impl Timeline {
         // Draw time ruler
         Self::draw_time_ruler(state, ui, timeline_rect);
 
+    // Draw vertical grid lines at snap interval (beneath tracks but above background)
+    Self::draw_snap_grid(state, ui, timeline_rect);
+
         // Draw cue indicator
         Self::draw_cue_indicator(state, ui, timeline_rect);
 
@@ -201,6 +204,29 @@ impl Timeline {
             egui::Stroke::new(1.0, state.theme.track_separator),
             egui::StrokeKind::Middle,
         );
+    }
+
+    fn draw_snap_grid(state: &DawState, ui: &mut egui::Ui, timeline_rect: egui::Rect) {
+        if !state.snap_enabled || state.snap_interval_samples == 0 { return; }
+        // Compute visible sample range
+        let samples_per_pixel = state.sample_rate as f32 / state.viewport.zoom;
+        let view_start = state.viewport.view_offset_samples.max(0) as u64;
+        let view_samples = (timeline_rect.width() * samples_per_pixel) as u64;
+        let view_end = view_start + view_samples;
+        let interval = state.snap_interval_samples;
+        // Find first grid line >= view_start
+        let first = if view_start % interval == 0 { view_start } else { (view_start / interval + 1) * interval };
+        let samples_to_pixels = state.viewport.zoom / state.sample_rate as f32;
+        let mut x_sample = first;
+        let grid_color = egui::Color32::from_rgba_unmultiplied(0,0,0,25);
+        while x_sample < view_end {
+            let x = timeline_rect.min.x + (x_sample as i64 - state.viewport.view_offset_samples) as f32 * samples_to_pixels;
+            ui.painter().line_segment(
+                [egui::pos2(x, timeline_rect.min.y + state.config.ruler_height), egui::pos2(x, timeline_rect.max.y)],
+                egui::Stroke::new(1.0, grid_color)
+            );
+            x_sample += interval;
+        }
     }
 
     fn draw_tracks_and_clips(state: &mut DawState, ui: &mut egui::Ui, timeline_rect: egui::Rect) {
@@ -637,11 +663,15 @@ impl Timeline {
                     let delta_samples = (delta_x * (state.sample_rate as f32 / state.viewport.zoom)) as i64;
                     if delta_samples != 0 {
                         if dragging_start {
-                            let new_start = (state.loop_start as i64 + delta_samples).max(0) as u64;
+                            let raw = (state.loop_start as i64 + delta_samples).max(0);
+                            let snapped = snap_samples(raw, state.snap_interval_samples, state.snap_enabled) as u64;
+                            let new_start = snapped.min(state.loop_end.saturating_sub(1));
                             if new_start < state.loop_end { state.loop_start = new_start; changed = true; }
                         }
                         if dragging_end {
-                            let new_end = (state.loop_end as i64 + delta_samples).max((state.loop_start + 1) as i64) as u64;
+                            let raw = (state.loop_end as i64 + delta_samples).max((state.loop_start + 1) as i64);
+                            let snapped = snap_samples(raw, state.snap_interval_samples, state.snap_enabled) as u64;
+                            let new_end = snapped.max(state.loop_start+1);
                             if new_end > state.loop_start { state.loop_end = new_end; changed = true; }
                         }
                     }
@@ -658,7 +688,8 @@ impl Timeline {
                     let cs = clicked_samples as u64;
                     let dist_start = (cs as i64 - state.loop_start as i64).abs();
                     let dist_end = (cs as i64 - state.loop_end as i64).abs();
-                    if dist_start <= dist_end { state.loop_start = cs.min(state.loop_end.saturating_sub(1)); } else { state.loop_end = cs.max(state.loop_start+1); }
+                    let snapped_cs = snap_samples(cs as i64, state.snap_interval_samples, state.snap_enabled) as u64;
+                    if dist_start <= dist_end { state.loop_start = snapped_cs.min(state.loop_end.saturating_sub(1)); } else { state.loop_end = snapped_cs.max(state.loop_start+1); }
                     changed = true;
                 }
             }

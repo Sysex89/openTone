@@ -41,6 +41,10 @@ pub struct DawState {
 
     // UI state
     pub bank_browser_state: BankBrowserState,
+
+    // Grid snapping
+    pub snap_enabled: bool,
+    pub snap_interval_samples: u64, // size of a grid cell in samples
 }
 
 /// Viewport and zoom state
@@ -136,6 +140,8 @@ impl DawState {
             config: DawConfig::default(),
             theme: Theme::default(),
             bank_browser_state: BankBrowserState::default(),
+            snap_enabled: true,
+            snap_interval_samples: (sample_rate as f32 * 0.1) as u64, // default 100ms
         }
     }
 

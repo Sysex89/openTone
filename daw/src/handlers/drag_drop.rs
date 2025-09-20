@@ -1,7 +1,7 @@
 use eframe::egui;
 use runtime::engine::EngineMessage;
 use crate::{AudioEngineHandle, ElementType, state::{DawState, ClipDragState, ElementDragState, ElementResizeState}};
-use crate::utils::coordinates::{y_to_track_index, pixels_to_samples, find_element_at_position, ElementEdge};
+use crate::utils::coordinates::{y_to_track_index, pixels_to_samples, find_element_at_position, ElementEdge, snap_samples};
 
 /// Handle drag and drop operations
 pub struct DragDropHandler;
@@ -122,8 +122,9 @@ impl DragDropHandler {
 
         let track_id = layers[track_idx].id;
         let x_in_widget = drop_pos.x - timeline_rect.min.x;
-        let start_samples = state.viewport.view_offset_samples + 
+        let raw_samples = state.viewport.view_offset_samples + 
             pixels_to_samples(x_in_widget, state.viewport.zoom, state.sample_rate);
+        let start_samples = snap_samples(raw_samples, state.snap_interval_samples, state.snap_enabled);
 
         // Already have layers from above
 
@@ -187,8 +188,9 @@ impl DragDropHandler {
 
             if new_track_idx < layers.len() {
                 let x_pos = new_clip_pos.x - timeline_rect.left();
-                let new_start_samples = state.viewport.view_offset_samples + 
+                let raw_start = state.viewport.view_offset_samples + 
                     pixels_to_samples(x_pos, state.viewport.zoom, state.sample_rate);
+                let new_start_samples = snap_samples(raw_start, state.snap_interval_samples, state.snap_enabled);
 
                 // Smart element selection: find which element the clip is dropped onto
                 let target_track = &layers[new_track_idx];
@@ -247,8 +249,9 @@ impl DragDropHandler {
             );
 
             let x_pos = new_element_pos.x - timeline_rect.left();
-            let new_start_samples = state.viewport.view_offset_samples + 
+            let raw_start = state.viewport.view_offset_samples + 
                 pixels_to_samples(x_pos, state.viewport.zoom, state.sample_rate);
+            let new_start_samples = snap_samples(raw_start, state.snap_interval_samples, state.snap_enabled);
 
             let primary_element_id = drag_state.element_id;
 
@@ -322,8 +325,9 @@ impl DragDropHandler {
     ) {
         if let Some(resize_state) = &state.interaction.resizing_element {
             let x_pos = mouse_pos.x - timeline_rect.left();
-            let new_position_samples = state.viewport.view_offset_samples + 
+            let raw_pos = state.viewport.view_offset_samples + 
                 pixels_to_samples(x_pos, state.viewport.zoom, state.sample_rate);
+            let new_position_samples = snap_samples(raw_pos, state.snap_interval_samples, state.snap_enabled);
 
             let element_id = resize_state.element_id;
             let original_start = resize_state.original_start_samples as i64;

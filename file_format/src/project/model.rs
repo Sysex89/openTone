@@ -108,7 +108,12 @@ pub enum ConditionStrategy { FirstMatch, Weighted, AllPass }
 pub struct ProjectAsset { pub path: String }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct UiState { pub last_selected_cue: Option<String>, pub zoom: Option<f32> }
+pub struct UiState { 
+    pub last_selected_cue: Option<String>, 
+    pub zoom: Option<f32>,
+    pub snap_enabled: Option<bool>,
+    pub snap_interval_samples: Option<u64>,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProjectMetadata { pub title: Option<String>, pub author: Option<String> }

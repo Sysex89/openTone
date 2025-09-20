@@ -10,7 +10,7 @@ use crate::utils::time_format::format_time;
 pub struct StatusPanel;
 
 impl StatusPanel {
-    pub fn show(state: &DawState, ctx: &egui::Context) {
+    pub fn show(state: &mut DawState, ctx: &egui::Context) {
         egui::TopBottomPanel::bottom("status_panel").show(ctx, |ui| {
             ui.horizontal(|ui| {
                 // Show selected item
@@ -27,6 +27,18 @@ impl StatusPanel {
                 if ui.button("Export Runtime").clicked() {
                     if let Err(e) = attempt_export(state) {
                         eprintln!("Export failed: {e}");
+                    }
+                }
+                ui.separator();
+                ui.checkbox(&mut state.snap_enabled, "Snap");
+                if state.snap_enabled {
+                    // Display interval in ms and allow editing
+                    let mut interval_ms: f32 = (state.snap_interval_samples as f32 / state.sample_rate as f32) * 1000.0;
+                    let slider = egui::Slider::new(&mut interval_ms, 5.0..=1000.0).logarithmic(true).text("ms");
+                    if ui.add(slider).changed() {
+                        interval_ms = interval_ms.max(1.0);
+                        state.snap_interval_samples = ((interval_ms / 1000.0) * state.sample_rate as f32) as u64;
+                        state.snap_interval_samples = state.snap_interval_samples.max(1);
                     }
                 }
             });
@@ -73,10 +85,16 @@ fn attempt_export(state: &DawState) -> Result<()> {
         }
         banks.push(ProjectBank { name: b.name.clone(), cues });
     }
+    let ui_state = UiState { 
+        last_selected_cue: state.current_cue().map(|c| c.name.clone()),
+        zoom: Some(state.viewport.zoom),
+        snap_enabled: Some(state.snap_enabled),
+        snap_interval_samples: Some(state.snap_interval_samples),
+    };
     let project = Project {
         version: file_format::CURRENT_PROJECT_VERSION,
         session: ProjectSession { sample_rate: state.sample_rate, banks },
-        ui_state: None,
+        ui_state: Some(ui_state),
         metadata: None,
         assets: state.imported_assets.iter().cloned().map(|path| ProjectAsset { path }).collect(),
         extras: None,

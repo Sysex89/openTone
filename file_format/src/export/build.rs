@@ -1,7 +1,7 @@
 use anyhow::{Result, anyhow};
 use crate::{
     diagnostics::ExportDiagnostic,
-    project::model::{Project, ElementPlaybackMode},
+    project::model::{Project, ElementPlaybackMode, CrossfadeSpec, ConditionalSpec, ConditionStrategy, ConditionPredicate, ConditionRule},
     export::model::{
         RuntimeSession, RuntimeBank, RuntimeCue, RuntimeLayer, RuntimeElement, RuntimeClip, RuntimeAssetRef, RuntimePlaybackMode
     },
@@ -137,27 +137,62 @@ fn build_layers_for_cue(
                     format!("Element '{}' has no clips", element.name),
                 ));
             }
-            let behavior = map_behavior(&element.behavior, &mut diags);
-            elements_out.push(RuntimeElement { key: el_key, behavior, clips: clips_out });
+            let (behavior, params_opt) = map_behavior(&element.behavior, &mut diags);
+            elements_out.push(RuntimeElement { key: el_key, behavior, clips: clips_out, params: params_opt });
         }
         layers_out.push(RuntimeLayer { elements: elements_out });
     }
     (layers_out, cue_max_len, diags)
 }
 
-fn map_behavior(src: &ElementPlaybackMode, diags: &mut Vec<ExportDiagnostic>) -> RuntimePlaybackMode {
+fn map_behavior(src: &ElementPlaybackMode, diags: &mut Vec<ExportDiagnostic>) -> (RuntimePlaybackMode, Option<serde_json::Value>) {
     match src {
-        ElementPlaybackMode::Sequential => RuntimePlaybackMode::Sequential,
-        ElementPlaybackMode::RoundRobin => RuntimePlaybackMode::RoundRobin,
-        ElementPlaybackMode::Random => RuntimePlaybackMode::Random,
+        ElementPlaybackMode::Sequential => (RuntimePlaybackMode::Sequential, None),
+        ElementPlaybackMode::RoundRobin => (RuntimePlaybackMode::RoundRobin, None),
+        ElementPlaybackMode::Random => (RuntimePlaybackMode::Random, None),
+        ElementPlaybackMode::Crossfade(spec) => {
+            let mut json = serde_json::Map::new();
+            if let Some(curve) = &spec.curve { json.insert("curve".to_string(), serde_json::Value::String(curve.clone())); }
+            (RuntimePlaybackMode::Crossfade, Some(serde_json::Value::Object(json)))
+        }
+        ElementPlaybackMode::Conditional(spec) => {
+            // Basic validation & translation to JSON blob (runtime will compile later)
+            if spec.rules.is_empty() {
+                diags.push(ExportDiagnostic::warning("EMPTY_CONDITIONAL_RULES", "Conditional element has no rules; it will be silent unless default_clip is set"));
+            }
+            let mut json = serde_json::Map::new();
+            json.insert("strategy".to_string(), serde_json::Value::String(format!("{:?}", spec.strategy)));
+            if let Some(dc) = spec.default_clip { json.insert("default_clip".to_string(), serde_json::Value::Number(dc.into())); }
+            let rules_json: Vec<serde_json::Value> = spec.rules.iter().map(|r| rule_to_json(r)).collect();
+            json.insert("rules".to_string(), serde_json::Value::Array(rules_json));
+            (RuntimePlaybackMode::Conditional, Some(serde_json::Value::Object(json)))
+        }
         ElementPlaybackMode::Unknown => {
             diags.push(ExportDiagnostic::warning(
                 "UNKNOWN_BEHAVIOR",
                 "Unknown project behavior; defaulting to Sequential",
             ));
-            RuntimePlaybackMode::Sequential
+            (RuntimePlaybackMode::Sequential, None)
         }
     }
+}
+
+fn rule_to_json(r: &ConditionRule) -> serde_json::Value {
+    use serde_json::{json};
+    let mut obj = serde_json::Map::new();
+    obj.insert("target_clip".to_string(), serde_json::Value::Number(r.target_clip.into()));
+    if let Some(w) = r.weight { obj.insert("weight".to_string(), serde_json::Value::Number(serde_json::Number::from_f64(w as f64).unwrap())); }
+    if let Some(p) = r.priority { obj.insert("priority".to_string(), serde_json::Value::Number(p.into())); }
+    // Serialize predicate
+    let pred = match &r.predicate {
+        ConditionPredicate::Always => json!({"kind":"Always"}),
+        ConditionPredicate::PlayheadRange { start, end } => json!({"kind":"PlayheadRange","start":start,"end":end}),
+        ConditionPredicate::LoopCountModulo { modulo, equals } => json!({"kind":"LoopCountModulo","modulo":modulo,"equals":equals}),
+        ConditionPredicate::RandomChance { probability } => json!({"kind":"RandomChance","probability":probability}),
+        ConditionPredicate::ExternalParamCmp { key, op, value } => json!({"kind":"ExternalParamCmp","key":key,"op":format!("{:?}", op),"value":value}),
+    };
+    obj.insert("predicate".to_string(), pred);
+    serde_json::Value::Object(obj)
 }
 
 fn hash_mix(acc: u64, v: u64) -> u64 { acc.rotate_left(5) ^ v.wrapping_mul(0x517cc1b727220a95) }

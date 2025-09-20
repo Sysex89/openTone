@@ -61,9 +61,48 @@ pub enum ElementPlaybackMode {
     Sequential,
     RoundRobin,
     Random,
+    Crossfade(CrossfadeSpec),
+    Conditional(ConditionalSpec),
     #[serde(other)]
     Unknown,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CrossfadeSpec {
+    /// Placeholder for future curve type (e.g., Linear, EqualPower)
+    pub curve: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConditionalSpec {
+    pub strategy: ConditionStrategy,
+    pub rules: Vec<ConditionRule>,
+    pub default_clip: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConditionRule {
+    pub predicate: ConditionPredicate,
+    pub target_clip: u32,
+    pub weight: Option<f32>,
+    pub priority: Option<u8>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "args")]
+pub enum ConditionPredicate {
+    Always,
+    PlayheadRange { start: u64, end: u64 },
+    LoopCountModulo { modulo: u32, equals: u32 },
+    RandomChance { probability: f32 },
+    ExternalParamCmp { key: String, op: CmpOp, value: f32 },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum CmpOp { Lt, Le, Eq, Ge, Gt, Ne }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum ConditionStrategy { FirstMatch, Weighted, AllPass }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProjectAsset { pub path: String }

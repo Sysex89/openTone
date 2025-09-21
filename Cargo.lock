@@ -881,6 +881,7 @@ dependencies = [
  "eframe",
  "egui",
  "file_format",
+ "image",
  "rfd",
  "runtime",
  "serde",

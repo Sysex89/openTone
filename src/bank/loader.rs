@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use crate::bank::{Bank, BankId, LoadPriority};
 use crate::asset_manager::AssetManager;
 
@@ -37,10 +37,27 @@ impl BankLoader {
             self.free_memory_for_priority(bank.load_priority, required_memory)?;
         }
 
-        // Load all assets for this bank
+        // Collect all unique asset IDs referenced by this bank's cues so we only load once.
+        let mut asset_ids: HashSet<String> = HashSet::new();
         for cue in bank.cues.values() {
-            // TODO: Load all assets referenced by cue
-            // This would iterate through layers -> elements -> clips -> assets
+            for layer in &cue.layers {
+                for element in &layer.elements {
+                    for clip in &element.clips {
+                        if !clip.asset_id.is_empty() { asset_ids.insert(clip.asset_id.clone()); }
+                    }
+                }
+            }
+        }
+
+        // Obtain a mutable reference to the asset manager (must have exclusive Arc ownership)
+        // If this ever fails, architecture should move AssetManager behind a Mutex/RwLock.
+        let am = Arc::get_mut(&mut self.asset_manager)
+            .ok_or_else(|| "Unable to load assets: AssetManager is shared (Arc strong count > 1). Consider using interior mutability.".to_string())?;
+
+        for asset_id in asset_ids {
+            if let Err(e) = am.get_or_load(&asset_id) {
+                return Err(format!("Failed to load asset '{}': {e}", asset_id));
+            }
         }
 
         bank.is_loaded = true;

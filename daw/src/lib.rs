@@ -29,3 +29,6 @@ pub mod utils {
     pub mod colors;
     pub mod coordinates;
 }
+
+// Project utilities (serialization helpers)
+pub mod project_util;

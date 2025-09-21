@@ -35,6 +35,10 @@ pub struct ProjectCue {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProjectLayer {
     pub elements: Vec<ProjectElement>,
+    pub volume: Option<f32>,
+    pub pan: Option<f32>,
+    pub mute: Option<bool>,
+    pub solo: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -116,4 +120,12 @@ pub struct UiState {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ProjectMetadata { pub title: Option<String>, pub author: Option<String> }
+pub struct ProjectMetadata { 
+    pub title: Option<String>,
+    pub version: Option<String>,
+    pub author: Option<String>,
+    pub description: Option<String>,
+    pub created_date: Option<String>,
+    pub modified_date: Option<String>,
+    pub tags: Option<Vec<String>>,
+}

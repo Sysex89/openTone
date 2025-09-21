@@ -31,7 +31,13 @@ impl TransportControls {
             
             // Play/Pause button
             let play_pause_text = if engine_handle.is_playing() { "Pause" } else { "Play" };
-            if ui.button(play_pause_text).clicked() {
+            let play_color_bg = if engine_handle.is_playing() { egui::Color32::from_rgb(0, 100, 160) } else { ui.style().visuals.widgets.inactive.bg_fill };
+            let play_btn = egui::Button::new(
+                egui::RichText::new(play_pause_text).color(
+                    if engine_handle.is_playing() { egui::Color32::WHITE } else { ui.style().visuals.widgets.inactive.fg_stroke.color }
+                )
+            ).fill(play_color_bg);
+            if ui.add(play_btn).clicked() {
                 if engine_handle.is_playing() {
                     engine_handle.send(EngineMessage::Pause);
                 } else {
@@ -39,8 +45,12 @@ impl TransportControls {
                 }
             }
             
-            // Stop button
-            if ui.button("Stop").clicked() {
+            // Stop button - highlight if not playing but playhead > 0
+            let stop_highlight = !engine_handle.is_playing() && state.playhead_position > 0;
+            let stop_btn = egui::Button::new(
+                egui::RichText::new("Stop").color(if stop_highlight { egui::Color32::WHITE } else { ui.style().visuals.widgets.inactive.fg_stroke.color })
+            ).fill(if stop_highlight { egui::Color32::from_rgb(120, 30, 30) } else { ui.style().visuals.widgets.inactive.bg_fill });
+            if ui.add(stop_btn).clicked() {
                 engine_handle.send(EngineMessage::Stop);
             }
 
@@ -48,7 +58,11 @@ impl TransportControls {
 
             // Loop toggle
             let loop_label = if state.loop_enabled { "Loop On" } else { "Loop Off" };
-            let loop_btn = egui::Button::new(loop_label).fill(
+            let loop_btn = egui::Button::new(
+                egui::RichText::new(loop_label).color(
+                    if state.loop_enabled { egui::Color32::WHITE } else { ui.style().visuals.widgets.inactive.fg_stroke.color }
+                )
+            ).fill(
                 if state.loop_enabled { egui::Color32::from_rgb(0,120,0) } else { ui.style().visuals.widgets.inactive.bg_fill }
             );
             if ui.add(loop_btn).clicked() {

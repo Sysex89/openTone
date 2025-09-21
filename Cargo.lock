@@ -881,6 +881,7 @@ dependencies = [
  "eframe",
  "egui",
  "file_format",
+ "hound",
  "image",
  "rfd",
  "runtime",

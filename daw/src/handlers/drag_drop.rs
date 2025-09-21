@@ -2,6 +2,24 @@ use eframe::egui;
 use runtime::engine::EngineMessage;
 use crate::{AudioEngineHandle, ElementType, state::{DawState, ClipDragState, ElementDragState, ElementResizeState}};
 use crate::utils::coordinates::{y_to_track_index, pixels_to_samples, find_element_at_position, ElementEdge, snap_samples};
+use std::path::Path;
+
+fn probe_wav_duration_samples(path: &str, target_sample_rate: u32) -> Option<u64> {
+    let p = Path::new(path);
+    if p.extension().and_then(|e| e.to_str()).map(|ext| ext.eq_ignore_ascii_case("wav")).unwrap_or(false) {
+        if let Ok(reader) = hound::WavReader::open(p) {
+            let spec = reader.spec();
+            let total_samples = reader.len() as u64; // frames * channels? hound len() returns samples per channel? Actually len() returns number of samples (including all channels)
+            let channels = spec.channels.max(1) as u64;
+            let frames = total_samples / channels;
+            // Resample duration scaling (approx) if source rate differs
+            let src_rate = spec.sample_rate.max(1) as u64;
+            let duration_seconds = frames as f64 / src_rate as f64;
+            return Some((duration_seconds * target_sample_rate as f64).round() as u64);
+        }
+    }
+    None
+}
 
 /// Handle drag and drop operations
 pub struct DragDropHandler;
@@ -132,8 +150,9 @@ impl DragDropHandler {
         if layers[use_track_idx].elements.is_empty() {
             // We're working with a selected cue
             if let (Some(bank_id), Some(cue_id)) = (state.current_bank_id, state.current_cue_id) {
-                // Placeholder duration until clip length known (will expand once engine loads and reports actual clip duration via SessionUpdated)
                 let element_name = format!("{} Element", asset_id.split('/').last().unwrap_or("Element"));
+                // Try to probe real duration from WAV header for better initial sizing
+                let probed = probe_wav_duration_samples(asset_id, state.sample_rate).unwrap_or(48000);
                 engine_handle.send(EngineMessage::AddElementToCue {
                     bank_id,
                     cue_id,
@@ -141,7 +160,7 @@ impl DragDropHandler {
                     element_type: ElementType::Sequential,
                     name: element_name,
                     start_time_samples: start_samples as u64,
-                    duration_samples: 48000, // placeholder 1s
+                    duration_samples: probed.max(1),
                 });
                 // Queue sound load after element creation on next frame: store intent in state
                 state.selection.selected_asset_id = Some(asset_id.to_string());

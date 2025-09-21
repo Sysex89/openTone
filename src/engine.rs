@@ -8,6 +8,7 @@ use rubato::{
 
 use crate::asset_manager::AssetManager;
 use crate::{Session, SessionInfo, BankId, CueId};
+use std::fs;
 use crate::layer::LayerInfo;
 use crate::element::{ElementType, ElementInfo, ClipInfo, SoundClip};
 
@@ -83,6 +84,107 @@ impl AudioEngine {
     fn send_session_update(&mut self) {
         let session_info = SessionInfo::from(&self.session);
         let _ = self.sender.push(UIEvent::SessionUpdated(session_info));
+    }
+
+    fn load_project_file(&mut self, path: std::path::PathBuf) -> Result<(), String> {
+        let data = fs::read_to_string(&path).map_err(|e| e.to_string())?;
+        let json: serde_json::Value = serde_json::from_str(&data).map_err(|e| e.to_string())?;
+        // Basic structural parse matching file_format::project::model::Project
+        // We avoid depending directly on the file_format crate here to keep engine lean; if allowed we could import it instead.
+    let _version = json.get("version").cloned().unwrap_or(serde_json::json!({"major":1,"minor":0}));
+        let session_json = json.get("session").ok_or("missing session")?;
+        let sample_rate = session_json.get("sample_rate").and_then(|v| v.as_u64()).unwrap_or(self.session.global_settings.sample_rate as u64) as u32;
+        self.session.global_settings.sample_rate = sample_rate;
+        self.session.banks.clear();
+    if let Some(banks) = session_json.get("banks").and_then(|v| v.as_array()) {
+            for (bank_index, bank_val) in banks.iter().enumerate() {
+                let name = bank_val.get("name").and_then(|v| v.as_str()).unwrap_or("Bank").to_string();
+                let mut bank = crate::Bank::new(bank_index as u64, name, crate::LoadPriority::Essential);
+                if let Some(cues) = bank_val.get("cues").and_then(|v| v.as_array()) {
+                    for (cue_index, cue_val) in cues.iter().enumerate() {
+                        let cue_name = cue_val.get("name").and_then(|v| v.as_str()).unwrap_or("Cue").to_string();
+                        let mut cue = crate::Cue::new(cue_index as u64, cue_name, sample_rate);
+                        cue.loop_enabled = cue_val.get("loop_enabled").and_then(|v| v.as_bool()).unwrap_or(false);
+                        cue.loop_start = cue_val.get("loop_start").and_then(|v| v.as_u64()).unwrap_or(0);
+                        cue.loop_end = cue_val.get("loop_end").and_then(|v| v.as_u64()).unwrap_or(0);
+                        if let Some(layers) = cue_val.get("layers").and_then(|v| v.as_array()) {
+                            for (layer_index, layer_val) in layers.iter().enumerate() {
+                                let layer_name = layer_val.get("name")
+                                    .and_then(|v| v.as_str())
+                                    .map(|s| s.to_string())
+                                    .unwrap_or_else(|| format!("Layer {}", layer_index));
+                                let mut layer = crate::layer::Layer::new(layer_index as u64, layer_name);
+                                if let Some(vol) = layer_val.get("volume").and_then(|v| v.as_f64()) { layer.volume = vol as f32; }
+                                if let Some(pan) = layer_val.get("pan").and_then(|v| v.as_f64()) { layer.pan = pan as f32; }
+                                if let Some(mute) = layer_val.get("mute").and_then(|v| v.as_bool()) { layer.mute = mute; }
+                                if let Some(solo) = layer_val.get("solo").and_then(|v| v.as_bool()) { layer.solo = solo; }
+                                if let Some(elements) = layer_val.get("elements").and_then(|v| v.as_array()) {
+                                    for (element_index, element_val) in elements.iter().enumerate() {
+                                        let element_name = element_val.get("name").and_then(|v| v.as_str()).unwrap_or("Element").to_string();
+                                        let start_time = element_val.get("start_time_samples").and_then(|v| v.as_u64()).unwrap_or(0);
+                                        let duration = element_val.get("duration_samples").and_then(|v| v.as_u64()).unwrap_or(0);
+                                        // behavior -> element_type mapping
+                                        let element_type = match element_val.get("behavior").and_then(|v| v.get("type")).and_then(|v| v.as_str()).or_else(|| element_val.get("behavior").and_then(|v| v.as_str())) {
+                                            Some("RoundRobin") => crate::element::ElementType::RoundRobin,
+                                            Some("Random") => crate::element::ElementType::Random,
+                                            Some("Conditional") => crate::element::ElementType::Conditional,
+                                            Some("Crossfade") => crate::element::ElementType::Crossfade,
+                                            _ => crate::element::ElementType::Sequential,
+                                        };
+                                        let mut element = crate::element::Element::new(element_index as u64, layer.id, element_type, element_name, start_time, duration);
+                                        if let Some(clips) = element_val.get("clips").and_then(|v| v.as_array()) {
+                                            for clip_val in clips.iter() {
+                                                let asset_path = clip_val.get("asset_path").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                                                let element_offset = clip_val.get("element_offset_samples").and_then(|v| v.as_u64()).unwrap_or(0);
+                                                // Defer actual audio loading; create message later? For now, just store placeholder.
+                                                // We'll load lazily when user triggers playback/import; skip adding clip without asset.
+                                                if !asset_path.is_empty() {
+                                                    // Use asset manager to load synchronously here (non-RT context) so runtime mixing sees clips.
+                                                    if let Ok(shared) = self.asset_manager.get_or_load(&asset_path) {
+                                                        let source_rate = shared.source.get_format().sample_rate;
+                                                        let target_rate = sample_rate;
+                                                        let source_channels = shared.source.get_format().channels as usize;
+                                                        let resampler = rubato::SincFixedIn::<f32>::new(
+                                                            target_rate as f64 / source_rate as f64,
+                                                            2.0,
+                                                            rubato::SincInterpolationParameters {
+                                                                sinc_len: 256,
+                                                                f_cutoff: 0.95,
+                                                                interpolation: rubato::SincInterpolationType::Linear,
+                                                                oversampling_factor: 256,
+                                                                window: rubato::WindowFunction::BlackmanHarris2,
+                                                            },
+                                                            1024,
+                                                            source_channels,
+                                                        ).map_err(|e| e.to_string())?;
+                                                        let clip_id = cue.next_clip_id();
+                                                        element.clips.push(crate::element::SoundClip { id: clip_id, element_id: element.id, asset_id: asset_path.clone(), shared_data: shared.clone(), element_offset_samples: element_offset, resampler, resampled_buffer: Vec::new(), input_frames_consumed: 0, output_frames_consumed: 0 });
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        layer.add_element(element);
+                                    }
+                                }
+                                cue.layers.push(layer);
+                            }
+                        }
+                        bank.add_cue(cue);
+                    }
+                }
+                self.session.add_bank(bank);
+            }
+        }
+        self.session.project_path = Some(path);
+        // Load all banks by default
+        for bank_id in self.session.banks.keys().cloned().collect::<Vec<_>>() { let _ = self.session.load_bank(bank_id); }
+        // Select first cue as current
+        if let Some(first_bank_id) = self.session.banks.keys().min().cloned() {
+            if let Some(bank) = self.session.get_bank(first_bank_id) {
+                if let Some(first_cue_id) = bank.cues.keys().min().cloned() { self.current_cue_id = Some((first_bank_id, first_cue_id)); }
+            }
+        }
+        Ok(())
     }
 
     pub fn run(mut self) {
@@ -321,12 +423,24 @@ impl AudioEngine {
                     }
                 }
                 EngineMessage::SaveProject { path } => {
-                    // Placeholder: set session project path and emit session update.
                     self.session.project_path = Some(path.clone());
                     self.send_session_update();
                 }
-                EngineMessage::LoadProject { path: _path } => {
-                    // Placeholder: future loading logic will rebuild session from .rgxproj
+                EngineMessage::LoadProject { path } => {
+                    if let Err(e) = self.load_project_file(path.clone()) { eprintln!("Load project failed: {e}"); } else { self.send_session_update(); }
+                }
+                EngineMessage::NewProject { name, sample_rate } => {
+                    let sr = sample_rate.unwrap_or(self.session.global_settings.sample_rate);
+                    self.session = Session::new(name);
+                    self.session.global_settings.sample_rate = sr;
+                    // Empty default bank + cue like initial state
+                    let mut default_bank = crate::Bank::new(0, "Default Bank".to_string(), crate::LoadPriority::Essential);
+                    let default_cue = crate::Cue::new(0, "Default Cue".to_string(), sr);
+                    default_bank.add_cue(default_cue);
+                    self.session.add_bank(default_bank);
+                    let _ = self.session.load_bank(0);
+                    self.current_cue_id = Some((0,0));
+                    self.send_session_update();
                 }
             }
         }
@@ -475,4 +589,5 @@ pub enum EngineMessage {
     SetLoopRange { start: u64, end: u64 },
     SaveProject { path: std::path::PathBuf },
     LoadProject { path: std::path::PathBuf },
+    NewProject { name: String, sample_rate: Option<u32> },
 }

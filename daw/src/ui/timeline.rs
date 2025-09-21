@@ -77,7 +77,7 @@ impl Timeline {
         Self::handle_zoom_and_pan(state, ui, &inner_response, timeline_rect);
 
         // Draw time ruler
-        Self::draw_time_ruler(state, ui, timeline_rect);
+    Self::draw_time_ruler(state, engine_handle, ui, timeline_rect);
 
     // Draw vertical grid lines at snap interval (beneath tracks but above background)
     Self::draw_snap_grid(state, ui, timeline_rect);
@@ -85,8 +85,14 @@ impl Timeline {
         // Draw cue indicator
         Self::draw_cue_indicator(state, ui, timeline_rect);
 
+        // Determine number of layers
+        let layer_count = state.current_cue().map(|c| c.layers.len()).unwrap_or(0);
         // Draw tracks, elements, and clips (now from selected cue)
-        Self::draw_tracks_and_clips(state, ui, timeline_rect);
+        if layer_count == 0 {
+            Self::draw_no_cue_message(state, ui, timeline_rect);
+        } else {
+            Self::draw_tracks_and_clips(state, ui, timeline_rect);
+        }
 
         // Handle drag and drop
         Self::handle_drag_and_drop(state, engine_handle, ui, timeline_rect);
@@ -137,24 +143,22 @@ impl Timeline {
         }
     }
 
-    fn draw_time_ruler(state: &DawState, ui: &mut egui::Ui, timeline_rect: egui::Rect) {
+    fn draw_time_ruler(state: &mut DawState, engine_handle: &mut AudioEngineHandle, ui: &mut egui::Ui, timeline_rect: egui::Rect) {
         let ruler_rect = egui::Rect::from_min_size(
             timeline_rect.min,
             egui::vec2(timeline_rect.width(), state.config.ruler_height),
         );
 
-        let ruler_response = ui.interact(ruler_rect, ui.id().with("ruler"), egui::Sense::drag());
+        let ruler_response = ui.interact(ruler_rect, ui.id().with("ruler"), egui::Sense::click_and_drag());
 
-        // Handle ruler clicks for seeking
-        if ruler_response.is_pointer_button_down_on() || ruler_response.dragged() {
+        // Handle ruler clicks / drags for seeking and moving playhead (UI only; engine seek is triggered externally by caller after response)
+        if ruler_response.drag_started() || ruler_response.is_pointer_button_down_on() || ruler_response.dragged() {
             if let Some(pos) = ruler_response.hover_pos() {
                 let x_in_widget = pos.x - timeline_rect.min.x;
-                let new_playhead_samples = state.viewport.view_offset_samples + 
-                    pixels_to_samples(x_in_widget, state.viewport.zoom, state.sample_rate);
-                
-                if new_playhead_samples >= 0 {
-                    // This would need to be passed back to the caller to send the message
-                    // For now, we'll need to restructure this to allow message sending
+                let new_playhead_samples = state.viewport.view_offset_samples + pixels_to_samples(x_in_widget, state.viewport.zoom, state.sample_rate);
+                if new_playhead_samples >= 0 { 
+                    state.playhead_position = new_playhead_samples as u64; 
+                    engine_handle.send(runtime::engine::EngineMessage::Seek(state.playhead_position));
                 }
             }
         }
@@ -350,12 +354,15 @@ impl Timeline {
             ui.painter().rect_filled(element_rect, 3.0, element_color);
 
             // Draw element name
+            let name_color = if state.selection.selected_element_id == Some(element.id) || state.selection.selected_element_ids.contains(&element.id) {
+                state.theme.element_text_selected
+            } else { state.theme.element_name_text };
             ui.painter().text(
                 egui::pos2(element_rect.min.x + 5.0, element_rect.min.y + 2.0),
                 egui::Align2::LEFT_TOP,
                 &element.name,
                 egui::FontId::proportional(9.0),
-                state.theme.element_name_text,
+                name_color,
             );
             
             // Draw element type indicator
@@ -733,7 +740,7 @@ impl Timeline {
     ui.painter().rect_filled(message_rect, 0.0, state.theme.empty_cue_bg);
 
         // Draw message text in the center
-        let text = "Select a cue from the Bank Browser to view its timeline";
+    let text = if state.current_cue().is_none() { "Select a cue from the Bank Browser to view its timeline" } else { "Drag an audio file here to create the first track" };
         let font_id = egui::FontId::proportional(14.0);
     let text_color = state.theme.empty_cue_text;
 
@@ -747,5 +754,4 @@ impl Timeline {
     }
 }
 
-// Note: This module will need to be split further or the Timeline struct will need 
-// access to engine_handle to send Seek messages from the ruler interaction
+// Note: Seek message now emitted from parent caller after reading playhead change

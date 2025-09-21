@@ -47,6 +47,7 @@ pub struct Theme {
     pub track_separator: egui::Color32,
     pub element_bg: egui::Color32,
     pub element_bg_selected: egui::Color32,
+    pub element_text_selected: egui::Color32,
     pub element_bg_multi: egui::Color32,
     pub clip_bg: egui::Color32,
     pub clip_bg_selected: egui::Color32,
@@ -84,6 +85,7 @@ impl Theme {
             track_separator: egui::Color32::from_rgb(128, 128, 128),   // dark shadow line
             element_bg: egui::Color32::from_rgb(214, 211, 206),        // window face (#D6D3CE)
             element_bg_selected: egui::Color32::from_rgb(0, 0, 128),   // classic navy selection
+            element_text_selected: egui::Color32::from_rgb(255,255,255),
             element_bg_multi: egui::Color32::from_rgb(170, 170, 180),  // subtle multi-select
             clip_bg: egui::Color32::from_rgb(0, 128, 128),             // teal accent (Win95 logo color)
             clip_bg_selected: egui::Color32::from_rgb(0, 0, 160),      // deeper blue

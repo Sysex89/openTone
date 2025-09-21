@@ -107,20 +107,20 @@ impl DragDropHandler {
         timeline_rect: egui::Rect,
     ) {
         let track_idx = y_to_track_index(drop_pos.y, timeline_rect, state.config.track_height);
-
-        // Get the current layers from cue
-        let layers = if let Some(current_cue) = state.current_cue() {
-            &current_cue.layers
-        } else {
-            // No cue selected - can't add clips
-            return;
-        };
-
-        if track_idx >= layers.len() {
-            return;
+        // If no cue selected abort
+        let Some(current_cue) = state.current_cue() else { return; };
+        let mut layers = current_cue.layers.clone();
+        // Auto-create a track (layer) if none exist
+        if layers.is_empty() {
+            if let (Some(bank_id), Some(cue_id)) = (state.current_bank_id, state.current_cue_id) {
+                engine_handle.send(EngineMessage::AddLayerToCue { bank_id, cue_id });
+            }
+            // UI will receive SessionUpdated; for immediate follow-up assume new layer id = 0
+            layers = Vec::new(); // will be re-fetched next frame
         }
-
-        let track_id = layers[track_idx].id;
+        if layers.is_empty() { return; } // wait until next frame after layer creation
+        let use_track_idx = track_idx.min(layers.len().saturating_sub(1));
+        let track_id = layers[use_track_idx].id;
         let x_in_widget = drop_pos.x - timeline_rect.min.x;
         let raw_samples = state.viewport.view_offset_samples + 
             pixels_to_samples(x_in_widget, state.viewport.zoom, state.sample_rate);
@@ -129,23 +129,27 @@ impl DragDropHandler {
         // Already have layers from above
 
         // Create element if none exists, otherwise use first element
-        if track_idx < layers.len() && layers[track_idx].elements.is_empty() {
+        if layers[use_track_idx].elements.is_empty() {
             // We're working with a selected cue
             if let (Some(bank_id), Some(cue_id)) = (state.current_bank_id, state.current_cue_id) {
+                // Placeholder duration until clip length known (will expand once engine loads and reports actual clip duration via SessionUpdated)
+                let element_name = format!("{} Element", asset_id.split('/').last().unwrap_or("Element"));
                 engine_handle.send(EngineMessage::AddElementToCue {
                     bank_id,
                     cue_id,
                     layer_id: track_id,
                     element_type: ElementType::Sequential,
-                    name: "Element 1".to_string(),
+                    name: element_name,
                     start_time_samples: start_samples as u64,
-                    duration_samples: 48000, // 1 second for visibility
+                    duration_samples: 48000, // placeholder 1s
                 });
+                // Queue sound load after element creation on next frame: store intent in state
+                state.selection.selected_asset_id = Some(asset_id.to_string());
             }
             // Note: The actual element will be created asynchronously
             // TODO: Queue the LoadSound to be sent after the element is created
-        } else if track_idx < layers.len() && !layers[track_idx].elements.is_empty() {
-            let element = &layers[track_idx].elements[0];
+        } else if !layers[use_track_idx].elements.is_empty() {
+            let element = &layers[use_track_idx].elements[0];
             let element_id = element.id;
             // Calculate offset within element: drop position - element start
             let element_offset = if start_samples >= element.start_time_samples as i64 {
@@ -159,6 +163,7 @@ impl DragDropHandler {
                 asset_id: asset_id.to_string(),
                 element_offset_samples: element_offset,
             });
+            // If element had placeholder duration (1s) and clip extends further, engine will update later; UI could adjust proactively if it knows clip length.
         }
     }
 

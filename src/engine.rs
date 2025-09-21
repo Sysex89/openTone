@@ -7,7 +7,7 @@ use rubato::{
 };
 
 use crate::asset_manager::AssetManager;
-use crate::{Session, SessionInfo, BankId, CueId};
+use crate::{Session, SessionInfo, BankId, CueId, PlaybackState};
 use std::fs;
 use crate::layer::LayerInfo;
 use crate::element::{ElementType, ElementInfo, ClipInfo, SoundClip};
@@ -219,7 +219,18 @@ impl AudioEngine {
             match message {
                 EngineMessage::Play => {
                     self.is_playing = true;
-                    if let Some(cue) = self.get_current_cue() { cue.play(); }
+                    if let Some(cue) = self.get_current_cue() {
+                        // If user manually dragged (seeked) to a non-zero playhead while stopped,
+                        // start from that position instead of resetting to 0.
+                        if cue.playback_state == PlaybackState::Stopped && cue.playhead > 0 {
+                            // Transition to Playing without resetting playhead / element state (Seek already handled element retime).
+                            cue.playback_state = PlaybackState::Playing;
+                        } else if cue.playback_state == PlaybackState::Paused {
+                            cue.resume();
+                        } else {
+                            cue.play(); // standard restart
+                        }
+                    }
                 }
                 EngineMessage::Pause => {
                     self.is_playing = false;
@@ -228,6 +239,8 @@ impl AudioEngine {
                 EngineMessage::Stop => {
                     self.is_playing = false;
                     if let Some(cue) = self.get_current_cue() { cue.stop(); }
+                    // Immediately notify UI so playhead jumps visually to start.
+                    let _ = self.sender.push(UIEvent::UpdatePlayhead(0));
                     needs_clip_update = true;
                 }
                 EngineMessage::AddLayerToCue { bank_id, cue_id } => {

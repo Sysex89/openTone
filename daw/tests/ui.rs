@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use daw::app::draw_ui;
+use daw::handlers::selection::SelectionHandler;
 use daw::state::DawState;
 use eframe::egui::{self, Key, Modifiers};
 use egui_kittest::Harness;
@@ -240,6 +241,125 @@ fn undo_and_redo_buttons_and_shortcuts_work() {
     harness.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z);
     harness.run_steps(3);
     assert_eq!(rules(&harness).len(), 1, "Ctrl+Shift+Z redoes");
+}
+
+fn element_names(harness: &Harness<'_, App>) -> Vec<String> {
+    let bank = harness.state().engine.session().get_bank(0).unwrap();
+    let mut names: Vec<String> = bank.get_cue(0).unwrap().layers[0]
+        .elements
+        .iter()
+        .map(|e| e.name.clone())
+        .collect();
+    names.sort();
+    names
+}
+
+fn press(harness: &mut Harness<'_, App>, modifiers: Modifiers, key: Key) {
+    harness.key_press_modifiers(modifiers, key);
+    harness.run_steps(3);
+}
+
+#[test]
+fn space_plays_and_pauses_and_home_or_enter_return_to_start() {
+    let mut harness = harness(app());
+    let playing = |harness: &Harness<'_, App>| harness.state().engine.is_playing();
+    press(&mut harness, Modifiers::NONE, Key::Space);
+    assert!(playing(&harness), "Space plays");
+    press(&mut harness, Modifiers::NONE, Key::Space);
+    assert!(!playing(&harness), "Space pauses");
+
+    // A focused button would also click on Space; the shortcut takes the key first.
+    harness.get_by_label("Play").focus();
+    harness.run_steps(2);
+    press(&mut harness, Modifiers::NONE, Key::Space);
+    assert!(
+        playing(&harness),
+        "Space toggles once with the Play button focused"
+    );
+    press(&mut harness, Modifiers::NONE, Key::Space);
+
+    for key in [Key::Home, Key::Enter] {
+        harness.state_mut().state.playhead_position = 5 * SR as u64;
+        press(&mut harness, Modifiers::NONE, key);
+        assert_eq!(harness.state().state.playhead_position, 0, "{key:?}");
+    }
+}
+
+#[test]
+fn delete_removes_the_selected_clip_or_elements_as_one_undo_step() {
+    let mut harness = harness(app());
+    harness.state_mut().state.select_clip(0);
+    press(&mut harness, Modifiers::NONE, Key::Delete);
+    let clips: Vec<String> = element(&harness, 0)
+        .clips
+        .iter()
+        .map(|c| c.asset_id.clone())
+        .collect();
+    assert_eq!(clips, ["/audio/snare.wav"], "only the clip goes");
+    assert_eq!(element_names(&harness).len(), 2);
+
+    // Both multi-selected elements go with one Backspace, and come back with one undo.
+    let state = &mut harness.state_mut().state;
+    SelectionHandler::select_element_with_modifiers(state, 0, false);
+    SelectionHandler::select_element_with_modifiers(state, 1, true);
+    press(&mut harness, Modifiers::NONE, Key::Backspace);
+    assert!(element_names(&harness).is_empty());
+    assert_eq!(harness.state().state.selection.selected_element_id, None);
+    press(&mut harness, Modifiers::COMMAND, Key::Z);
+    assert_eq!(element_names(&harness), ["Conditional", "Crossfade"]);
+}
+
+#[test]
+fn selecting_a_clip_lets_go_of_the_elements() {
+    let mut harness = harness(app());
+    let state = &mut harness.state_mut().state;
+    SelectionHandler::select_element_with_modifiers(state, 0, false);
+    SelectionHandler::select_element_with_modifiers(state, 1, true);
+    state.select_clip(1);
+    press(&mut harness, Modifiers::NONE, Key::Delete);
+    assert_eq!(element_names(&harness).len(), 2, "the elements stay");
+    assert_eq!(element(&harness, 0).clips.len(), 1, "the clip goes");
+}
+
+#[test]
+fn ctrl_d_duplicates_the_selection_once_per_press() {
+    let mut harness = harness(app());
+    harness.state_mut().state.select_element(1);
+    harness.run_steps(2);
+    press(&mut harness, Modifiers::COMMAND, Key::D);
+    assert_eq!(
+        element_names(&harness),
+        ["Conditional", "Crossfade", "Crossfade Copy"]
+    );
+    // Holding the keys: egui marks the key-downs after the first as repeats.
+    for _ in 0..3 {
+        harness.key_down_modifiers(Modifiers::COMMAND, Key::D);
+        harness.run_steps(1);
+    }
+    harness.key_up_modifiers(Modifiers::COMMAND, Key::D);
+    harness.run_steps(2);
+    assert_eq!(element_names(&harness).len(), 4, "one more copy per press");
+}
+
+#[test]
+fn editing_text_keeps_the_keys() {
+    let mut harness = harness(app());
+    harness.state_mut().state.select_element(0);
+    harness.get_by_label("🎵 Default Cue").click_secondary();
+    harness.run_steps(3);
+    click(&mut harness, "♾️ Rename Cue");
+    harness
+        .get_by_role(egui::accesskit::Role::TextInput)
+        .focus();
+    harness.run_steps(2);
+    for key in [Key::Backspace, Key::Delete, Key::Space, Key::Home] {
+        press(&mut harness, Modifiers::NONE, key);
+    }
+    assert_eq!(element_names(&harness).len(), 2, "nothing was deleted");
+    assert!(
+        !harness.state().engine.is_playing(),
+        "nothing started playing"
+    );
 }
 
 #[test]

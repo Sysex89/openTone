@@ -227,7 +227,6 @@ impl DawState {
         self.pending_drops.clear();
         self.pending_project = None;
         self.clear_selection();
-        self.selection.selected_element_ids.clear();
         self.interaction.dragging_clip = None;
         self.interaction.dragging_element = None;
         self.interaction.resizing_element = None;
@@ -298,6 +297,7 @@ impl DawState {
 
     /// Clear all selections
     pub fn clear_selection(&mut self) {
+        self.selection.selected_element_ids.clear();
         self.selection.selected_clip_id = None;
         self.selection.selected_element_id = None;
         self.selection.selected_asset_id = None;
@@ -305,12 +305,14 @@ impl DawState {
 
     /// Select a clip and clear other selections
     pub fn select_clip(&mut self, clip_id: u64) {
+        self.selection.selected_element_ids.clear();
         self.selection.selected_clip_id = Some(clip_id);
         self.selection.selected_element_id = None;
         self.selection.selected_asset_id = None;
     }
 
-    /// Select an element and clear other selections
+    /// Make an element the primary selection and clear clip and asset selection. Elements
+    /// multi-selected with it stay selected.
     pub fn select_element(&mut self, element_id: u64) {
         self.selection.selected_element_id = Some(element_id);
         self.selection.selected_clip_id = None;
@@ -319,6 +321,7 @@ impl DawState {
 
     /// Select an asset and clear other selections
     pub fn select_asset(&mut self, asset_id: String) {
+        self.selection.selected_element_ids.clear();
         self.selection.selected_asset_id = Some(asset_id);
         self.selection.selected_clip_id = None;
         self.selection.selected_element_id = None;

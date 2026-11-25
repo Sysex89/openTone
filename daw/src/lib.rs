@@ -20,6 +20,7 @@ pub mod ui {
 
 // Event handling and business logic
 pub mod handlers {
+    pub mod commands;
     pub mod drag_drop;
     pub mod engine_events;
     pub mod selection;

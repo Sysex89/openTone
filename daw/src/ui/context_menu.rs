@@ -1,6 +1,7 @@
 use crate::utils::coordinates::snap_samples;
 use crate::{
     AudioEngineHandle, ElementType,
+    handlers::commands,
     state::{ContextMenuState, DawState},
 };
 use eframe::egui;
@@ -92,28 +93,24 @@ impl ContextMenu {
 
             ui.separator();
 
-            if ui.button("Duplicate Element").clicked() {
-                if let (Some(bank_id), Some(cue_id)) = (state.current_bank_id, state.current_cue_id)
-                {
-                    engine_handle.send(EngineMessage::DuplicateElementInCue {
-                        bank_id,
-                        cue_id,
-                        element_id: selected_element_id,
-                    });
-                }
+            if ui
+                .add(egui::Button::new("Duplicate Element").shortcut_text(
+                    ui.ctx().format_shortcut(&egui::KeyboardShortcut::new(
+                        egui::Modifiers::COMMAND,
+                        egui::Key::D,
+                    )),
+                ))
+                .clicked()
+            {
+                commands::duplicate_selection(state, engine_handle);
                 should_close = true;
             }
 
-            if ui.button("Delete Element").clicked() {
-                if let (Some(bank_id), Some(cue_id)) = (state.current_bank_id, state.current_cue_id)
-                {
-                    engine_handle.send(EngineMessage::DeleteElementInCue {
-                        bank_id,
-                        cue_id,
-                        element_id: selected_element_id,
-                    });
-                }
-                state.selection.selected_element_id = None;
+            if ui
+                .add(egui::Button::new("Delete Element").shortcut_text("Del"))
+                .clicked()
+            {
+                commands::delete_selection(state, engine_handle);
                 should_close = true;
             }
             if ui.button("Quantize Selection").clicked() {

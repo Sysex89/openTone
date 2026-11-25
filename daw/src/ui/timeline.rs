@@ -365,7 +365,7 @@ impl Timeline {
             {
                 let track_idx =
                     y_to_track_index(click_pos.y, timeline_rect, state.config.track_height);
-                state.selection.selected_element_id = Some(element.id);
+                SelectionHandler::select_element_for_menu(state, element.id);
                 ContextMenu::open_at_position(state, click_pos, track_idx);
             }
 

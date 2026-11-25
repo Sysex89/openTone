@@ -1,6 +1,6 @@
 use crate::{
     AudioEngineHandle,
-    handlers::engine_events::handle_engine_events,
+    handlers::{commands, engine_events::handle_engine_events},
     state::DawState,
     ui::{
         asset_browser::AssetBrowser, bank_browser::BankBrowser, context_menu::ContextMenu,
@@ -65,8 +65,12 @@ pub fn draw_ui(state: &mut DawState, engine_handle: &mut AudioEngineHandle, ctx:
     });
 }
 
-/// Keyboard shortcuts: Ctrl+S save, Ctrl+Shift+S save as, Ctrl+Z undo, Ctrl+Shift+Z or
-/// Ctrl+Y redo (Cmd on macOS).
+/// Keyboard shortcuts (Cmd for Ctrl on macOS): Ctrl+S save, Ctrl+Shift+S save as, Ctrl+Z
+/// undo, Ctrl+Shift+Z or Ctrl+Y redo, Space play/pause, Home or Enter return to start,
+/// Delete or Backspace delete the selection, Ctrl+D duplicate it.
+///
+/// Runs before any panel is drawn, so the keys it takes never reach a focused button (which
+/// would otherwise click on Space or Enter as well).
 fn handle_shortcuts(state: &mut DawState, engine: &mut AudioEngineHandle, ctx: &egui::Context) {
     use egui::{Key, KeyboardShortcut, Modifiers};
     let command_shift = Modifiers::COMMAND | Modifiers::SHIFT;
@@ -79,8 +83,8 @@ fn handle_shortcuts(state: &mut DawState, engine: &mut AudioEngineHandle, ctx: &
     } else if pressed(Modifiers::COMMAND, Key::S) {
         crate::ui::status_panel::save_project(state, engine, false);
     }
-    // While a text field has the keyboard, undo and redo belong to its text.
-    if ctx.wants_keyboard_input() {
+    // While a text field has the keyboard, undo, redo and plain keys belong to its text.
+    if text_field_focused(ctx) {
         return;
     }
     if pressed(command_shift, Key::Z) || pressed(Modifiers::COMMAND, Key::Y) {
@@ -88,6 +92,51 @@ fn handle_shortcuts(state: &mut DawState, engine: &mut AudioEngineHandle, ctx: &
     } else if pressed(Modifiers::COMMAND, Key::Z) {
         engine.send(runtime::EngineMessage::Undo);
     }
+
+    // Held keys auto-repeat; these act once per press.
+    let pressed_once = |modifiers, key| take_key_press(ctx, modifiers, key);
+    if pressed_once(Modifiers::NONE, Key::Space) {
+        commands::toggle_play(engine);
+    }
+    if pressed_once(Modifiers::NONE, Key::Home) | pressed_once(Modifiers::NONE, Key::Enter) {
+        commands::return_to_start(state, engine);
+    }
+    if pressed_once(Modifiers::NONE, Key::Delete) | pressed_once(Modifiers::NONE, Key::Backspace) {
+        commands::delete_selection(state, engine);
+    }
+    if pressed_once(Modifiers::COMMAND, Key::D) {
+        commands::duplicate_selection(state, engine);
+    }
+}
+
+/// Whether the widget with keyboard focus is a text field (including a number field being
+/// typed into). `Context::wants_keyboard_input` is true for any focused widget, so a button
+/// reached with Tab would otherwise switch every shortcut off.
+fn text_field_focused(ctx: &egui::Context) -> bool {
+    ctx.memory(|m| m.focused())
+        .is_some_and(|id| egui::text_edit::TextEditState::load(ctx, id).is_some())
+}
+
+/// Remove this frame's presses of `key` with `modifiers` (Shift and Alt may also be held),
+/// auto-repeats included, and report whether one of them was a fresh press.
+fn take_key_press(ctx: &egui::Context, modifiers: egui::Modifiers, key: egui::Key) -> bool {
+    ctx.input_mut(|input| {
+        let mut fresh = false;
+        input.events.retain(|event| match event {
+            egui::Event::Key {
+                key: k,
+                pressed: true,
+                repeat,
+                modifiers: m,
+                ..
+            } if *k == key && m.matches_logically(modifiers) => {
+                fresh |= !repeat;
+                false
+            }
+            _ => true,
+        });
+        fresh
+    })
 }
 
 /// Apply a Windows95 inspired egui style (three-tone greys, inset/outset look)

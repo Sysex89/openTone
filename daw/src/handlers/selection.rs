@@ -17,7 +17,9 @@ impl SelectionHandler {
     /// Handle element selection with multi-select support
     pub fn select_element_with_modifiers(state: &mut DawState, element_id: u64, ctrl_held: bool) {
         if ctrl_held {
-            // Multi-select: add/remove from selection
+            // Multi-select: add/remove from selection. A selected clip or asset is let go.
+            state.selection.selected_clip_id = None;
+            state.selection.selected_asset_id = None;
             if state.selection.selected_element_ids.contains(&element_id) {
                 state.selection.selected_element_ids.remove(&element_id);
                 // If removing the primary selection, clear it
@@ -34,6 +36,20 @@ impl SelectionHandler {
             state.selection.selected_element_ids.clear();
             state.selection.selected_element_ids.insert(element_id);
             state.select_element(element_id);
+        }
+    }
+
+    /// Selection for a right-click on an element: inside the current selection it is kept
+    /// (the menu acts on all of it) with this element made the primary one; anywhere else
+    /// this element alone is selected.
+    pub fn select_element_for_menu(state: &mut DawState, element_id: u64) {
+        let in_selection = state.selection.selected_element_id == Some(element_id)
+            || state.selection.selected_element_ids.contains(&element_id);
+        if in_selection {
+            state.selection.selected_element_ids.insert(element_id);
+            state.select_element(element_id);
+        } else {
+            Self::select_element_with_modifiers(state, element_id, false);
         }
     }
 

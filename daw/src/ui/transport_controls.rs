@@ -1,4 +1,4 @@
-use crate::{AudioEngineHandle, state::DawState};
+use crate::{AudioEngineHandle, handlers::commands, state::DawState};
 use eframe::egui;
 use runtime::EngineMessage;
 
@@ -16,18 +16,13 @@ impl TransportControls {
             }
 
             // Delete Element button (only show if element is selected)
-            if let (Some(element_id), Some(bank_id), Some(cue_id)) = (
-                state.selection.selected_element_id,
-                state.current_bank_id,
-                state.current_cue_id,
-            ) && ui.button("Delete Element").clicked()
+            if state.selection.selected_element_id.is_some()
+                && ui
+                    .button("Delete Element")
+                    .on_hover_text("Delete / Backspace")
+                    .clicked()
             {
-                engine_handle.send(EngineMessage::DeleteElementInCue {
-                    bank_id,
-                    cue_id,
-                    element_id,
-                });
-                state.selection.selected_element_id = None;
+                commands::delete_selection(state, engine_handle);
             }
 
             ui.separator();
@@ -51,12 +46,8 @@ impl TransportControls {
                 },
             ))
             .fill(play_color_bg);
-            if ui.add(play_btn).clicked() {
-                if engine_handle.is_playing() {
-                    engine_handle.send(EngineMessage::Pause);
-                } else {
-                    engine_handle.send(EngineMessage::Play);
-                }
+            if ui.add(play_btn).on_hover_text("Space").clicked() {
+                commands::toggle_play(engine_handle);
             }
 
             // Stop button - highlight if not playing but playhead > 0
@@ -141,11 +132,13 @@ impl TransportControls {
             }
 
             // Delete Clip button (only show if clip is selected)
-            if let Some(clip_id) = state.selection.selected_clip_id
-                && ui.button("Delete Clip").clicked()
+            if state.selection.selected_clip_id.is_some()
+                && ui
+                    .button("Delete Clip")
+                    .on_hover_text("Delete / Backspace")
+                    .clicked()
             {
-                engine_handle.send(EngineMessage::DeleteClip(clip_id));
-                state.selection.selected_clip_id = None;
+                commands::delete_selection(state, engine_handle);
             }
         });
     }

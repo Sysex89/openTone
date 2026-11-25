@@ -8,9 +8,6 @@ a behavior); an element holds *clips* (placed audio).
 
 ## First
 
-- [ ] **Keyboard transport and delete.** Space for play/pause, Home or Enter for return to
-      start, Delete/Backspace for the selected clip or element, Ctrl+D to duplicate. The
-      only shortcuts today are save and undo/redo.
 - [ ] **Protect unsaved work.** A modified marker in the title or status bar, and a "save
       changes?" prompt on New Project, Load Project and closing the window. All three
       currently discard the session without asking.

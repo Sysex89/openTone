@@ -1,14 +1,16 @@
 name: CI
 
+# CI normally runs locally: `cargo xtask ci` (or the pre-push hook in .githooks/).
+# This workflow runs the same command on GitHub, but only when started by hand
+# (Actions tab -> CI -> Run workflow), so pushes don't use Actions minutes.
 on:
-  push:
-  pull_request:
+  workflow_dispatch:
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  test:
+  ci:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -18,11 +20,5 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
-      - name: Check formatting
-        run: cargo fmt --all -- --check
-      - name: Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
-      - name: Build
-        run: cargo build --workspace --all-targets
-      - name: Test
-        run: cargo test --workspace
+      - name: Format, clippy, build, test
+        run: cargo xtask ci

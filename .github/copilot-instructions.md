@@ -71,13 +71,12 @@ Clip time math: absolute clip start = `element.start_time_samples + clip.element
 
 ## 10. Build & Run
 - Linux needs ALSA headers: `libasound2-dev` + `pkg-config`.
-- Build workspace: `cargo build`; tests: `cargo test --workspace` (CI runs both).
-- Run DAW: `cargo run --bin daw` (use `--release` for audio performance).
-- Lints/format: `cargo fmt --all` and `cargo clippy --workspace --all-targets -- -D warnings`. Both must be clean; CI enforces them.
+- Build workspace: `cargo build`; run the DAW: `cargo run --bin daw` (use `--release` for audio performance).
+- CI runs locally: `cargo xtask ci` checks formatting, runs clippy with warnings as errors, builds all targets and runs the tests. Run it before pushing; all four steps must pass. `cargo xtask fix` applies rustfmt and clippy's automatic fixes. The GitHub workflow runs the same command but only on manual dispatch.
+- Optional pre-push hook: `git config core.hooksPath .githooks`.
+- Open issues are tracked in `ISSUES.md`; update it when fixing or finding one.
 
 On Windows the egui window hides the console in release via `#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]`.
 
 ## 11. Known Gaps
-- The runtime cannot load `.otex` exports yet.
-- Engine message handling and `SessionInfo` snapshots still allocate on the audio thread (small, but not zero).
-  Branch `runtime-v2-sketch` holds an early prototype of the intended fix: a control thread that builds immutable snapshots and an audio thread that only plays them (not wired into the DAW).
+See `ISSUES.md` at the repository root (bugs, missing features, housekeeping).

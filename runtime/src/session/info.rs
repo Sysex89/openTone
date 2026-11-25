@@ -25,6 +25,9 @@ pub struct SessionInfo {
     /// Whether the session has changed since it was last saved, loaded or created. Filled
     /// in by the engine.
     pub modified: bool,
+    /// Audio files that clips use but that could not be read, sorted. Filled in by the
+    /// engine.
+    pub missing_files: Vec<String>,
 }
 
 impl From<&Session> for SessionInfo {
@@ -45,6 +48,7 @@ impl From<&Session> for SessionInfo {
             can_undo: false,
             can_redo: false,
             modified: false,
+            missing_files: Vec::new(),
         }
     }
 }

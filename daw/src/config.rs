@@ -68,6 +68,8 @@ pub struct Theme {
     pub clip_text: egui::Color32,
     /// The waveform drawn inside a clip, over its fill.
     pub clip_waveform: egui::Color32,
+    /// Fill of a clip whose audio file is missing.
+    pub clip_missing_bg: egui::Color32,
     /// Outline of the clips an element is choosing in playback.
     pub clip_playing_stroke: egui::Color32,
     /// An element's pass number.
@@ -111,6 +113,7 @@ impl Theme {
             clip_text: egui::Color32::from_rgb(255, 255, 255),
             clip_waveform: egui::Color32::from_rgba_unmultiplied(255, 255, 255, 150),
             clip_playing_stroke: egui::Color32::from_rgb(255, 200, 0),
+            clip_missing_bg: egui::Color32::from_rgb(140, 30, 30),
             pass_text: egui::Color32::from_rgb(120, 40, 0),
             clip_stroke: egui::Color32::from_rgb(0, 0, 0),
             clip_dragging_stroke: egui::Color32::from_rgb(255, 255, 255),

@@ -226,3 +226,65 @@ pub fn set_loop_end(state: &mut DawState, engine: &mut AudioEngineHandle, end: L
         end: state.loop_end,
     });
 }
+
+/// Whether clips of this audio file are missing their file.
+pub fn is_missing(state: &DawState, asset_id: &str) -> bool {
+    state
+        .session
+        .as_ref()
+        .is_some_and(|s| s.missing_files.iter().any(|m| m == asset_id))
+}
+
+/// Point the clips of missing file `from` at `to`, then look beside `to` for the other
+/// missing files (by file name) and relink those found too, all as one undo step. Updates
+/// the asset list and reports in the status bar.
+pub fn relink(
+    state: &mut DawState,
+    engine: &mut AudioEngineHandle,
+    from: &str,
+    to: &std::path::Path,
+) {
+    let mut pairs = vec![(from.to_string(), to.to_path_buf())];
+    if let (Some(dir), Some(session)) = (to.parent(), &state.session) {
+        for other in session.missing_files.iter().filter(|m| m.as_str() != from) {
+            if let Some(name) = std::path::Path::new(other).file_name()
+                && dir.join(name).is_file()
+            {
+                pairs.push((other.clone(), dir.join(name)));
+            }
+        }
+    }
+    for (from, to) in &pairs {
+        let to = to.to_string_lossy().into_owned();
+        for asset in &mut state.imported_assets {
+            if asset == from {
+                *asset = to.clone();
+            }
+        }
+        engine.send(EngineMessage::RelinkAudio {
+            from: from.clone(),
+            to,
+        });
+    }
+    state.status_message = Some(match pairs.len() {
+        1 => format!("Relinked {}", to.display()),
+        n => format!(
+            "Relinked {n} files from {}",
+            to.parent().unwrap_or(to).display()
+        ),
+    });
+}
+
+/// Ask where missing file `from` is now, and relink it (and others found beside it).
+pub fn locate_missing(state: &mut DawState, engine: &mut AudioEngineHandle, from: &str) {
+    let path = std::path::Path::new(from);
+    let mut dialog = rfd::FileDialog::new()
+        .set_title(format!("Locate {}", path.display()))
+        .add_filter("WAV audio", &["wav", "WAV"]);
+    if let Some(name) = path.file_name() {
+        dialog = dialog.set_file_name(name.to_string_lossy());
+    }
+    if let Some(found) = dialog.pick_file() {
+        relink(state, engine, from, &found);
+    }
+}

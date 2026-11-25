@@ -1,6 +1,6 @@
 use crate::{
     AudioEngineHandle,
-    handlers::{drag_drop::DragDropHandler, selection::SelectionHandler},
+    handlers::{commands, drag_drop::DragDropHandler, selection::SelectionHandler},
     state::{DawState, GainDragState, MenuTarget},
     ui::inspector::MIN_CLIP_GAIN_DB,
     ui::{context_menu::ContextMenu, timeline_navigation},
@@ -539,8 +539,11 @@ impl Timeline {
             } else {
                 state.theme.clip_bg
             };
-            // Clips of an unloaded bank have no audio in memory: draw them faded.
-            let fill_color = if clip.is_loaded {
+            // A missing file shows red; clips of an unloaded bank (no audio in memory) faded.
+            let missing = commands::is_missing(state, &clip.asset_id);
+            let fill_color = if missing {
+                state.theme.clip_missing_bg
+            } else if clip.is_loaded {
                 fill_color
             } else {
                 fill_color.gamma_multiply(0.4)
@@ -589,10 +592,15 @@ impl Timeline {
                 );
             }
 
+            let name = if missing {
+                format!("⚠ {} (missing)", clip.name)
+            } else {
+                clip.name.clone()
+            };
             ui.painter().text(
                 clip_rect.min + egui::vec2(5.0, 5.0),
                 egui::Align2::LEFT_TOP,
-                &clip.name,
+                name,
                 egui::FontId::proportional(12.0),
                 state.theme.clip_text,
             );

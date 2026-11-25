@@ -71,6 +71,8 @@ Clip choice advances once per *pass*: when the playhead enters the element after
 
 Clip time math: absolute clip start = `element.start_time_samples + clip.element_offset_samples`; length = `Clip::len_samples()` (at the engine rate). Clips are cut at the element end. Clip gain is linear in the model and set in decibels (`SetClipGain`).
 
+Missing audio: a project clip whose file cannot be read is loaded as `Clip::missing` (no audio, same path, offset and length), so saving keeps it. Bank audio loads that fail put the path in `SessionInfo::missing_files` (only while some clip uses it); `RelinkAudio { from, to }` repoints every clip of a file and loads it (undoable). The editor draws missing clips red and relinks through `commands::relink`, which also relinks other missing files found by name in the chosen file's folder.
+
 Banks: `Clip::data` is `None` while its bank is unloaded (the clip keeps its place and length and plays silence). `UnloadBank` drops the bank's audio, also from undo snapshots; `LoadBank` reads it back on the load queue and sends `BankLoaded` when done. The bank of the active cue cannot be unloaded, and `SelectCue` loads the bank it needs. `BankInfo::memory_usage` is the bytes of audio the bank holds.
 
 ## 6. Adding Audio Features Safely

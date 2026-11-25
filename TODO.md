@@ -8,8 +8,6 @@ a behavior); an element holds *clips* (placed audio).
 
 ## Next
 
-- [ ] **Relink missing audio.** Keep clips whose file is missing as placeholders and offer
-      "locate file…". They are dropped on load, with only a count in the status bar.
 - [ ] **Drop files from the file manager straight onto a track.** Files dropped on the
       window go into Assets; placing them on a track needs the drop position, which the
       windowing library (winit 0.30) does not report on any platform.

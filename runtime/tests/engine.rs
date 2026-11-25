@@ -1510,3 +1510,125 @@ fn activity_belongs_to_its_cue_and_goes_with_its_element() {
     });
     assert_eq!(rig.activity(0), (0, 0), "a deleted element has none");
 }
+
+// ---------- Missing audio ----------
+
+#[test]
+fn a_missing_file_keeps_its_clip_and_relinking_brings_the_audio() {
+    let mut rig = Rig::new().with_element(ElementType::Sequential, 0, SR as u64);
+    let mut session = rig.handle.session().clone();
+    let element = &mut session
+        .get_bank_mut(0)
+        .unwrap()
+        .get_cue_mut(0)
+        .unwrap()
+        .layers[0]
+        .elements[0];
+    element.add_clip(Clip::missing("/gone/cello.wav", "cello.wav", 100, 4800));
+    rig.handle.replace_session(session, Some((0, 0)));
+    let missing = |events: &[UIEvent]| {
+        events.iter().rev().find_map(|e| match e {
+            UIEvent::SessionUpdated(s) => Some(s.missing_files.clone()),
+            _ => None,
+        })
+    };
+    assert!(wait_until(&mut rig, |events| {
+        missing(events) == Some(vec!["/gone/cello.wav".to_string()])
+    }));
+    let clip =
+        rig.last_session().unwrap().banks[0].cue_infos[0].layers[0].elements[0].clips[0].clone();
+    assert_eq!(
+        (
+            clip.element_offset_samples,
+            clip.length_samples,
+            clip.is_loaded
+        ),
+        (100, 4800, false),
+        "kept in place, silent"
+    );
+
+    let found = temp_wav("found.wav", SR, 2400);
+    rig.send(EngineMessage::RelinkAudio {
+        from: "/gone/cello.wav".into(),
+        to: found.clone(),
+    });
+    assert!(wait_until(&mut rig, |events| {
+        events.iter().rev().find_map(|e| match e {
+            UIEvent::SessionUpdated(s) => Some(
+                s.banks[0].cue_infos[0].layers[0].elements[0].clips[0].is_loaded
+                    && s.missing_files.is_empty(),
+            ),
+            _ => None,
+        }) == Some(true)
+    }));
+    let clip =
+        rig.last_session().unwrap().banks[0].cue_infos[0].layers[0].elements[0].clips[0].clone();
+    assert_eq!(clip.asset_id, found);
+    assert_eq!(clip.name, "found.wav");
+    assert_eq!(
+        (clip.element_offset_samples, clip.length_samples),
+        (100, 2400)
+    );
+    rig.send(EngineMessage::Play);
+    let out = left(&rig.block());
+    assert_eq!(out[99], 0.0);
+    assert!(
+        (out[110] - 0.5).abs() < 1e-3,
+        "the found audio plays where the clip was"
+    );
+
+    // Undo puts the old path back, which is missing again.
+    rig.send(EngineMessage::Undo);
+    rig.events.clear();
+    assert!(wait_until(&mut rig, |events| {
+        missing(events) == Some(vec!["/gone/cello.wav".to_string()])
+    }));
+}
+
+#[test]
+fn relinking_several_files_at_once_leaves_no_stale_reports() {
+    let mut rig = Rig::new().with_element(ElementType::Sequential, 0, SR as u64);
+    let mut session = rig.handle.session().clone();
+    let element = &mut session
+        .get_bank_mut(0)
+        .unwrap()
+        .get_cue_mut(0)
+        .unwrap()
+        .layers[0]
+        .elements[0];
+    for (i, name) in ["x.wav", "y.wav"].iter().enumerate() {
+        let mut clip = Clip::missing(format!("/gone/{name}"), *name, 0, 100);
+        clip.id = i as u64;
+        element.add_clip(clip);
+    }
+    rig.handle.replace_session(session, Some((0, 0)));
+    assert!(wait_until(&mut rig, |events| {
+        events.iter().rev().find_map(|e| match e {
+            UIEvent::SessionUpdated(s) => Some(s.missing_files.len()),
+            _ => None,
+        }) == Some(2)
+    }));
+    rig.events.clear();
+    // Relinking the first asks for the bank's audio again, the second's old path included.
+    for name in ["x.wav", "y.wav"] {
+        rig.send(EngineMessage::RelinkAudio {
+            from: format!("/gone/{name}"),
+            to: temp_wav(name, SR, 100),
+        });
+    }
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        rig.events.extend(rig.handle.poll_events());
+        if rig.handle.loads_in_progress() == 0 {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the loads never finished");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(rig.last_session().unwrap().missing_files.is_empty());
+    let stale = rig
+        .events
+        .iter()
+        .any(|e| matches!(e, UIEvent::ClipLoadFailed { path, .. } if path.starts_with("/gone")));
+    assert!(!stale, "no failure reported for a path no clip uses");
+}

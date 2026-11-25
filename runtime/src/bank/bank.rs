@@ -126,6 +126,24 @@ impl Bank {
         self.clips_mut().for_each(|clip| clip.data = None);
     }
 
+    /// Whether any clip uses the audio file `path`.
+    pub fn uses_audio(&self, path: &str) -> bool {
+        self.clips().any(|clip| clip.asset_id == path)
+    }
+
+    /// Point every clip of audio file `from` at file `to` (named `name`), without audio until
+    /// it is loaded. Returns whether any clip was.
+    pub fn relink_audio(&mut self, from: &str, to: &str, name: &str) -> bool {
+        let mut relinked = false;
+        for clip in self.clips_mut().filter(|c| c.asset_id == from) {
+            clip.asset_id = to.to_string();
+            clip.name = name.to_string();
+            clip.data = None;
+            relinked = true;
+        }
+        relinked
+    }
+
     /// Give `data` to every clip of `path` that has no audio. Returns whether any did.
     pub fn attach_audio(&mut self, path: &str, data: &Arc<AudioData>) -> bool {
         let mut attached = false;

@@ -215,6 +215,26 @@ fn clip_menu(
     else {
         return true; // the clip is gone
     };
+    if let Some(path) = state
+        .current_cue()
+        .into_iter()
+        .flat_map(|c| c.layers.iter())
+        .flat_map(|l| l.elements.iter())
+        .flat_map(|e| e.clips.iter())
+        .find(|c| c.id == clip_id)
+        .map(|c| c.asset_id.clone())
+        .filter(|path| commands::is_missing(state, path))
+    {
+        if ui
+            .button("Locate File…")
+            .on_hover_text(format!("{path} is missing"))
+            .clicked()
+        {
+            commands::locate_missing(state, engine, &path);
+            return true;
+        }
+        ui.separator();
+    }
     if ui
         .add(egui::Button::new("Delete Clip").shortcut_text("Del"))
         .clicked()

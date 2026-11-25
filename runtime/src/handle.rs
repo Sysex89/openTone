@@ -127,6 +127,13 @@ pub enum EngineMessage {
         gain_db: f32,
     },
     Seek(u64),
+    /// Point every clip of audio file `from` (in any bank) at file `to`, and load it: for a
+    /// file that went missing. If `to` cannot be read either, it is listed in
+    /// [`SessionInfo::missing_files`] in turn.
+    RelinkAudio {
+        from: String,
+        to: String,
+    },
     /// Start a new pass of every element now, as if the loop had wrapped at the playhead:
     /// elements under it choose their next clip at once. For auditioning Sequential, Round
     /// Robin and Random choices.
@@ -318,6 +325,8 @@ pub struct AudioEngineHandle {
     next_preview_id: u64,
     /// The last auditioned sound, kept so auditioning it again starts at once.
     last_preview: Option<Arc<AudioData>>,
+    /// Audio files whose last load failed.
+    missing_files: BTreeSet<String>,
     /// What each element is doing, as last reported by the audio thread, by cue and element.
     /// Idle elements are left out.
     activity: HashMap<(BankId, CueId, u64), ElementActivity>,
@@ -365,6 +374,7 @@ impl AudioEngineHandle {
             next_preview_id: 0,
             last_preview: None,
             activity: HashMap::new(),
+            missing_files: BTreeSet::new(),
             session: default_session("Default Session".to_string(), sample_rate),
             active_cue: Some((0, 0)),
             ui_events: VecDeque::new(),
@@ -833,10 +843,22 @@ impl AudioEngineHandle {
             let data = match done.result {
                 Ok(data) => Some(data),
                 Err(e) => {
-                    self.ui_events.push_back(UIEvent::ClipLoadFailed {
-                        path: done.path.clone(),
-                        error: e.to_string(),
-                    });
+                    // Audio for a bank's clips is only worth reporting if a clip still
+                    // wants it (a relink or a deletion may have come first).
+                    let wanted = match &target {
+                        PendingLoad::BankAudio { .. } => self
+                            .session
+                            .banks
+                            .values()
+                            .any(|b| b.uses_audio(&done.path)),
+                        _ => true,
+                    };
+                    if wanted {
+                        self.ui_events.push_back(UIEvent::ClipLoadFailed {
+                            path: done.path.clone(),
+                            error: e.to_string(),
+                        });
+                    }
                     None
                 }
             };
@@ -871,6 +893,17 @@ impl AudioEngineHandle {
                     _ => {}
                 },
                 PendingLoad::BankAudio { bank_id } => {
+                    // Missing only while a clip still uses it: a relink or a deletion may
+                    // have come first.
+                    let used = self
+                        .session
+                        .banks
+                        .values()
+                        .any(|b| b.uses_audio(&done.path));
+                    match &data {
+                        None if used => changed |= self.missing_files.insert(done.path.clone()),
+                        _ => changed |= self.missing_files.remove(&done.path),
+                    }
                     if let Some(data) = data
                         && let Some(bank) = self.session.get_bank_mut(bank_id)
                         && bank.is_loaded
@@ -1043,6 +1076,19 @@ impl AudioEngineHandle {
                     .and_then(|c| find_element_mut(c, element_id))
                 {
                     element.element_type = element_type;
+                }
+            }
+            EngineMessage::RelinkAudio { from, to } => {
+                let name = std::path::Path::new(&to)
+                    .file_name()
+                    .map_or_else(|| to.clone(), |n| n.to_string_lossy().into_owned());
+                for bank in self.session.banks.values_mut() {
+                    bank.relink_audio(&from, &to, &name);
+                }
+                self.missing_files.remove(&from);
+                let loaded: Vec<BankId> = self.session.loaded_banks().to_vec();
+                for bank_id in loaded {
+                    self.request_bank_audio(bank_id);
                 }
             }
             EngineMessage::RenameElementInCue {
@@ -1282,6 +1328,7 @@ impl AudioEngineHandle {
     /// A new session: stop, and forget loads aimed at the old one.
     fn restart(&mut self) -> bool {
         self.is_playing = false;
+        self.missing_files.clear();
         self.pending_loads
             .retain(|_, load| matches!(load, PendingLoad::Preview { .. }));
         // A session built elsewhere may have banks marked loaded whose clips lack audio.
@@ -1316,6 +1363,11 @@ impl AudioEngineHandle {
         info.can_undo = self.can_undo();
         info.can_redo = self.can_redo();
         info.modified = self.is_modified();
+        // Files no clip uses any more (deleted, relinked) are not missing.
+        let banks = &self.session.banks;
+        self.missing_files
+            .retain(|path| banks.values().any(|b| b.uses_audio(path)));
+        info.missing_files = self.missing_files.iter().cloned().collect();
         self.ui_events.push_back(UIEvent::SessionUpdated(info));
     }
 

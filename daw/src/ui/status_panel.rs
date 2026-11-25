@@ -135,6 +135,26 @@ impl StatusPanel {
                     )
                     .on_hover_text(reason);
                 }
+                let missing = state
+                    .session
+                    .as_ref()
+                    .map(|s| s.missing_files.clone())
+                    .unwrap_or_default();
+                if let Some(first) = missing.first() {
+                    ui.separator();
+                    ui.colored_label(
+                        egui::Color32::from_rgb(160, 0, 0),
+                        format!("⚠ {} file(s) missing", missing.len()),
+                    )
+                    .on_hover_text(missing.join("\n"));
+                    if ui
+                        .button("Locate…")
+                        .on_hover_text(format!("Find {first}; others in the same folder follow"))
+                        .clicked()
+                    {
+                        crate::handlers::commands::locate_missing(state, engine_handle, first);
+                    }
+                }
                 let loading = engine_handle.loads_in_progress();
                 if loading > 0 {
                     ui.separator();

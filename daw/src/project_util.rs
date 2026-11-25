@@ -238,18 +238,25 @@ pub fn build_session_from_project(
                     }
                     element.set_behavior_params(params);
                     for pclip in &pel.clips {
-                        match build_clip(&pclip.asset_path, scale(pclip.element_offset_samples)) {
-                            Ok(mut clip) => {
-                                clip.id = cue.next_clip_id();
-                                clip.element_id = element_id;
-                                clip.set_gain_db(pclip.gain_db.unwrap_or(0.0));
-                                element.add_clip(clip);
-                            }
-                            Err(e) => warnings.push(format!(
+                        let offset = scale(pclip.element_offset_samples);
+                        // A file that cannot be read keeps its clip as a silent placeholder,
+                        // so saving does not lose it and it can be relinked.
+                        let mut clip = build_clip(&pclip.asset_path, offset).unwrap_or_else(|e| {
+                            warnings.push(format!(
                                 "{} / {} / {}: {e}",
                                 pbank.name, pcue.name, pel.name
-                            )),
-                        }
+                            ));
+                            Clip::missing(
+                                &pclip.asset_path,
+                                &pclip.name,
+                                offset,
+                                scale(pclip.length_samples),
+                            )
+                        });
+                        clip.id = cue.next_clip_id();
+                        clip.element_id = element_id;
+                        clip.set_gain_db(pclip.gain_db.unwrap_or(0.0));
+                        element.add_clip(clip);
                     }
                     layer.add_element(element);
                 }
@@ -546,6 +553,40 @@ mod tests {
             5,
             "elements survive even if their audio is missing"
         );
+        // So do their clips, as silent placeholders that save back unchanged.
+        let originals: Vec<_> = project.session.banks[0].cues[0].layers[0]
+            .elements
+            .iter()
+            .flat_map(|e| e.clips.iter())
+            .map(|c| {
+                (
+                    c.asset_path.clone(),
+                    c.element_offset_samples,
+                    c.length_samples,
+                )
+            })
+            .collect();
+        let kept: Vec<_> = cue.layers[0]
+            .elements
+            .iter()
+            .flat_map(|e| e.clips.iter())
+            .map(|c| {
+                (
+                    c.asset_id.clone(),
+                    c.element_offset_samples,
+                    c.len_samples(),
+                )
+            })
+            .collect();
+        assert!(!kept.is_empty());
+        assert!(
+            cue.layers[0]
+                .elements
+                .iter()
+                .flat_map(|e| e.clips.iter())
+                .all(|c| c.data.is_none())
+        );
+        assert_eq!(kept, originals, "same rate here, so the same positions");
     }
 
     #[test]

@@ -1782,3 +1782,99 @@ fn question_mark_shows_the_shortcuts() {
     click(&mut harness, "?");
     harness.get_by_label("Set its gain");
 }
+
+// ---------- Missing audio ----------
+
+#[test]
+fn missing_files_are_shown_and_relinked_from_one_folder() {
+    let dir = temp_dir("relink");
+    for name in ["a.wav", "b.wav"] {
+        write_wav(&dir.join(name));
+    }
+    let mut harness = harness(app());
+    // Element 1 holds clips of two files that have moved.
+    let mut session = harness.state().engine.session().clone();
+    let target = session
+        .get_bank_mut(0)
+        .unwrap()
+        .get_cue_mut(0)
+        .unwrap()
+        .layers[0]
+        .elements
+        .iter_mut()
+        .find(|e| e.id == 1)
+        .unwrap();
+    for (offset, name) in [(0, "a.wav"), (SR as u64 / 2, "b.wav")] {
+        let mut clip = runtime::Clip::missing(format!("/gone/{name}"), name, offset, 4800);
+        clip.id = 10 + offset;
+        clip.element_id = 1;
+        target.add_clip(clip);
+    }
+    harness
+        .state_mut()
+        .engine
+        .replace_session(session, Some((0, 0)));
+    let missing = |harness: &Harness<'_, App>| {
+        harness
+            .state()
+            .state
+            .session
+            .as_ref()
+            .map_or(0, |s| s.missing_files.len())
+    };
+    let wait_for = |harness: &mut Harness<'_, App>, count: usize| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while missing(harness) != count || harness.state().engine.loads_in_progress() > 0 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "still {} missing",
+                missing(harness)
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            harness.run_steps(1);
+        }
+        harness.run_steps(1);
+    };
+    wait_for(&mut harness, 2);
+    harness.get_by_label("⚠ 2 file(s) missing");
+    assert_eq!(element(&harness, 1).clips.len(), 2, "the clips are kept");
+
+    // The clip menu offers to find it.
+    daw::ui::context_menu::ContextMenu::open(
+        &mut harness.state_mut().state,
+        egui::pos2(500.0, 400.0),
+        daw::state::MenuTarget::Clip { clip_id: 10 },
+    );
+    harness.run_steps(4);
+    harness.get_by_label("Locate File…");
+    press(&mut harness, Modifiers::NONE, Key::Escape);
+
+    // Found one: the other is in the same folder, and comes too.
+    let app = harness.state_mut();
+    daw::handlers::commands::relink(
+        &mut app.state,
+        &mut app.engine,
+        "/gone/a.wav",
+        &dir.join("a.wav"),
+    );
+    wait_for(&mut harness, 0);
+    let relinked = element(&harness, 1);
+    assert!(
+        relinked.clips.iter().all(|c| c.data.is_some()),
+        "their audio loaded"
+    );
+    assert!(
+        relinked
+            .clips
+            .iter()
+            .all(|c| c.asset_id.starts_with(&*dir.to_string_lossy())),
+        "both point into the folder"
+    );
+    let message = harness.state().state.status_message.clone().unwrap();
+    assert!(message.starts_with("Relinked 2 files"), "{message}");
+    assert!(harness.query_by_label("⚠ 2 file(s) missing").is_none());
+
+    press(&mut harness, Modifiers::COMMAND, Key::Z);
+    wait_for(&mut harness, 2);
+    let _ = std::fs::remove_dir_all(&dir);
+}

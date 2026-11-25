@@ -98,6 +98,26 @@ impl Clip {
         }
     }
 
+    /// A clip whose audio file could not be read: silent, keeping its place, length (at the
+    /// engine rate) and file path until the file is found (see `EngineMessage::RelinkAudio`).
+    pub fn missing(
+        asset_id: impl Into<String>,
+        name: impl Into<String>,
+        element_offset_samples: u64,
+        length_samples: u64,
+    ) -> Self {
+        Self {
+            id: 0,
+            element_id: 0,
+            asset_id: asset_id.into(),
+            name: name.into(),
+            data: None,
+            element_offset_samples,
+            gain: 1.0,
+            length_samples,
+        }
+    }
+
     /// Length of the clip on the timeline, in samples at the engine rate.
     pub fn len_samples(&self) -> u64 {
         self.length_samples

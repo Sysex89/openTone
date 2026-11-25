@@ -1644,3 +1644,141 @@ fn the_editor_shows_what_each_element_chose_and_steps_through_passes() {
     harness.get_by_label("Not played yet");
     assert_eq!(outlined_clips(&harness), 0);
 }
+
+// ---------- Polish ----------
+
+/// Type `text` into the number field labelled `label` and press Enter.
+fn type_number(harness: &mut Harness<'_, App>, label: &str, text: &str) {
+    harness
+        .get_by_role_and_label(egui::accesskit::Role::SpinButton, label)
+        .focus();
+    harness.run_steps(2);
+    press(harness, Modifiers::COMMAND, Key::A);
+    harness
+        .get_by_role_and_label(egui::accesskit::Role::SpinButton, label)
+        .type_text(text);
+    harness.run_steps(1);
+    press(harness, Modifiers::NONE, Key::Enter);
+}
+
+#[test]
+fn element_start_and_length_are_typed_in_the_inspector() {
+    let mut harness = harness(app());
+    harness.state_mut().state.select_element(1); // 1 s to 2 s
+    harness.run_steps(2);
+    type_number(&mut harness, "Start", "2.5");
+    assert_eq!(layout(&harness, 1).0, 5 * S / 2);
+    type_number(&mut harness, "Length", "0.25");
+    assert_eq!(layout(&harness, 1).1, S / 4);
+    type_number(&mut harness, "Length", "0");
+    assert_eq!(layout(&harness, 1).1, S / 100, "at least 10 ms");
+    assert_eq!(
+        harness.state().state.playhead_position,
+        0,
+        "Enter stayed in the field"
+    );
+}
+
+#[test]
+fn alt_dragging_a_clip_sets_its_gain_in_one_undo_step() {
+    let mut harness = drag_app(&[]);
+    let gain_db = |harness: &Harness<'_, App>| 20.0 * element(harness, 0).clips[0].gain.log10();
+    let from = timeline_pos(&harness, 0.05, KICK_LANE);
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::ALT,
+    };
+    harness.input_mut().events.extend([
+        egui::Event::ModifiersChanged(Modifiers::ALT),
+        egui::Event::PointerMoved(from),
+        button(from, true),
+    ]);
+    harness.run_steps(1);
+    // Up 50 px in steps, pausing longer than the undo merge window halfway.
+    for step in 1..=10 {
+        let pos = from - egui::vec2(0.0, 5.0 * step as f32);
+        harness
+            .input_mut()
+            .events
+            .push(egui::Event::PointerMoved(pos));
+        harness.run_steps(1);
+        if step == 5 {
+            assert!(
+                (gain_db(&harness) - 5.0).abs() < 0.01,
+                "follows the pointer"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1100));
+        }
+    }
+    harness.input_mut().events.extend([
+        button(from - egui::vec2(0.0, 50.0), false),
+        egui::Event::ModifiersChanged(Modifiers::NONE),
+    ]);
+    harness.run_steps(3);
+    assert!(
+        (gain_db(&harness) - 10.0).abs() < 0.01,
+        "{}",
+        gain_db(&harness)
+    );
+    assert_eq!(
+        layout(&harness, 0).2,
+        vec![(0, 0), (1, 0)],
+        "the clip did not move"
+    );
+
+    press(&mut harness, Modifiers::COMMAND, Key::Z);
+    assert_eq!(
+        element(&harness, 0).clips[0].gain,
+        1.0,
+        "one undo undoes the whole drag"
+    );
+}
+
+#[test]
+fn status_messages_expire() {
+    let mut harness = harness(app());
+    let message = |harness: &Harness<'_, App>| harness.state().state.status_message.clone();
+    harness.state_mut().state.status_message = Some("Saved song.rgxproj".into());
+    harness.run_steps(2);
+    harness.get_by_label("Saved song.rgxproj");
+    // The harness clock advances a quarter of a second per step.
+    harness.run_steps(4 * 7);
+    assert!(message(&harness).is_some(), "still up after 7 s");
+    // A new message restarts the clock.
+    harness.state_mut().state.status_message = Some("Imported 2 file(s)".into());
+    harness.run_steps(4 * 7);
+    assert!(message(&harness).is_some());
+    harness.run_steps(4 * 2);
+    assert_eq!(message(&harness), None, "gone after 8 s");
+    assert!(harness.query_by_label("Imported 2 file(s)").is_none());
+}
+
+#[test]
+fn question_mark_shows_the_shortcuts() {
+    let mut harness = harness(app());
+    press(&mut harness, Modifiers::SHIFT, Key::Questionmark);
+    harness.get_by_label("Alt+drag a clip up or down");
+    harness.get_by_label("Set its gain");
+    press(&mut harness, Modifiers::NONE, Key::Space);
+    assert!(
+        !harness.state().engine.is_playing(),
+        "other keys wait while it is open"
+    );
+    press(&mut harness, Modifiers::NONE, Key::Escape);
+    assert!(
+        harness.query_by_label("Set its gain").is_none(),
+        "Escape closes it"
+    );
+    press(&mut harness, Modifiers::SHIFT, Key::Questionmark);
+    press(&mut harness, Modifiers::SHIFT, Key::Questionmark);
+    assert!(
+        harness.query_by_label("Set its gain").is_none(),
+        "? toggles it"
+    );
+
+    // The status bar's button opens it too.
+    click(&mut harness, "?");
+    harness.get_by_label("Set its gain");
+}

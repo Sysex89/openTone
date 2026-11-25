@@ -45,8 +45,11 @@ pub struct DawState {
 
     /// Asset drops waiting for the engine to create the layer/element they go into.
     pub pending_drops: Vec<PendingDrop>,
-    /// Last user-facing error/warning, shown in the status bar.
+    /// Last user-facing message (saved, imported, an error), shown in the status bar for
+    /// [`crate::ui::status_panel::STATUS_SECONDS`].
     pub status_message: Option<String>,
+    /// The message on show and the egui time it appeared.
+    pub status_shown: Option<(String, f64)>,
     /// Why audio output is unavailable, if it is (the engine then runs silently).
     pub audio_output_error: Option<String>,
     /// A project whose audio is being loaded on a background thread.
@@ -56,6 +59,8 @@ pub struct DawState {
     /// What the current cue's elements are doing in playback, by element (idle ones left
     /// out). Copied from the engine every frame.
     pub element_activity: std::collections::HashMap<u64, runtime::ElementActivity>,
+    /// The shortcut list (`?`) is open.
+    pub shortcuts_open: bool,
     /// An action waiting for an answer to "save changes?".
     pub unsaved_prompt: Option<crate::ui::unsaved_prompt::GuardedAction>,
     /// The user chose to close the window without saving; let the close through.
@@ -127,6 +132,20 @@ pub struct InteractionState {
     pub dragging_element: Option<ElementDragState>,
     pub resizing_element: Option<ElementResizeState>,
     pub context_menu: Option<ContextMenuState>,
+    /// A clip's gain being set by Alt+dragging it.
+    pub gain_drag: Option<GainDragState>,
+}
+
+/// Alt+drag on a clip, setting its gain.
+#[derive(Debug, Clone, Copy)]
+pub struct GainDragState {
+    pub clip_id: u64,
+    /// Gain when the drag began, in dB.
+    pub start_db: f32,
+    /// Gain the drag has reached.
+    pub db: f32,
+    /// Gain last sent to the engine, if any yet.
+    pub sent_db: Option<f32>,
 }
 
 /// Clip drag and drop state
@@ -216,6 +235,7 @@ impl DawState {
                 dragging_element: None,
                 resizing_element: None,
                 context_menu: None,
+                gain_drag: None,
             },
             config: DawConfig::default(),
             theme: Theme::default(),
@@ -224,10 +244,12 @@ impl DawState {
             snap_interval_samples: (sample_rate as f32 * 0.1) as u64, // default 100ms
             pending_drops: Vec::new(),
             status_message: None,
+            status_shown: None,
             audio_output_error: None,
             pending_project: None,
             waveforms: Default::default(),
             element_activity: Default::default(),
+            shortcuts_open: false,
             unsaved_prompt: None,
             close_confirmed: false,
             window_title: String::new(),
@@ -277,6 +299,7 @@ impl DawState {
         self.interaction.dragging_element = None;
         self.interaction.resizing_element = None;
         self.interaction.context_menu = None;
+        self.interaction.gain_drag = None;
     }
 
     /// Add or update a bank

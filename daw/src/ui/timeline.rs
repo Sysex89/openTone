@@ -1,7 +1,8 @@
 use crate::{
     AudioEngineHandle,
     handlers::{drag_drop::DragDropHandler, selection::SelectionHandler},
-    state::{DawState, MenuTarget},
+    state::{DawState, GainDragState, MenuTarget},
+    ui::inspector::MIN_CLIP_GAIN_DB,
     ui::{context_menu::ContextMenu, timeline_navigation},
     utils::colors::*,
     utils::coordinates::*,
@@ -10,6 +11,9 @@ use crate::{
 use eframe::egui;
 use std::collections::HashMap;
 use std::sync::Arc;
+
+/// Decibels per pixel of vertical Alt+drag on a clip: 50 px for 10 dB.
+const GAIN_DB_PER_PIXEL: f32 = 0.2;
 
 /// Main timeline widget containing tracks, elements, and clips
 pub struct Timeline;
@@ -481,11 +485,13 @@ impl Timeline {
                 continue;
             }
 
-            let clip_response = ui.interact(
-                clip_rect,
-                ui.scope_id().with(clip.id),
-                egui::Sense::click_and_drag(),
-            );
+            let clip_response = ui
+                .interact(
+                    clip_rect,
+                    ui.scope_id().with(clip.id),
+                    egui::Sense::click_and_drag(),
+                )
+                .on_hover_text("Drag to move · Alt+drag up or down to set the gain");
 
             if clip_response.is_pointer_button_down_on() {
                 SelectionHandler::select_clip(state, clip.id);
@@ -496,7 +502,17 @@ impl Timeline {
                 ContextMenu::open(state, click_pos, MenuTarget::Clip { clip_id: clip.id });
             }
 
-            if clip_response.drag_started_by(egui::PointerButton::Primary) {
+            let alt_held = ui.input(|i| i.modifiers.alt);
+            if clip_response.drag_started_by(egui::PointerButton::Primary) && alt_held {
+                // Alt+drag sets the gain instead of moving the clip.
+                let start_db = clip.gain_db.max(MIN_CLIP_GAIN_DB);
+                state.interaction.gain_drag = Some(GainDragState {
+                    clip_id: clip.id,
+                    start_db,
+                    db: start_db,
+                    sent_db: None,
+                });
+            } else if clip_response.drag_started_by(egui::PointerButton::Primary) {
                 // From where the button went down (see the element drag above).
                 let pointer_pos = ui
                     .input(|i| i.pointer.press_origin().or(i.pointer.interact_pos()))
@@ -550,6 +566,29 @@ impl Timeline {
                 egui::StrokeKind::Middle,
             );
 
+            // While Alt+dragging its gain: follow the pointer up and down, and show the value.
+            if let Some(drag) = &mut state.interaction.gain_drag
+                && drag.clip_id == clip.id
+            {
+                if let (Some(origin), Some(now)) =
+                    ui.input(|i| (i.pointer.press_origin(), i.pointer.interact_pos()))
+                {
+                    let db = drag.start_db - (now.y - origin.y) * GAIN_DB_PER_PIXEL;
+                    // In tenths of a decibel.
+                    drag.db = (db.clamp(MIN_CLIP_GAIN_DB, runtime::handle::MAX_CLIP_GAIN_DB)
+                        * 10.0)
+                        .round()
+                        / 10.0;
+                }
+                ui.painter().text(
+                    egui::pos2(clip_rect.max.x + 4.0, clip_rect.center().y),
+                    egui::Align2::LEFT_CENTER,
+                    format!("{:+.1} dB", drag.db),
+                    egui::FontId::proportional(12.0),
+                    state.theme.clip_playing_stroke,
+                );
+            }
+
             ui.painter().text(
                 clip_rect.min + egui::vec2(5.0, 5.0),
                 egui::Align2::LEFT_TOP,
@@ -558,6 +597,25 @@ impl Timeline {
                 state.theme.clip_text,
             );
         }
+    }
+
+    /// Send the gain an Alt+drag has reached, if it changed. Every change after the first
+    /// joins the first's undo step, so the whole drag undoes at once.
+    fn send_gain_drag(state: &mut DawState, engine: &mut AudioEngineHandle) {
+        let Some(drag) = &mut state.interaction.gain_drag else {
+            return;
+        };
+        if drag.sent_db == Some(drag.db) || (drag.sent_db.is_none() && drag.db == drag.start_db) {
+            return;
+        }
+        if drag.sent_db.is_some() {
+            engine.continue_undo_step();
+        }
+        engine.send(runtime::EngineMessage::SetClipGain {
+            clip_id: drag.clip_id,
+            gain_db: drag.db,
+        });
+        drag.sent_db = Some(drag.db);
     }
 
     /// The clip's audio as one vertical min/max line per pixel column, scaled by its gain,
@@ -619,8 +677,11 @@ impl Timeline {
         if let Some(pointer_pos) = ui.input(|i| i.pointer.interact_pos()) {
             DragDropHandler::draw_drag_preview(state, ui, pointer_pos, timeline_rect);
 
+            Self::send_gain_drag(state, engine_handle);
+
             // Complete drag or resize on mouse release
             if ui.input(|i| i.pointer.any_released()) {
+                state.interaction.gain_drag = None;
                 if state.interaction.dragging_clip.is_some() {
                     DragDropHandler::complete_clip_drag(
                         state,

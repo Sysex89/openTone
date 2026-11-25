@@ -14,8 +14,25 @@ use runtime::EngineMessage;
 use std::fs;
 use std::path::PathBuf;
 
+/// How long a status message stays, in seconds.
+pub const STATUS_SECONDS: f64 = 8.0;
+
 /// Status panel showing selected item and playhead position
 pub struct StatusPanel;
+
+/// Note when the status message appeared, and clear it once it has been up long enough.
+fn expire_status(state: &mut DawState, now: f64) {
+    match (&state.status_message, &state.status_shown) {
+        (Some(message), Some((shown, since))) if message == shown => {
+            if now - since >= STATUS_SECONDS {
+                state.status_message = None;
+                state.status_shown = None;
+            }
+        }
+        (Some(message), _) => state.status_shown = Some((message.clone(), now)),
+        (None, _) => state.status_shown = None,
+    }
+}
 
 impl StatusPanel {
     pub fn show(
@@ -24,6 +41,7 @@ impl StatusPanel {
         parent: &mut egui::Ui,
     ) {
         let ctx = &parent.ctx().clone();
+        expire_status(state, ctx.input(|i| i.time));
         egui::Panel::bottom("status_panel").show(parent, |ui| {
             ui.horizontal(|ui| {
                 // Show selected item
@@ -89,6 +107,9 @@ impl StatusPanel {
                     .clicked()
                 {
                     engine_handle.send(EngineMessage::Redo);
+                }
+                if ui.button("?").on_hover_text("Shortcuts (?)").clicked() {
+                    state.shortcuts_open = true;
                 }
                 ui.separator();
                 ui.checkbox(&mut state.snap_enabled, "Snap");

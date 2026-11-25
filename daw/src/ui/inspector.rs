@@ -8,7 +8,7 @@ use file_format::project::model::{
 use runtime::{ClipInfo, ElementInfo, ElementType, EngineMessage};
 
 /// Lowest clip gain the gain control reaches, in decibels.
-const MIN_CLIP_GAIN_DB: f32 = -60.0;
+pub const MIN_CLIP_GAIN_DB: f32 = -60.0;
 
 /// Side panel editing what is selected: an element's behavior settings (crossfade curve,
 /// conditional rules) or a clip's gain. Also lists the engine parameters the session's rules
@@ -144,6 +144,7 @@ fn element_section(
             });
         }
     });
+    timing_fields(ui, engine, state, (bank_id, cue_id), element);
     let mut element_type = element.element_type;
     egui::ComboBox::from_label("Type")
         .selected_text(element_type.name())
@@ -506,6 +507,52 @@ fn parameters_section(ui: &mut egui::Ui, engine: &mut AudioEngineHandle, state: 
                 engine.set_parameter(name, value);
             }
             ui.label(name);
+        });
+    }
+}
+
+/// Shortest element the timing fields allow, in seconds.
+const MIN_ELEMENT_SECONDS: f64 = 0.01;
+
+/// The element's start and length in seconds, editable. Dragging a field moves the element
+/// continuously, as one undo step.
+fn timing_fields(
+    ui: &mut egui::Ui,
+    engine: &mut AudioEngineHandle,
+    state: &DawState,
+    (bank_id, cue_id): (u64, u64),
+    element: &ElementInfo,
+) {
+    let rate = state.sample_rate as f64;
+    let mut start = element.start_time_samples as f64 / rate;
+    let mut length = element.duration_samples as f64 / rate;
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        for (name, value, min) in [
+            ("Start", &mut start, 0.0),
+            ("Length", &mut length, MIN_ELEMENT_SECONDS),
+        ] {
+            let label = ui.label(name);
+            changed |= ui
+                .add(
+                    egui::DragValue::new(value)
+                        .range(min..=f64::MAX)
+                        .speed(0.01)
+                        .max_decimals(3)
+                        .suffix(" s"),
+                )
+                .labelled_by(label.id)
+                .changed();
+        }
+    });
+    if changed {
+        engine.send(EngineMessage::MoveElementInCue {
+            bank_id,
+            cue_id,
+            element_id: element.id,
+            new_layer_id: element.layer_id,
+            new_start_time_samples: (start * rate).round() as u64,
+            new_duration_samples: ((length * rate).round() as u64).max(1),
         });
     }
 }

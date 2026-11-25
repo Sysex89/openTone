@@ -51,8 +51,15 @@ pub fn draw_ui(state: &mut DawState, engine_handle: &mut AudioEngineHandle, ui: 
     update_waveforms(state, engine_handle);
     update_activity(state, engine_handle);
     update_window_title(state, ctx);
-    // While "save changes?" is open, keys belong to it.
-    if state.unsaved_prompt.is_none() {
+    // While "save changes?" is open, keys belong to it; while the shortcut list is, only `?`
+    // and Escape (to close it) do anything.
+    if state.unsaved_prompt.is_none()
+        && !text_field_focused(ctx)
+        && take_key_press(ctx, egui::Modifiers::NONE, egui::Key::Questionmark)
+    {
+        state.shortcuts_open = !state.shortcuts_open;
+    }
+    if state.unsaved_prompt.is_none() && !state.shortcuts_open {
         handle_shortcuts(state, engine_handle, ctx);
     }
 
@@ -63,6 +70,7 @@ pub fn draw_ui(state: &mut DawState, engine_handle: &mut AudioEngineHandle, ui: 
     Inspector::show(state, engine_handle, ui);
     ContextMenu::show(state, engine_handle, ctx);
     unsaved_prompt::show(state, engine_handle, ctx);
+    crate::ui::shortcuts::show(state, ctx);
 
     // Main content area
     egui::CentralPanel::default().show(ui, |ui| {

@@ -27,10 +27,3 @@ a behavior); an element holds *clips* (placed audio).
       parameters getting a definition (ISSUES.md, "Engine parameters have no definition").
 - [ ] **Loop range by dragging on the ruler**, and "set loop to selection". The range is
       set by Alt-clicking near an end or through two number fields.
-
-## Polish
-
-- [ ] Element start and duration as editable numbers in the inspector.
-- [ ] Clip gain by dragging on the clip.
-- [ ] Status messages that expire; the last one stays until replaced.
-- [ ] A shortcut overlay (`?`).

@@ -18,7 +18,6 @@ use crate::{
 pub struct DawApp {
     engine_handle: AudioEngineHandle,
     state: DawState,
-    applied_windows95_style: bool,
 }
 
 impl DawApp {
@@ -29,7 +28,7 @@ impl DawApp {
         // Apply Windows 95 style visuals once at startup
         apply_windows95_style(&cc.egui_ctx, &state.theme);
 
-        Self { engine_handle, state, applied_windows95_style: true }
+        Self { engine_handle, state }
     }
 }
 

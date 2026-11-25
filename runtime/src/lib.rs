@@ -12,7 +12,6 @@ pub mod bank;
 pub mod cue;
 pub mod layer;
 pub mod element;
-pub mod clip;
 
 use engine::{AudioEngine, Garbage, UIEvent};
 use asset_manager::AssetManager;
@@ -27,7 +26,6 @@ pub use bank::{Bank, BankId, LoadPriority, BankCategory, BankInfo};
 pub use cue::{Cue, CueId, PlaybackState, TriggerParameters, CueInfo};
 pub use layer::{Layer, LayerId, LayerInfo};
 pub use element::{ElementType, ElementInfo, ClipInfo};
-pub use clip::{Clip, ClipId};
 
 /// Sample rate used when no audio output device is available.
 pub const DEFAULT_SAMPLE_RATE: u32 = 48_000;

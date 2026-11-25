@@ -672,8 +672,7 @@ impl Element {
                         return true;
                     }
                 } else if total > 0.0 {
-                    for i in 0..self.active_mix_len as usize {
-                        let (_, ref mut w) = self.active_mix[i];
+                    for (_, w) in &mut self.active_mix[..self.active_mix_len as usize] {
                         *w /= total;
                     }
                     return true;

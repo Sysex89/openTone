@@ -102,8 +102,8 @@ fn wav_files_in(dir: &Path) -> Vec<PathBuf> {
 pub struct AssetBrowser;
 
 impl AssetBrowser {
-    pub fn show(state: &mut DawState, ctx: &egui::Context) {
-        egui::SidePanel::left("side_panel").show(ctx, |ui| {
+    pub fn show(state: &mut DawState, ui: &mut egui::Ui) {
+        egui::Panel::left("side_panel").show(ui, |ui| {
             ui.heading("Assets");
 
             // Import File button (WAV is the only format the engine can decode)
@@ -136,7 +136,7 @@ impl AssetBrowser {
                     let file_name = asset_id.split(['/', '\\']).next_back().unwrap_or("");
                     let label_text = file_name.trim_end_matches(".wav");
 
-                    let item_id = ui.id().with(asset_id);
+                    let item_id = ui.scope_id().with(asset_id);
                     let response = ui
                         .dnd_drag_source(item_id, Arc::new(asset_id.clone()), |ui| {
                             Self::draw_asset_item(ui, asset_id, label_text, state)
@@ -159,7 +159,7 @@ impl AssetBrowser {
                 .raw
                 .dropped_files
                 .iter()
-                .filter_map(|f| f.path.clone())
+                .map(|f| f.path().to_path_buf())
                 .collect::<Vec<_>>();
             (!i.raw.hovered_files.is_empty(), paths)
         });
@@ -170,9 +170,9 @@ impl AssetBrowser {
         if hovering {
             let painter = ctx.layer_painter(egui::LayerId::new(
                 egui::Order::Foreground,
-                egui::Id::new("file_drop_overlay"),
+                egui::Id::unique("file_drop_overlay"),
             ));
-            let screen = ctx.screen_rect();
+            let screen = ctx.viewport_rect();
             painter.rect_filled(screen, 0.0, egui::Color32::from_black_alpha(140));
             painter.text(
                 screen.center(),

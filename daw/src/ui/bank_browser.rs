@@ -20,11 +20,12 @@ pub struct BankBrowserState {
 pub struct BankBrowser;
 
 impl BankBrowser {
-    pub fn show(state: &mut DawState, engine: &mut AudioEngineHandle, ctx: &egui::Context) {
-        egui::SidePanel::left("bank_browser")
-            .default_width(250.0)
+    pub fn show(state: &mut DawState, engine: &mut AudioEngineHandle, parent: &mut egui::Ui) {
+        let ctx = &parent.ctx().clone();
+        egui::Panel::left("bank_browser")
+            .default_size(250.0)
             .resizable(true)
-            .show(ctx, |ui| {
+            .show(parent, |ui| {
                 ui.heading("Banks");
                 let mut export_bank: Option<BankId> = None;
 
@@ -81,7 +82,15 @@ impl BankBrowser {
                             } else {
                                 egui::Color32::GRAY
                             };
-                            ui.colored_label(status_color, "●");
+                            // Painted, not a "●" glyph: the bundled fonts have none.
+                            let (dot, dot_response) = ui
+                                .allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+                            ui.painter().circle_filled(dot.center(), 4.0, status_color);
+                            dot_response.on_hover_text(if is_loaded {
+                                "Audio loaded"
+                            } else {
+                                "Audio not loaded"
+                            });
 
                             // Bank name - clickable to select
                             let bank_text = if is_current {

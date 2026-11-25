@@ -16,11 +16,11 @@ const MIN_CLIP_GAIN_DB: f32 = -60.0;
 pub struct Inspector;
 
 impl Inspector {
-    pub fn show(state: &mut DawState, engine: &mut AudioEngineHandle, ctx: &egui::Context) {
-        egui::SidePanel::right("inspector")
-            .default_width(280.0)
+    pub fn show(state: &mut DawState, engine: &mut AudioEngineHandle, parent: &mut egui::Ui) {
+        egui::Panel::right("inspector")
+            .default_size(280.0)
             .resizable(true)
-            .show(ctx, |ui| {
+            .show(parent, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     ui.heading("Inspector");
                     let (Some(bank_id), Some(cue_id)) =
@@ -111,7 +111,7 @@ fn element_section(
     ui.strong(format!("Element: {}", element.name));
     ui.horizontal(|ui| {
         let label = ui.label("Name");
-        let id = egui::Id::new(("element_name", bank_id, cue_id, element.id));
+        let id = egui::Id::unique(("element_name", bank_id, cue_id, element.id));
         let (field, renamed) = name_field(ui, id, &element.name, 180.0);
         field.labelled_by(label.id);
         if let Some(new_name) = renamed {

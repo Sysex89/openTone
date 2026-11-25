@@ -27,7 +27,7 @@ impl ContextMenu {
             return;
         }
         let mut close = false;
-        let response = egui::Area::new(egui::Id::new("context_menu"))
+        let response = egui::Area::new(egui::Id::unique("context_menu"))
             .fixed_pos(menu.position)
             .order(egui::Order::Foreground)
             .interactable(true)

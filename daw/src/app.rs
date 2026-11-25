@@ -32,16 +32,18 @@ impl DawApp {
 }
 
 impl eframe::App for DawApp {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        draw_ui(&mut self.state, &mut self.engine_handle, ctx);
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        draw_ui(&mut self.state, &mut self.engine_handle, ui);
 
         // Request repaint to keep playhead updated
-        ctx.request_repaint();
+        ui.ctx().request_repaint();
     }
 }
 
-/// One frame of the editor: take in engine events, handle shortcuts, draw every panel.
-pub fn draw_ui(state: &mut DawState, engine_handle: &mut AudioEngineHandle, ctx: &egui::Context) {
+/// One frame of the editor in the window's root `ui`: take in engine events, handle
+/// shortcuts, draw every panel.
+pub fn draw_ui(state: &mut DawState, engine_handle: &mut AudioEngineHandle, ui: &mut egui::Ui) {
+    let ctx = &ui.ctx().clone();
     // Handle events from the audio engine
     handle_engine_events(state, engine_handle);
     unsaved_prompt::intercept_close(state, engine_handle, ctx);
@@ -53,15 +55,15 @@ pub fn draw_ui(state: &mut DawState, engine_handle: &mut AudioEngineHandle, ctx:
     }
 
     // Show UI components
-    StatusPanel::show(state, engine_handle, ctx);
-    BankBrowser::show(state, engine_handle, ctx);
-    AssetBrowser::show(state, ctx);
-    Inspector::show(state, engine_handle, ctx);
+    StatusPanel::show(state, engine_handle, ui);
+    BankBrowser::show(state, engine_handle, ui);
+    AssetBrowser::show(state, ui);
+    Inspector::show(state, engine_handle, ui);
     ContextMenu::show(state, engine_handle, ctx);
     unsaved_prompt::show(state, engine_handle, ctx);
 
     // Main content area
-    egui::CentralPanel::default().show(ctx, |ui| {
+    egui::CentralPanel::default().show(ui, |ui| {
         // Transport controls
         TransportControls::show(state, engine_handle, ui);
         LayerMixer::show(state, engine_handle, ui);
@@ -163,7 +165,7 @@ fn take_key_press(ctx: &egui::Context, modifiers: egui::Modifiers, key: egui::Ke
 /// Apply a Windows95 inspired egui style (three-tone greys, inset/outset look)
 fn apply_windows95_style(ctx: &egui::Context, theme: &crate::config::Theme) {
     use egui::{Stroke, Visuals, style::Selection};
-    let mut style = (*ctx.style()).clone();
+    let mut style = (*ctx.global_style()).clone();
 
     // Base greys
     let light = egui::Color32::from_rgb(240, 240, 240); // button highlight
@@ -172,7 +174,6 @@ fn apply_windows95_style(ctx: &egui::Context, theme: &crate::config::Theme) {
     let darker = egui::Color32::from_rgb(64, 64, 64); // deep shadow
 
     let mut visuals = Visuals::light();
-    visuals.override_text_color = Some(egui::Color32::BLACK);
     visuals.panel_fill = mid; // background panels
     visuals.window_fill = mid;
     visuals.widgets.noninteractive.bg_fill = mid;
@@ -180,8 +181,17 @@ fn apply_windows95_style(ctx: &egui::Context, theme: &crate::config::Theme) {
     visuals.widgets.hovered.bg_fill = egui::Color32::from_rgb(222, 219, 214);
     visuals.widgets.active.bg_fill = egui::Color32::from_rgb(200, 197, 192);
     visuals.widgets.open.bg_fill = visuals.widgets.active.bg_fill;
-    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, egui::Color32::BLACK);
-    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, egui::Color32::BLACK);
+    // Black text in every state. Not through `override_text_color`: that would also win over
+    // `selection.stroke`, leaving selected (navy) toggles and labels with black text.
+    for widget in [
+        &mut visuals.widgets.noninteractive,
+        &mut visuals.widgets.inactive,
+        &mut visuals.widgets.hovered,
+        &mut visuals.widgets.active,
+        &mut visuals.widgets.open,
+    ] {
+        widget.fg_stroke = Stroke::new(1.0_f32, egui::Color32::BLACK);
+    }
     visuals.window_stroke = Stroke::new(1.0_f32, dark);
     visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, dark);
     visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, darker);
@@ -204,5 +214,7 @@ fn apply_windows95_style(ctx: &egui::Context, theme: &crate::config::Theme) {
     style.spacing.window_margin.top = 6;
     style.spacing.window_margin.bottom = 6;
     style.visuals.indent_has_left_vline = false; // cleaner retro look
-    ctx.set_style(style);
+    // The same look whichever theme the system asks for.
+    ctx.set_style_of(egui::Theme::Light, style.clone());
+    ctx.set_style_of(egui::Theme::Dark, style);
 }

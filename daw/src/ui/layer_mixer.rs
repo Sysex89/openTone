@@ -35,7 +35,7 @@ impl LayerMixer {
                         (layer.volume, layer.pan, layer.mute, layer.solo);
                     let mut changed = false;
                     ui.horizontal(|ui| {
-                        let id = egui::Id::new(("layer_name", bank_id, cue_id, layer.id));
+                        let id = egui::Id::unique(("layer_name", bank_id, cue_id, layer.id));
                         let (field, renamed) = name_field(ui, id, &layer.name, 90.0);
                         field.on_hover_text("Track name");
                         if let Some(new_name) = renamed {

@@ -66,7 +66,7 @@ pub fn show(state: &mut DawState, engine: &mut AudioEngineHandle, ctx: &egui::Co
     };
     let name = project_name(state);
     let mut answer = None;
-    let modal = egui::Modal::new(egui::Id::new("unsaved_prompt")).show(ctx, |ui| {
+    let modal = egui::Modal::new(egui::Id::unique("unsaved_prompt")).show(ctx, |ui| {
         ui.set_max_width(360.0);
         ui.heading("Unsaved changes");
         ui.label(format!(

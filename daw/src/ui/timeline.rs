@@ -122,7 +122,7 @@ impl Timeline {
 
         let ruler_response = ui.interact(
             ruler_rect,
-            ui.id().with("ruler"),
+            ui.scope_id().with("ruler"),
             egui::Sense::click_and_drag(),
         );
 
@@ -260,7 +260,7 @@ impl Timeline {
             // Handle right-click on track
             let track_response = ui.interact(
                 track_rect,
-                ui.id().with(("track", track_data.id)),
+                ui.scope_id().with(("track", track_data.id)),
                 egui::Sense::click(),
             );
             if track_response.clicked_by(egui::PointerButton::Secondary)
@@ -298,7 +298,7 @@ impl Timeline {
 
             let element_response = ui.interact(
                 element_rect,
-                ui.id().with(("element", element.id)),
+                ui.scope_id().with(("element", element.id)),
                 egui::Sense::click_and_drag(),
             );
 
@@ -462,7 +462,7 @@ impl Timeline {
 
             let clip_response = ui.interact(
                 clip_rect,
-                ui.id().with(clip.id),
+                ui.scope_id().with(clip.id),
                 egui::Sense::click_and_drag(),
             );
 
@@ -713,31 +713,34 @@ impl Timeline {
                 if start_handle.contains(pos) {
                     ui.memory_mut(|m| {
                         m.data
-                            .insert_temp::<bool>(ui.id().with("loop_drag_start"), true)
+                            .insert_temp::<bool>(ui.scope_id().with("loop_drag_start"), true)
                     });
                 }
                 if end_handle.contains(pos) {
                     ui.memory_mut(|m| {
                         m.data
-                            .insert_temp::<bool>(ui.id().with("loop_drag_end"), true)
+                            .insert_temp::<bool>(ui.scope_id().with("loop_drag_end"), true)
                     });
                 }
             }
             if pointer.any_released() {
                 ui.memory_mut(|m| {
-                    m.data.remove::<bool>(ui.id().with("loop_drag_start"));
-                    m.data.remove::<bool>(ui.id().with("loop_drag_end"));
+                    m.data.remove::<bool>(ui.scope_id().with("loop_drag_start"));
+                    m.data.remove::<bool>(ui.scope_id().with("loop_drag_end"));
                 });
             }
             let dragging_start = ui
-                .memory(|m| m.data.get_temp::<bool>(ui.id().with("loop_drag_start")))
+                .memory(|m| {
+                    m.data
+                        .get_temp::<bool>(ui.scope_id().with("loop_drag_start"))
+                })
                 .unwrap_or(false);
             let dragging_end = ui
-                .memory(|m| m.data.get_temp::<bool>(ui.id().with("loop_drag_end")))
+                .memory(|m| m.data.get_temp::<bool>(ui.scope_id().with("loop_drag_end")))
                 .unwrap_or(false);
             if dragging_start || dragging_end {
                 // Track last pointer x in memory to compute delta manually
-                let last_x_id = ui.id().with("loop_last_pointer_x");
+                let last_x_id = ui.scope_id().with("loop_last_pointer_x");
                 let current_x = pos.x;
                 let last_x_opt = ui.memory(|m| m.data.get_temp::<f32>(last_x_id));
                 if let Some(last_x) = last_x_opt
@@ -776,7 +779,8 @@ impl Timeline {
             } else {
                 // Clear last pointer when not dragging
                 ui.memory_mut(|m| {
-                    m.data.remove::<f32>(ui.id().with("loop_last_pointer_x"));
+                    m.data
+                        .remove::<f32>(ui.scope_id().with("loop_last_pointer_x"));
                 });
             }
             // Alt click fallback

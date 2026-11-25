@@ -63,8 +63,8 @@ fn app() -> App {
 fn harness(app: App) -> Harness<'static, App> {
     let mut harness = Harness::builder()
         .with_size(egui::vec2(1600.0, 1000.0))
-        .build_state(
-            |ctx, app: &mut App| draw_ui(&mut app.state, &mut app.engine, ctx),
+        .build_ui_state(
+            |ui, app: &mut App| draw_ui(&mut app.state, &mut app.engine, ui),
             app,
         );
     harness.run_steps(3);
@@ -777,7 +777,7 @@ fn tracks_are_renamed_reordered_and_deleted() {
     assert!(
         harness
             .ctx
-            .fonts(|f| f.has_glyphs(&egui::FontId::proportional(14.0), "⬆⬇🗑"))
+            .fonts_mut(|f| f.has_glyphs(&egui::FontId::proportional(14.0), "⬆⬇🗑"))
     );
 
     // Reorder: the first track cannot go up, the last cannot go down.
@@ -831,15 +831,15 @@ fn wheel_with(
         .events
         .push(egui::Event::PointerMoved(pos));
     harness.run_steps(1);
-    harness.input_mut().modifiers = modifiers;
     harness.input_mut().events.push(egui::Event::MouseWheel {
         unit,
         delta,
         modifiers,
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
     });
-    harness.run_steps(1);
-    harness.input_mut().modifiers = Modifiers::NONE;
-    harness.run_steps(1);
+    // egui spreads a notch over about 0.1 s of frames; let it arrive in full.
+    harness.run_steps(30);
 }
 
 #[test]
@@ -900,6 +900,12 @@ fn the_wheel_zooms_a_step_at_a_time_around_the_pointer() {
 #[test]
 fn shift_wheel_and_sideways_swipes_scroll_through_time() {
     let mut harness = harness(app());
+    // The movement arrives over several frames in fractions of a pixel: allow a few samples.
+    let assert_view = |harness: &Harness<'_, App>, expected: i64| {
+        let (zoom, offset) = viewport(harness);
+        assert_eq!(zoom, 100.0, "no zooming");
+        assert!((offset - expected).abs() <= 10, "{offset} vs {expected}");
+    };
     // Shift+wheel down: later in time by one notch (40 points at 100 px/s).
     wheel_with(
         &mut harness,
@@ -908,7 +914,7 @@ fn shift_wheel_and_sideways_swipes_scroll_through_time() {
         egui::vec2(0.0, -1.0),
         Modifiers::SHIFT,
     );
-    assert_eq!(viewport(&harness), (100.0, 40 * SR as i64 / 100));
+    assert_view(&harness, 40 * SR as i64 / 100);
     // A two-finger swipe to the left: later by 30 points, without zooming.
     wheel(
         &mut harness,
@@ -916,7 +922,7 @@ fn shift_wheel_and_sideways_swipes_scroll_through_time() {
         egui::MouseWheelUnit::Point,
         egui::vec2(-30.0, 0.0),
     );
-    assert_eq!(viewport(&harness), (100.0, 70 * SR as i64 / 100));
+    assert_view(&harness, 70 * SR as i64 / 100);
     // Not before the start.
     wheel(
         &mut harness,
@@ -1021,6 +1027,8 @@ fn middle_dragging_pans_and_the_timeline_area_is_where_it_is_drawn() {
             unit: egui::MouseWheelUnit::Line,
             delta: egui::vec2(0.0, 1.0),
             modifiers: Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
         },
     ]);
     harness.run_steps(2);
@@ -1055,7 +1063,8 @@ fn right_click(harness: &mut Harness<'_, App>, pos: egui::Pos2) {
     harness.input_mut().events.push(button(true));
     harness.run_steps(1);
     harness.input_mut().events.push(button(false));
-    harness.run_steps(2);
+    // A new menu (an egui Area) is invisible for its first frames while it sizes itself.
+    harness.run_steps(4);
 }
 
 fn elements_on_first_track(harness: &Harness<'_, App>) -> Vec<(String, u64, u64)> {
@@ -1205,6 +1214,19 @@ fn the_ruler_menu_sets_the_loop_without_moving_the_playhead() {
 
 // ---------- Files dropped from the file manager ----------
 
+/// A file dropped from the file manager, as the native backend reports one.
+#[derive(Debug)]
+struct DroppedPath(std::path::PathBuf);
+
+impl egui::DroppedFile for DroppedPath {
+    fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+    fn bytes(&self) -> Result<Vec<u8>, String> {
+        std::fs::read(&self.0).map_err(|e| e.to_string())
+    }
+}
+
 fn write_wav(path: &std::path::Path) {
     let spec = hound::WavSpec {
         channels: 1,
@@ -1237,13 +1259,11 @@ fn files_and_folders_dropped_on_the_window_are_imported() {
 
     let mut harness = harness(app());
     let drop = |harness: &mut Harness<'_, App>, paths: &[&std::path::Path]| {
-        harness
-            .input_mut()
-            .dropped_files
-            .extend(paths.iter().map(|p| egui::DroppedFile {
-                path: Some(p.to_path_buf()),
-                ..Default::default()
-            }));
+        harness.input_mut().dropped_files.extend(
+            paths
+                .iter()
+                .map(|p| Arc::new(DroppedPath(p.to_path_buf())) as egui::DroppedFileHandle),
+        );
         harness.run_steps(2);
     };
     drop(&mut harness, &[&loose, &not_audio, &folder]);

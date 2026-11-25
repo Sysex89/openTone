@@ -4,8 +4,9 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-egui = "0.32.1"
-eframe = "0.32.1"
+# The emoji used in labels (📁, 🎵, 🗑, ...) come from these fonts; egui leaves them out by default.
+egui = { version = "0.37.0", features = ["monochrome_emoji_fonts"] }
+eframe = "0.37.0"
 runtime = { path = "../runtime" }
 file_format = { path = "../file_format" }
 anyhow = "1.0"
@@ -14,7 +15,7 @@ serde_json = "1"
 image = { version = "0.25", default-features = false, features = ["png"] }
 hound = "3"
 [dev-dependencies]
-egui_kittest = "=0.32.1"
+egui_kittest = "0.37.0"
 
 # For `with_x11` (see `platform::X11_ENV`); the same winit eframe uses.
 [target.'cfg(target_os = "linux")'.dependencies]

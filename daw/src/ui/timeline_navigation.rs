@@ -4,8 +4,8 @@ use crate::state::DawState;
 use crate::utils::coordinates::pixels_to_samples;
 use eframe::egui;
 
-/// Zoom per point of vertical wheel movement: one mouse-wheel notch (40 points in egui) zooms
-/// by about 10%, and a touchpad's small steps zoom smoothly.
+/// Zoom per point of vertical wheel movement: one mouse-wheel notch (40 points in egui, spread
+/// over a few frames) zooms by about 10% in all, and a touchpad's small steps zoom smoothly.
 const WHEEL_ZOOM_PER_POINT: f32 = 0.0025;
 
 /// Share of the visible width left before the playhead when the view turns the page.
@@ -26,19 +26,14 @@ pub fn handle_scroll_and_zoom(state: &mut DawState, ui: &egui::Ui, response: &eg
     let Some(pointer) = ui.input(|i| i.pointer.hover_pos()) else {
         return;
     };
-    let (scroll, zoom_delta, command) =
-        ui.input(|i| (i.raw_scroll_delta, i.zoom_delta(), i.modifiers.command));
-    // With Ctrl held egui reports the wheel as zoom (`zoom_delta`); it is in the raw scroll
-    // delta too, so take it from one place only.
-    let factor = if command || zoom_delta != 1.0 {
-        zoom_delta
-    } else {
-        (scroll.y * WHEEL_ZOOM_PER_POINT).exp()
-    };
+    // egui spreads a wheel notch over a few frames (`smooth_scroll_delta`), turns Shift+wheel
+    // into horizontal movement, and reports Ctrl+wheel and pinching as `zoom_delta` instead.
+    let (scroll, zoom_delta) = ui.input(|i| (i.smooth_scroll_delta, i.zoom_delta()));
+    let factor = zoom_delta * (scroll.y * WHEEL_ZOOM_PER_POINT).exp();
     if factor != 1.0 {
         zoom_around(state, pointer.x - response.rect.min.x, factor);
     }
-    if !command && scroll.x != 0.0 {
+    if scroll.x != 0.0 {
         scroll_by_pixels(state, -scroll.x);
     }
     clamp_offset(state);

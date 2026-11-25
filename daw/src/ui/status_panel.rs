@@ -21,9 +21,10 @@ impl StatusPanel {
     pub fn show(
         state: &mut DawState,
         engine_handle: &mut runtime::AudioEngineHandle,
-        ctx: &egui::Context,
+        parent: &mut egui::Ui,
     ) {
-        egui::TopBottomPanel::bottom("status_panel").show(ctx, |ui| {
+        let ctx = &parent.ctx().clone();
+        egui::Panel::bottom("status_panel").show(parent, |ui| {
             ui.horizontal(|ui| {
                 // Show selected item
                 ui.label(state.get_selected_path());

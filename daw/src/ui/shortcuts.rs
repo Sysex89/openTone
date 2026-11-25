@@ -55,7 +55,7 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
         &[
             ("Drag an asset onto a track", "Place it there"),
             ("Drop files or folders on the window", "Add them to Assets"),
-            ("▶ beside an asset", "Listen to it"),
+            ("The play button beside an asset", "Listen to it"),
         ],
     ),
 ];

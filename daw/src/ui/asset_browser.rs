@@ -1,5 +1,6 @@
 use crate::handlers::selection::SelectionHandler;
 use crate::state::DawState;
+use crate::ui::icons::Icon;
 use crate::utils::colors::color_from_string;
 use eframe::egui;
 use std::path::{Path, PathBuf};
@@ -198,17 +199,18 @@ impl AssetBrowser {
         Ok(())
     }
 
-    /// ▶ to hear the file (from its start, over whatever plays), ⏹ while it plays.
+    /// A play button to hear the file (from its start, over whatever plays); a stop button
+    /// while it plays.
     fn audition_button(ui: &mut egui::Ui, engine: &mut runtime::AudioEngineHandle, asset_id: &str) {
         let playing = engine.previewing() == Some(asset_id);
-        let (icon, hint) = if playing {
-            ("⏹", "Stop")
+        let (icon, name) = if playing {
+            (Icon::Stop, "Stop listening")
         } else {
-            ("▶", "Listen")
+            (Icon::Play, "Listen")
         };
         let button = ui
-            .add_sized([24.0, 40.0], egui::Button::new(icon))
-            .on_hover_text(hint);
+            .add_sized([24.0, 40.0], icon.button(ui, name))
+            .on_hover_text(name);
         if button.clicked() {
             if playing {
                 engine.stop_preview();

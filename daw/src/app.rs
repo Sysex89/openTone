@@ -44,6 +44,7 @@ impl eframe::App for DawApp {
 /// shortcuts, draw every panel.
 pub fn draw_ui(state: &mut DawState, engine_handle: &mut AudioEngineHandle, ui: &mut egui::Ui) {
     let ctx = &ui.ctx().clone();
+    crate::ui::icons::install(ctx);
     // Handle events from the audio engine
     handle_engine_events(state, engine_handle);
     unsaved_prompt::intercept_close(state, engine_handle, ctx);

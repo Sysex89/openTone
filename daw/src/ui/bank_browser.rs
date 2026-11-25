@@ -1,3 +1,4 @@
+use crate::ui::icons::Icon;
 use crate::{AudioEngineHandle, state::DawState};
 use eframe::egui;
 use runtime::{BankId, CueId, LoadPriority};
@@ -37,7 +38,10 @@ impl BankBrowser {
 
                 // Bank creation toolbar
                 ui.horizontal(|ui| {
-                    if ui.button("📁 New Bank").clicked() {
+                    if ui
+                        .add(Icon::NewFolder.button_with_text(ui, "New Bank"))
+                        .clicked()
+                    {
                         // Add state for dialog management to DawState later
                         engine.send(runtime::EngineMessage::CreateBank {
                             name: format!("Bank {}", state.banks.len() + 1),
@@ -48,7 +52,7 @@ impl BankBrowser {
                     ui.separator();
 
                     if ui
-                        .small_button("📤 Import")
+                        .add(Icon::Import.button_with_text(ui, "Import").small())
                         .on_hover_text("Add the bank from a bank file (or all banks of a project)")
                         .clicked()
                     {
@@ -58,7 +62,7 @@ impl BankBrowser {
                     if ui
                         .add_enabled(
                             state.current_bank_id.is_some(),
-                            egui::Button::new("💾 Export").small(),
+                            Icon::Export.button_with_text(ui, "Export").small(),
                         )
                         .on_hover_text("Write the selected bank to a bank file")
                         .clicked()
@@ -118,7 +122,7 @@ impl BankBrowser {
 
                             // Right-click context menu for bank
                             bank_response.context_menu(|ui| {
-                                if ui.button("🎵 New Cue").clicked() {
+                                if ui.add(Icon::Add.button_with_text(ui, "New Cue")).clicked() {
                                     engine.send(runtime::EngineMessage::CreateCue {
                                         bank_id: bank.id,
                                         name: format!("Cue {}", bank.cue_infos.len() + 1),
@@ -126,17 +130,26 @@ impl BankBrowser {
                                     ui.close();
                                 }
                                 ui.separator();
-                                if ui.button("♾️ Rename Bank").clicked() {
+                                if ui
+                                    .add(Icon::Rename.button_with_text(ui, "Rename Bank"))
+                                    .clicked()
+                                {
                                     state.bank_browser_state.show_rename_bank_dialog =
                                         Some(bank.id);
                                     state.bank_browser_state.rename_bank_name = bank.name.clone();
                                     ui.close();
                                 }
-                                if ui.button("💾 Export Bank").clicked() {
+                                if ui
+                                    .add(Icon::Export.button_with_text(ui, "Export Bank"))
+                                    .clicked()
+                                {
                                     export_bank = Some(bank.id);
                                     ui.close();
                                 }
-                                if ui.button("🗑️ Delete Bank").clicked() {
+                                if ui
+                                    .add(Icon::Delete.button_with_text(ui, "Delete Bank"))
+                                    .clicked()
+                                {
                                     engine.send(runtime::EngineMessage::DeleteBank(bank.id));
                                     ui.close();
                                 }
@@ -146,13 +159,21 @@ impl BankBrowser {
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
                                     // Delete button
-                                    if ui.small_button("❌").clicked() {
+                                    if ui
+                                        .add(Icon::Close.button(ui, "Delete bank").small())
+                                        .on_hover_text("Delete bank")
+                                        .clicked()
+                                    {
                                         engine.send(runtime::EngineMessage::DeleteBank(bank.id));
                                     }
 
                                     // Load/Unload button. The bank being edited needs its
                                     // audio, so it cannot be unloaded.
-                                    let button_text = if is_loaded { "📤" } else { "💾" };
+                                    let (icon, name) = if is_loaded {
+                                        (Icon::Unload, "Unload bank")
+                                    } else {
+                                        (Icon::Load, "Load bank")
+                                    };
                                     let hover = match (is_loaded, is_current) {
                                         (true, true) => "The bank being edited stays loaded",
                                         (true, false) => "Unload: free this bank's audio",
@@ -161,7 +182,7 @@ impl BankBrowser {
                                     if ui
                                         .add_enabled(
                                             !(is_loaded && is_current),
-                                            egui::Button::new(button_text).small(),
+                                            icon.button(ui, name).small(),
                                         )
                                         .on_hover_text(hover)
                                         .on_disabled_hover_text(hover)
@@ -186,12 +207,13 @@ impl BankBrowser {
 
                                     ui.horizontal(|ui| {
                                         let cue_text = if is_current_cue {
-                                            egui::RichText::new(format!("🎵 {}", cue.name))
+                                            egui::RichText::new(&cue.name)
                                                 .italics()
                                                 .color(egui::Color32::WHITE)
                                         } else {
-                                            egui::RichText::new(format!("🎵 {}", cue.name))
+                                            egui::RichText::new(&cue.name)
                                         };
+                                        ui.add(Icon::Music.image(ui.visuals().text_color()));
 
                                         let cue_response =
                                             ui.selectable_label(is_current_cue, cue_text);
@@ -206,21 +228,37 @@ impl BankBrowser {
 
                                         // Right-click context menu for cue
                                         cue_response.context_menu(|ui| {
-                                            if ui.button("♾️ Rename Cue").clicked() {
+                                            if ui
+                                                .add(
+                                                    Icon::Rename.button_with_text(ui, "Rename Cue"),
+                                                )
+                                                .clicked()
+                                            {
                                                 state.bank_browser_state.show_rename_cue_dialog =
                                                     Some((bank.id, cue.id));
                                                 state.bank_browser_state.rename_cue_name =
                                                     cue.name.clone();
                                                 ui.close();
                                             }
-                                            if ui.button("📋 Duplicate Cue").clicked() {
+                                            if ui
+                                                .add(
+                                                    Icon::Copy
+                                                        .button_with_text(ui, "Duplicate Cue"),
+                                                )
+                                                .clicked()
+                                            {
                                                 engine.send(runtime::EngineMessage::DuplicateCue {
                                                     bank_id: bank.id,
                                                     cue_id: cue.id,
                                                 });
                                                 ui.close();
                                             }
-                                            if ui.button("🗑️ Delete Cue").clicked() {
+                                            if ui
+                                                .add(
+                                                    Icon::Delete.button_with_text(ui, "Delete Cue"),
+                                                )
+                                                .clicked()
+                                            {
                                                 engine.send(runtime::EngineMessage::DeleteCue {
                                                     bank_id: bank.id,
                                                     cue_id: cue.id,
@@ -233,7 +271,15 @@ impl BankBrowser {
                                             egui::Layout::right_to_left(egui::Align::Center),
                                             |ui| {
                                                 // Delete cue button
-                                                if ui.small_button("❌").clicked() {
+                                                if ui
+                                                    .add(
+                                                        Icon::Close
+                                                            .button(ui, "Delete cue")
+                                                            .small(),
+                                                    )
+                                                    .on_hover_text("Delete cue")
+                                                    .clicked()
+                                                {
                                                     engine.send(
                                                         runtime::EngineMessage::DeleteCue {
                                                             bank_id: bank.id,
@@ -258,7 +304,7 @@ impl BankBrowser {
                                 ui.separator();
 
                                 // Add cue button
-                                if ui.button("🎵 New Cue").clicked() {
+                                if ui.add(Icon::Add.button_with_text(ui, "New Cue")).clicked() {
                                     engine.send(runtime::EngineMessage::CreateCue {
                                         bank_id: bank.id,
                                         name: format!("Cue {}", bank.cue_infos.len() + 1),

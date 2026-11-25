@@ -3,7 +3,7 @@ use crate::{
     handlers::{commands, drag_drop::DragDropHandler, selection::SelectionHandler},
     state::{DawState, GainDragState, MenuTarget},
     ui::inspector::MIN_CLIP_GAIN_DB,
-    ui::{context_menu::ContextMenu, timeline_navigation},
+    ui::{context_menu::ContextMenu, icons::Icon, timeline_navigation},
     utils::colors::*,
     utils::coordinates::*,
     utils::time_format::*,
@@ -409,7 +409,7 @@ impl Timeline {
                 ui.painter().text(
                     egui::pos2(element_rect.max.x - 35.0, element_rect.min.y + 2.0),
                     egui::Align2::RIGHT_TOP,
-                    format!("{}↕", num_lanes),
+                    format!("{num_lanes} lanes"),
                     egui::FontId::proportional(8.0),
                     state.theme.stack_indicator_text,
                 );
@@ -592,13 +592,18 @@ impl Timeline {
                 );
             }
 
+            // A missing file: a warning icon before the name, and the reason after it.
+            let mut name_pos = clip_rect.min + egui::vec2(5.0, 5.0);
             let name = if missing {
-                format!("⚠ {} (missing)", clip.name)
+                let icon_rect = egui::Rect::from_min_size(name_pos, egui::vec2(12.0, 12.0));
+                Icon::Warning.paint(ui, icon_rect, state.theme.clip_text);
+                name_pos.x += 15.0;
+                format!("{} (missing)", clip.name)
             } else {
                 clip.name.clone()
             };
             ui.painter().text(
-                clip_rect.min + egui::vec2(5.0, 5.0),
+                name_pos,
                 egui::Align2::LEFT_TOP,
                 name,
                 egui::FontId::proportional(12.0),
@@ -964,26 +969,30 @@ impl Timeline {
     }
 
     fn draw_cue_indicator(state: &DawState, ui: &mut egui::Ui, timeline_rect: egui::Rect) {
-        let indicator_text = if let Some(current_cue) = state.current_cue() {
-            if let Some(current_bank) = state.current_bank() {
-                format!("🎵 {} / {}", current_bank.name, current_cue.name)
-            } else {
-                format!("🎵 {}", current_cue.name)
-            }
-        } else {
-            "📝 No cue selected (Select a cue to edit)".to_string()
-        };
+        let cue_name = state.current_cue().map(|cue| match state.current_bank() {
+            Some(bank) => format!("{} / {}", bank.name, cue.name),
+            None => cue.name.clone(),
+        });
+        let indicator_text = cue_name
+            .clone()
+            .unwrap_or_else(|| "No cue selected (Select a cue to edit)".to_string());
 
-        // Draw indicator in the top-right of the ruler area
+        // Draw indicator in the top-right of the ruler area, after a music icon for a cue.
         let indicator_pos = egui::pos2(timeline_rect.max.x - 10.0, timeline_rect.min.y + 5.0);
-
-        ui.painter().text(
+        let text_rect = ui.painter().text(
             indicator_pos,
             egui::Align2::RIGHT_TOP,
             indicator_text,
             egui::FontId::proportional(11.0),
             state.theme.cue_indicator_text,
         );
+        if cue_name.is_some() {
+            let icon_rect = egui::Rect::from_min_size(
+                egui::pos2(text_rect.min.x - 15.0, text_rect.min.y),
+                egui::vec2(12.0, 12.0),
+            );
+            Icon::Music.paint(ui, icon_rect, state.theme.cue_indicator_text);
+        }
     }
 
     fn draw_no_cue_message(state: &DawState, ui: &mut egui::Ui, timeline_rect: egui::Rect) {

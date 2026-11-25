@@ -2,6 +2,7 @@ use crate::project_util::{
     ProjectLoad, build_bank_project, build_project_from_state, build_session_from_project,
 };
 use crate::state::{DawState, PendingProjectLoad};
+use crate::ui::icons::Icon;
 use crate::ui::unsaved_prompt::{self, GuardedAction, project_name};
 use crate::utils::time_format::format_time;
 use anyhow::Result;
@@ -142,11 +143,10 @@ impl StatusPanel {
                     .unwrap_or_default();
                 if let Some(first) = missing.first() {
                     ui.separator();
-                    ui.colored_label(
-                        egui::Color32::from_rgb(160, 0, 0),
-                        format!("⚠ {} file(s) missing", missing.len()),
-                    )
-                    .on_hover_text(missing.join("\n"));
+                    let warning = egui::Color32::from_rgb(160, 0, 0);
+                    ui.add(Icon::Warning.image(warning));
+                    ui.colored_label(warning, format!("{} file(s) missing", missing.len()))
+                        .on_hover_text(missing.join("\n"));
                     if ui
                         .button("Locate…")
                         .on_hover_text(format!("Find {first}; others in the same folder follow"))

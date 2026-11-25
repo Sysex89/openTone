@@ -13,6 +13,7 @@ pub mod ui {
     pub mod asset_browser;
     pub mod bank_browser;
     pub mod context_menu;
+    pub mod icons;
     pub mod inspector;
     pub mod layer_mixer;
     pub mod shortcuts;

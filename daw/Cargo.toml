@@ -4,9 +4,10 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-# The emoji used in labels (📁, 🎵, 🗑, ...) come from these fonts; egui leaves them out by default.
-egui = { version = "0.37.0", features = ["monochrome_emoji_fonts"] }
+egui = "0.37.0"
 eframe = "0.37.0"
+# SVG icons (resources/icons).
+egui_extras = { version = "0.37.0", default-features = false, features = ["svg"] }
 runtime = { path = "../runtime" }
 file_format = { path = "../file_format" }
 anyhow = "1.0"

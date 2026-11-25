@@ -139,7 +139,11 @@ fn conditional_rules_are_edited_in_the_inspector() {
     harness.get_by_label("Rule 2");
 
     // Remove the first rule (each rule has a remove button).
-    harness.get_all_by_label("✖").next().unwrap().click();
+    harness
+        .get_all_by_label("Remove rule")
+        .next()
+        .unwrap()
+        .click();
     harness.run_steps(3);
     assert_eq!(rules(&harness).len(), 1);
     assert!(harness.query_by_label("Rule 2").is_none());
@@ -348,9 +352,9 @@ fn ctrl_d_duplicates_the_selection_once_per_press() {
 fn editing_text_keeps_the_keys() {
     let mut harness = harness(app());
     harness.state_mut().state.select_element(0);
-    harness.get_by_label("🎵 Default Cue").click_secondary();
+    harness.get_by_label("Default Cue").click_secondary();
     harness.run_steps(3);
-    click(&mut harness, "♾️ Rename Cue");
+    click(&mut harness, "Rename Cue");
     // The dialog's field, holding the cue's name (its text run matches too, after it).
     harness
         .get_all_by_value("Default Cue")
@@ -377,16 +381,14 @@ fn cues_are_renamed_and_duplicated_from_their_menu() {
         cues.sort_by_key(|c| c.id);
         cues.iter().map(|c| c.name.clone()).collect()
     };
-    harness.get_by_label("🎵 Default Cue").click_secondary();
+    harness.get_by_label("Default Cue").click_secondary();
     harness.run_steps(3);
-    click(&mut harness, "📋 Duplicate Cue");
+    click(&mut harness, "Duplicate Cue");
     assert_eq!(cue_names(&harness), ["Default Cue", "Default Cue Copy"]);
 
-    harness
-        .get_by_label("🎵 Default Cue Copy")
-        .click_secondary();
+    harness.get_by_label("Default Cue Copy").click_secondary();
     harness.run_steps(3);
-    click(&mut harness, "♾️ Rename Cue");
+    click(&mut harness, "Rename Cue");
     harness.get_by_label("Rename Cue");
     harness.state_mut().state.bank_browser_state.rename_cue_name = "Battle".into();
     click(&mut harness, "Rename");
@@ -395,7 +397,7 @@ fn cues_are_renamed_and_duplicated_from_their_menu() {
         harness.query_by_label("Rename Cue").is_none(),
         "the dialog closed"
     );
-    harness.get_by_label("🎵 Battle");
+    harness.get_by_label("Battle");
 }
 
 #[test]
@@ -411,7 +413,7 @@ fn only_banks_that_are_not_being_edited_can_be_unloaded() {
     };
     assert!(loaded(&harness, 0) && loaded(&harness, 1));
     // Both banks show an unload button; the one for the bank being edited is disabled.
-    let buttons: Vec<_> = harness.get_all_by_label("📤").collect();
+    let buttons: Vec<_> = harness.get_all_by_label("Unload bank").collect();
     assert_eq!(buttons.len(), 2);
     for button in buttons {
         button.click();
@@ -420,7 +422,7 @@ fn only_banks_that_are_not_being_edited_can_be_unloaded() {
     assert!(loaded(&harness, 0), "the bank being edited stays loaded");
     assert!(!loaded(&harness, 1));
     harness.get_by_label("Unloaded");
-    click(&mut harness, "💾");
+    click(&mut harness, "Load bank");
     assert!(loaded(&harness, 1));
 }
 
@@ -776,29 +778,42 @@ fn tracks_are_renamed_reordered_and_deleted() {
     press(&mut harness, Modifiers::NONE, Key::Enter);
     assert_eq!(tracks(&harness), ["Layer 0", "Drums", "Layer 2"]);
 
-    // The buttons' symbols are in egui's built-in fonts (no empty boxes).
-    assert!(
-        harness
-            .ctx
-            .fonts_mut(|f| f.has_glyphs(&egui::FontId::proportional(14.0), "⬆⬇🗑"))
-    );
-
     // Reorder: the first track cannot go up, the last cannot go down.
-    harness.get_all_by_label("⬆").next().unwrap().click();
-    harness.get_all_by_label("⬇").last().unwrap().click();
+    harness
+        .get_all_by_label("Move track up")
+        .next()
+        .unwrap()
+        .click();
+    harness
+        .get_all_by_label("Move track down")
+        .last()
+        .unwrap()
+        .click();
     harness.run_steps(3);
     assert_eq!(tracks(&harness), ["Layer 0", "Drums", "Layer 2"]);
-    harness.get_all_by_label("⬆").nth(1).unwrap().click();
+    harness
+        .get_all_by_label("Move track up")
+        .nth(1)
+        .unwrap()
+        .click();
     harness.run_steps(3);
     assert_eq!(tracks(&harness), ["Drums", "Layer 0", "Layer 2"]);
-    harness.get_all_by_label("⬇").next().unwrap().click();
+    harness
+        .get_all_by_label("Move track down")
+        .next()
+        .unwrap()
+        .click();
     harness.run_steps(3);
     assert_eq!(tracks(&harness), ["Layer 0", "Drums", "Layer 2"]);
 
     // Delete the track holding the selected element: it and the selection go.
     harness.state_mut().state.select_element(0);
     harness.run_steps(2);
-    harness.get_all_by_label("🗑").next().unwrap().click();
+    harness
+        .get_all_by_label("Delete track")
+        .next()
+        .unwrap()
+        .click();
     harness.run_steps(3);
     assert_eq!(tracks(&harness), ["Drums", "Layer 2"]);
     assert_eq!(harness.state().state.selection.selected_element_id, None);
@@ -1371,23 +1386,23 @@ fn assets_are_auditioned_from_the_asset_list() {
     let previewing =
         |harness: &Harness<'_, App>| harness.state().engine.previewing().map(str::to_string);
 
-    harness.get_all_by_label("▶").nth(1).unwrap().click();
+    harness.get_all_by_label("Listen").nth(1).unwrap().click();
     harness.run_steps(2);
     assert_eq!(previewing(&harness).as_deref(), Some(&*b.to_string_lossy()));
     assert_eq!(
-        harness.get_all_by_label("▶").count(),
+        harness.get_all_by_label("Listen").count(),
         1,
         "the other can still be heard"
     );
 
     // Another one takes over; its button stops it.
-    harness.get_by_label("▶").click();
+    harness.get_by_label("Listen").click();
     harness.run_steps(2);
     assert_eq!(previewing(&harness).as_deref(), Some(&*a.to_string_lossy()));
-    harness.get_by_label("⏹").click();
+    harness.get_by_label("Stop listening").click();
     harness.run_steps(2);
     assert_eq!(previewing(&harness), None);
-    assert_eq!(harness.get_all_by_label("▶").count(), 2);
+    assert_eq!(harness.get_all_by_label("Listen").count(), 2);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1836,7 +1851,7 @@ fn missing_files_are_shown_and_relinked_from_one_folder() {
         harness.run_steps(1);
     };
     wait_for(&mut harness, 2);
-    harness.get_by_label("⚠ 2 file(s) missing");
+    harness.get_by_label("2 file(s) missing");
     assert_eq!(element(&harness, 1).clips.len(), 2, "the clips are kept");
 
     // The clip menu offers to find it.
@@ -1872,7 +1887,7 @@ fn missing_files_are_shown_and_relinked_from_one_folder() {
     );
     let message = harness.state().state.status_message.clone().unwrap();
     assert!(message.starts_with("Relinked 2 files"), "{message}");
-    assert!(harness.query_by_label("⚠ 2 file(s) missing").is_none());
+    assert!(harness.query_by_label("2 file(s) missing").is_none());
 
     press(&mut harness, Modifiers::COMMAND, Key::Z);
     wait_for(&mut harness, 2);

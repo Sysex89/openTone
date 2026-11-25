@@ -1,3 +1,4 @@
+use crate::ui::icons::Icon;
 use crate::{
     AudioEngineHandle, handlers::commands, state::DawState, utils::name_field::name_field,
 };
@@ -75,7 +76,10 @@ impl LayerMixer {
                         ui.separator();
                         let layer_id = layer.id;
                         if ui
-                            .add_enabled(index > 0, egui::Button::new("⬆").small())
+                            .add_enabled(
+                                index > 0,
+                                Icon::ArrowUp.button(ui, "Move track up").small(),
+                            )
                             .on_hover_text("Move track up")
                             .clicked()
                         {
@@ -85,7 +89,10 @@ impl LayerMixer {
                             });
                         }
                         if ui
-                            .add_enabled(index < last, egui::Button::new("⬇").small())
+                            .add_enabled(
+                                index < last,
+                                Icon::ArrowDown.button(ui, "Move track down").small(),
+                            )
                             .on_hover_text("Move track down")
                             .clicked()
                         {
@@ -96,7 +103,7 @@ impl LayerMixer {
                         }
                         let elements = layer.elements.len();
                         if ui
-                            .small_button("🗑")
+                            .add(Icon::Delete.button(ui, "Delete track").small())
                             .on_hover_text(match elements {
                                 0 => "Delete track".to_string(),
                                 n => format!("Delete track and its {n} element(s)"),

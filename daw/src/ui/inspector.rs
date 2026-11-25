@@ -1,3 +1,4 @@
+use crate::ui::icons::Icon;
 use crate::{AudioEngineHandle, state::DawState, utils::name_field::name_field};
 use eframe::egui;
 use file_format::behavior::{behavior_from_params, behavior_params};
@@ -282,7 +283,11 @@ fn conditional_editor(
         ui.push_id(index, |ui| {
             ui.horizontal(|ui| {
                 ui.label(format!("Rule {}", index + 1));
-                if ui.small_button("✖").on_hover_text("Remove rule").clicked() {
+                if ui
+                    .add(Icon::Close.button(ui, "Remove rule").small())
+                    .on_hover_text("Remove rule")
+                    .clicked()
+                {
                     remove = Some(index);
                 }
             });

@@ -49,15 +49,14 @@ impl StatusPanel {
                         Err(e) => state.status_message = Some(format!("Save failed: {e}")),
                     }
                 }
-                if ui.button("Load Project").clicked() {
-                    if let Some(path) = rfd::FileDialog::new()
+                if ui.button("Load Project").clicked()
+                    && let Some(path) = rfd::FileDialog::new()
                         .add_filter("Regxis Project", &["rgxproj"])
                         .pick_file()
-                    {
-                        match load_project_logic(state, engine_handle, path) {
-                            Ok(msg) => state.status_message = Some(msg),
-                            Err(e) => state.status_message = Some(format!("Load failed: {e}")),
-                        }
+                {
+                    match load_project_logic(state, engine_handle, path) {
+                        Ok(msg) => state.status_message = Some(msg),
+                        Err(e) => state.status_message = Some(format!("Load failed: {e}")),
                     }
                 }
                 if ui.button("Export Runtime").clicked() {

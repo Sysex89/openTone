@@ -42,16 +42,16 @@ impl Timeline {
             });
 
         // Handle dropped assets
-        if let Some(asset_id_arc) = dropped_payload {
-            if let Some(pos) = ui.input(|i| i.pointer.hover_pos()) {
-                DragDropHandler::handle_asset_drop(
-                    state,
-                    engine_handle,
-                    &asset_id_arc,
-                    pos,
-                    response.response.rect,
-                );
-            }
+        if let Some(asset_id_arc) = dropped_payload
+            && let Some(pos) = ui.input(|i| i.pointer.hover_pos())
+        {
+            DragDropHandler::handle_asset_drop(
+                state,
+                engine_handle,
+                &asset_id_arc,
+                pos,
+                response.response.rect,
+            );
         }
 
         response.response
@@ -167,20 +167,19 @@ impl Timeline {
         );
 
         // Handle ruler clicks / drags for seeking and moving playhead (UI only; engine seek is triggered externally by caller after response)
-        if ruler_response.drag_started()
+        if (ruler_response.drag_started()
             || ruler_response.is_pointer_button_down_on()
-            || ruler_response.dragged()
+            || ruler_response.dragged())
+            && let Some(pos) = ruler_response.hover_pos()
         {
-            if let Some(pos) = ruler_response.hover_pos() {
-                let x_in_widget = pos.x - timeline_rect.min.x;
-                let new_playhead_samples = state.viewport.view_offset_samples
-                    + pixels_to_samples(x_in_widget, state.viewport.zoom, state.sample_rate);
-                if new_playhead_samples >= 0 {
-                    state.playhead_position = new_playhead_samples as u64;
-                    engine_handle.send(runtime::engine::EngineMessage::Seek(
-                        state.playhead_position,
-                    ));
-                }
+            let x_in_widget = pos.x - timeline_rect.min.x;
+            let new_playhead_samples = state.viewport.view_offset_samples
+                + pixels_to_samples(x_in_widget, state.viewport.zoom, state.sample_rate);
+            if new_playhead_samples >= 0 {
+                state.playhead_position = new_playhead_samples as u64;
+                engine_handle.send(runtime::engine::EngineMessage::Seek(
+                    state.playhead_position,
+                ));
             }
         }
 
@@ -243,7 +242,7 @@ impl Timeline {
         let view_end = view_start + view_samples;
         let interval = state.snap_interval_samples;
         // Find first grid line >= view_start
-        let first = if view_start % interval == 0 {
+        let first = if view_start.is_multiple_of(interval) {
             view_start
         } else {
             (view_start / interval + 1) * interval
@@ -273,13 +272,11 @@ impl Timeline {
             vec![]
         };
 
-        let track_count = layers.len();
-        for track_idx in 0..track_count {
+        for (track_idx, track_data) in layers.into_iter().enumerate() {
             let track_top = timeline_rect.min.y
                 + state.config.ruler_height
                 + track_idx as f32 * state.config.track_height;
 
-            let track_data = layers[track_idx].clone();
             let track_rect = egui::Rect::from_min_size(
                 egui::pos2(timeline_rect.min.x, track_top),
                 egui::vec2(timeline_rect.width(), state.config.track_height),
@@ -299,10 +296,10 @@ impl Timeline {
                 ui.id().with(("track", track_data.id)),
                 egui::Sense::click(),
             );
-            if track_response.clicked_by(egui::PointerButton::Secondary) {
-                if let Some(click_pos) = track_response.interact_pointer_pos() {
-                    ContextMenu::open_at_position(state, click_pos, track_idx);
-                }
+            if track_response.clicked_by(egui::PointerButton::Secondary)
+                && let Some(click_pos) = track_response.interact_pointer_pos()
+            {
+                ContextMenu::open_at_position(state, click_pos, track_idx);
             }
 
             // Draw elements and their clips
@@ -320,14 +317,11 @@ impl Timeline {
         for element in &track.elements {
             // Draw element background
             let element_rect = calculate_element_rect(
+                &state.timeline_view(timeline_rect),
                 element.start_time_samples,
                 element.duration_samples,
                 track_top,
                 state.config.track_height,
-                state.viewport.view_offset_samples,
-                state.viewport.zoom,
-                state.sample_rate,
-                timeline_rect,
                 state.config.element_padding,
             );
 
@@ -343,41 +337,38 @@ impl Timeline {
             }
 
             // Check for element edge detection and start appropriate interaction
-            if element_response.drag_started_by(egui::PointerButton::Primary) {
-                if let Some(pointer_pos) = element_response.interact_pointer_pos() {
-                    // Check if we're near an element edge for resizing
-                    let edge_tolerance = 5.0; // pixels
-                    if let Some(edge) = check_element_edge(
-                        pointer_pos.x,
-                        element.start_time_samples,
-                        element.duration_samples,
-                        state.viewport.view_offset_samples,
-                        state.viewport.zoom,
-                        state.sample_rate,
-                        timeline_rect,
-                        edge_tolerance,
-                    ) {
-                        // Start resize operation
-                        DragDropHandler::start_element_resize(state, element.id, edge);
-                    } else {
-                        // Start drag operation
-                        DragDropHandler::start_element_drag(
-                            state,
-                            element.id,
-                            pointer_pos,
-                            element_rect.min,
-                        );
-                    }
+            if element_response.drag_started_by(egui::PointerButton::Primary)
+                && let Some(pointer_pos) = element_response.interact_pointer_pos()
+            {
+                // Check if we're near an element edge for resizing
+                let edge_tolerance = 5.0; // pixels
+                if let Some(edge) = check_element_edge(
+                    &state.timeline_view(timeline_rect),
+                    pointer_pos.x,
+                    element.start_time_samples,
+                    element.duration_samples,
+                    edge_tolerance,
+                ) {
+                    // Start resize operation
+                    DragDropHandler::start_element_resize(state, element.id, edge);
+                } else {
+                    // Start drag operation
+                    DragDropHandler::start_element_drag(
+                        state,
+                        element.id,
+                        pointer_pos,
+                        element_rect.min,
+                    );
                 }
             }
 
-            if element_response.clicked_by(egui::PointerButton::Secondary) {
-                if let Some(click_pos) = element_response.interact_pointer_pos() {
-                    let track_idx =
-                        y_to_track_index(click_pos.y, timeline_rect, state.config.track_height);
-                    state.selection.selected_element_id = Some(element.id);
-                    ContextMenu::open_at_position(state, click_pos, track_idx);
-                }
+            if element_response.clicked_by(egui::PointerButton::Secondary)
+                && let Some(click_pos) = element_response.interact_pointer_pos()
+            {
+                let track_idx =
+                    y_to_track_index(click_pos.y, timeline_rect, state.config.track_height);
+                state.selection.selected_element_id = Some(element.id);
+                ContextMenu::open_at_position(state, click_pos, track_idx);
             }
 
             let element_color = if state.selection.selected_element_id == Some(element.id) {
@@ -458,14 +449,11 @@ impl Timeline {
             for i in 1..num_lanes {
                 let y = track_top + (i as f32 * lane_height);
                 let element_rect = calculate_element_rect(
+                    &state.timeline_view(timeline_rect),
                     element.start_time_samples,
                     element.duration_samples,
                     track_top,
                     state.config.track_height,
-                    state.viewport.view_offset_samples,
-                    state.viewport.zoom,
-                    state.sample_rate,
-                    timeline_rect,
                     state.config.element_padding,
                 );
 
@@ -487,14 +475,11 @@ impl Timeline {
             let clip_absolute_start = element.start_time_samples + clip.element_offset_samples;
 
             let clip_rect = calculate_clip_rect(
+                &state.timeline_view(timeline_rect),
                 clip_absolute_start,
                 clip.length_samples,
                 track_top + lane_offset,
                 lane_height,
-                state.viewport.view_offset_samples,
-                state.viewport.zoom,
-                state.sample_rate,
-                timeline_rect,
                 state.config.clip_padding * 2.0, // Extra padding since clips are inside elements
             );
 
@@ -530,7 +515,7 @@ impl Timeline {
                 .interaction
                 .dragging_clip
                 .as_ref()
-                .map_or(false, |drag_state| drag_state.clip_id == clip.id);
+                .is_some_and(|drag_state| drag_state.clip_id == clip.id);
 
             let fill_color = if state.selection.selected_clip_id == Some(clip.id) {
                 state.theme.clip_bg_selected
@@ -772,38 +757,34 @@ impl Timeline {
                 let last_x_id = ui.id().with("loop_last_pointer_x");
                 let current_x = pos.x;
                 let last_x_opt = ui.memory(|m| m.data.get_temp::<f32>(last_x_id));
-                if let Some(last_x) = last_x_opt {
-                    if (current_x - last_x).abs() > f32::EPSILON {
-                        let delta_x = current_x - last_x;
-                        let delta_samples =
-                            (delta_x * (state.sample_rate as f32 / state.viewport.zoom)) as i64;
-                        if delta_samples != 0 {
-                            if dragging_start {
-                                let raw = (state.loop_start as i64 + delta_samples).max(0);
-                                let snapped = snap_samples(
-                                    raw,
-                                    state.snap_interval_samples,
-                                    state.snap_enabled,
-                                ) as u64;
-                                let new_start = snapped.min(state.loop_end.saturating_sub(1));
-                                if new_start < state.loop_end {
-                                    state.loop_start = new_start;
-                                    changed = true;
-                                }
+                if let Some(last_x) = last_x_opt
+                    && (current_x - last_x).abs() > f32::EPSILON
+                {
+                    let delta_x = current_x - last_x;
+                    let delta_samples =
+                        (delta_x * (state.sample_rate as f32 / state.viewport.zoom)) as i64;
+                    if delta_samples != 0 {
+                        if dragging_start {
+                            let raw = (state.loop_start as i64 + delta_samples).max(0);
+                            let snapped =
+                                snap_samples(raw, state.snap_interval_samples, state.snap_enabled)
+                                    as u64;
+                            let new_start = snapped.min(state.loop_end.saturating_sub(1));
+                            if new_start < state.loop_end {
+                                state.loop_start = new_start;
+                                changed = true;
                             }
-                            if dragging_end {
-                                let raw = (state.loop_end as i64 + delta_samples)
-                                    .max((state.loop_start + 1) as i64);
-                                let snapped = snap_samples(
-                                    raw,
-                                    state.snap_interval_samples,
-                                    state.snap_enabled,
-                                ) as u64;
-                                let new_end = snapped.max(state.loop_start + 1);
-                                if new_end > state.loop_start {
-                                    state.loop_end = new_end;
-                                    changed = true;
-                                }
+                        }
+                        if dragging_end {
+                            let raw = (state.loop_end as i64 + delta_samples)
+                                .max((state.loop_start + 1) as i64);
+                            let snapped =
+                                snap_samples(raw, state.snap_interval_samples, state.snap_enabled)
+                                    as u64;
+                            let new_end = snapped.max(state.loop_start + 1);
+                            if new_end > state.loop_start {
+                                state.loop_end = new_end;
+                                changed = true;
                             }
                         }
                     }

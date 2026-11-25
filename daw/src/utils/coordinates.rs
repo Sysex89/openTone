@@ -1,6 +1,16 @@
+//! Coordinate conversion utilities for the timeline.
+
 use eframe::egui;
 
-/// Coordinate conversion utilities for timeline
+/// The visible part of the timeline: where it is on screen and which samples it shows.
+#[derive(Debug, Clone, Copy)]
+pub struct TimelineView {
+    pub rect: egui::Rect,
+    pub view_offset_samples: i64,
+    /// Pixels per second.
+    pub zoom: f32,
+    pub sample_rate: u32,
+}
 
 /// Calculate track index from Y coordinate
 pub fn y_to_track_index(y: f32, timeline_rect: egui::Rect, track_height: f32) -> usize {
@@ -14,16 +24,19 @@ pub fn track_top_y(track_index: usize, timeline_rect: egui::Rect, track_height: 
 
 /// Calculate clip rectangle based on time and track position
 pub fn calculate_clip_rect(
+    view: &TimelineView,
     start_samples: u64,
     length_samples: u64,
     track_top: f32,
     track_height: f32,
-    view_offset_samples: i64,
-    zoom: f32,
-    sample_rate: u32,
-    timeline_rect: egui::Rect,
     padding: f32,
 ) -> egui::Rect {
+    let TimelineView {
+        rect: timeline_rect,
+        view_offset_samples,
+        zoom,
+        sample_rate,
+    } = *view;
     let samples_to_pixels = zoom / sample_rate as f32;
     let clip_start_x = (start_samples as i64 - view_offset_samples) as f32 * samples_to_pixels;
     let clip_end_x = clip_start_x + length_samples as f32 * samples_to_pixels;
@@ -39,16 +52,19 @@ pub fn calculate_clip_rect(
 
 /// Calculate element rectangle using timeline positioning
 pub fn calculate_element_rect(
+    view: &TimelineView,
     start_samples: u64,
     duration_samples: u64,
     track_top: f32,
     track_height: f32,
-    view_offset_samples: i64,
-    zoom: f32,
-    sample_rate: u32,
-    timeline_rect: egui::Rect,
     padding: f32,
 ) -> egui::Rect {
+    let TimelineView {
+        rect: timeline_rect,
+        view_offset_samples,
+        zoom,
+        sample_rate,
+    } = *view;
     let samples_to_pixels = zoom / sample_rate as f32;
     let element_start_x = (start_samples as i64 - view_offset_samples) as f32 * samples_to_pixels;
     let element_width = if duration_samples == 0 {
@@ -110,15 +126,18 @@ pub enum ElementEdge {
 }
 
 pub fn check_element_edge(
+    view: &TimelineView,
     mouse_x: f32,
     element_start_samples: u64,
     element_duration_samples: u64,
-    view_offset_samples: i64,
-    zoom: f32,
-    sample_rate: u32,
-    timeline_rect: egui::Rect,
     edge_tolerance: f32,
 ) -> Option<ElementEdge> {
+    let TimelineView {
+        rect: timeline_rect,
+        view_offset_samples,
+        zoom,
+        sample_rate,
+    } = *view;
     let samples_to_pixels = zoom / sample_rate as f32;
     let element_start_x = timeline_rect.min.x
         + (element_start_samples as i64 - view_offset_samples) as f32 * samples_to_pixels;

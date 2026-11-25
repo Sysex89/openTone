@@ -408,7 +408,7 @@ impl DragDropHandler {
                     element_id,
                     new_layer_id: layer_id,
                     new_start_time_samples: new_start_samples,
-                    new_duration_samples: new_duration_samples,
+                    new_duration_samples,
                 });
             }
         }

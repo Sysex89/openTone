@@ -13,15 +13,14 @@ impl AssetBrowser {
             ui.heading("Assets");
 
             // Import File button (WAV is the only format the engine can decode)
-            if ui.button("Import File").clicked() {
-                if let Some(paths) = rfd::FileDialog::new()
+            if ui.button("Import File").clicked()
+                && let Some(paths) = rfd::FileDialog::new()
                     .add_filter("WAV audio", &["wav", "WAV"])
                     .pick_files()
-                {
-                    for path in paths {
-                        if let Err(msg) = Self::import(state, &path) {
-                            state.status_message = Some(msg);
-                        }
+            {
+                for path in paths {
+                    if let Err(msg) = Self::import(state, &path) {
+                        state.status_message = Some(msg);
                     }
                 }
             }
@@ -30,10 +29,7 @@ impl AssetBrowser {
 
             // Asset list with drag and drop
             for asset_id in &state.imported_assets.clone() {
-                let file_name = asset_id
-                    .split(|c| c == '/' || c == '\\')
-                    .last()
-                    .unwrap_or("");
+                let file_name = asset_id.split(['/', '\\']).next_back().unwrap_or("");
                 let label_text = file_name.trim_end_matches(".wav");
 
                 let item_id = ui.id().with(asset_id);

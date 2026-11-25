@@ -9,11 +9,10 @@ impl TransportControls {
     pub fn show(state: &mut DawState, engine_handle: &mut AudioEngineHandle, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             // Add Track button
-            if ui.button("Add Track").clicked() {
-                if let (Some(bank_id), Some(cue_id)) = (state.current_bank_id, state.current_cue_id)
-                {
-                    engine_handle.send(EngineMessage::AddLayerToCue { bank_id, cue_id });
-                }
+            if ui.button("Add Track").clicked()
+                && let (Some(bank_id), Some(cue_id)) = (state.current_bank_id, state.current_cue_id)
+            {
+                engine_handle.send(EngineMessage::AddLayerToCue { bank_id, cue_id });
             }
 
             // Delete Element button (only show if element is selected)
@@ -21,15 +20,14 @@ impl TransportControls {
                 state.selection.selected_element_id,
                 state.current_bank_id,
                 state.current_cue_id,
-            ) {
-                if ui.button("Delete Element").clicked() {
-                    engine_handle.send(EngineMessage::DeleteElementInCue {
-                        bank_id,
-                        cue_id,
-                        element_id,
-                    });
-                    state.selection.selected_element_id = None;
-                }
+            ) && ui.button("Delete Element").clicked()
+            {
+                engine_handle.send(EngineMessage::DeleteElementInCue {
+                    bank_id,
+                    cue_id,
+                    element_id,
+                });
+                state.selection.selected_element_id = None;
             }
 
             ui.separator();
@@ -100,10 +98,8 @@ impl TransportControls {
             });
             if ui.add(loop_btn).clicked() {
                 state.loop_enabled = !state.loop_enabled;
-                if state.loop_enabled {
-                    if state.loop_end <= state.loop_start {
-                        state.loop_end = state.loop_start + state.sample_rate as u64 * 4;
-                    }
+                if state.loop_enabled && state.loop_end <= state.loop_start {
+                    state.loop_end = state.loop_start + state.sample_rate as u64 * 4;
                 }
                 engine_handle.send(EngineMessage::SetLoopEnabled {
                     enabled: state.loop_enabled,
@@ -145,11 +141,11 @@ impl TransportControls {
             }
 
             // Delete Clip button (only show if clip is selected)
-            if let Some(clip_id) = state.selection.selected_clip_id {
-                if ui.button("Delete Clip").clicked() {
-                    engine_handle.send(EngineMessage::DeleteClip(clip_id));
-                    state.selection.selected_clip_id = None;
-                }
+            if let Some(clip_id) = state.selection.selected_clip_id
+                && ui.button("Delete Clip").clicked()
+            {
+                engine_handle.send(EngineMessage::DeleteClip(clip_id));
+                state.selection.selected_clip_id = None;
             }
         });
     }

@@ -145,11 +145,11 @@ impl BankBrowser {
 
                                     ui.horizontal(|ui| {
                                         let cue_text = if is_current_cue {
-                                            egui::RichText::new(&format!("🎵 {}", cue.name))
+                                            egui::RichText::new(format!("🎵 {}", cue.name))
                                                 .italics()
                                                 .color(egui::Color32::WHITE)
                                         } else {
-                                            egui::RichText::new(&format!("🎵 {}", cue.name))
+                                            egui::RichText::new(format!("🎵 {}", cue.name))
                                         };
 
                                         let cue_response =

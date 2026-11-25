@@ -25,23 +25,12 @@ impl Default for TriggerParameters {
 }
 
 /// Loop settings for a cue
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct LoopSettings {
     pub is_looping: bool,
     pub loop_count: Option<u32>, // None = infinite
     pub loop_start_samples: Option<u64>,
     pub loop_end_samples: Option<u64>,
-}
-
-impl Default for LoopSettings {
-    fn default() -> Self {
-        Self {
-            is_looping: false,
-            loop_count: None,
-            loop_start_samples: None,
-            loop_end_samples: None,
-        }
-    }
 }
 
 /// A trigger instance for a cue with randomized parameters

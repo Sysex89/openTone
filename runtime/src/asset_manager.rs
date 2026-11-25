@@ -120,7 +120,8 @@ pub fn load_wav(path: &Path) -> Result<SharedClipData> {
         }
     };
     let frames = interleaved.len() / channels;
-    let mut deinterleaved = vec![Vec::with_capacity(frames); channels];
+    let mut deinterleaved: Vec<Vec<f32>> =
+        (0..channels).map(|_| Vec::with_capacity(frames)).collect();
     for frame in interleaved.chunks_exact(channels) {
         for (ch, &sample) in frame.iter().enumerate() {
             deinterleaved[ch].push(sample);

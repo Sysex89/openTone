@@ -21,10 +21,7 @@ fn dummy_shared(len: usize, sample_rate: u32, channels: usize) -> SharedClipData
     );
     // Hack: store samples via private field access not allowed => construct via new and treat length only; we won't read samples.
     // Provide resampler_input directly as zeros deinterleaved
-    let mut resampler_input = vec![Vec::with_capacity(len); channels];
-    for c in 0..channels {
-        resampler_input[c].resize(len, 0.0);
-    }
+    let resampler_input = vec![vec![0.0; len]; channels];
     SharedClipData {
         source,
         resampler_input,

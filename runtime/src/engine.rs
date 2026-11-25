@@ -145,7 +145,7 @@ impl AudioEngine {
             Err((mut engine, reason)) => {
                 eprintln!("Audio engine: {reason}; continuing without audio output");
                 let _ = engine.sender.push(UIEvent::OutputUnavailable(reason));
-                engine
+                *engine
             }
         };
         engine.run_without_device();
@@ -153,16 +153,16 @@ impl AudioEngine {
 
     /// Try to open and start the default output stream. On failure the engine is handed back
     /// together with a human-readable reason.
-    fn start_device_stream(mut self) -> Result<cpal::Stream, (Self, String)> {
+    fn start_device_stream(mut self) -> Result<cpal::Stream, (Box<Self>, String)> {
         let host = cpal::default_host();
         let Some(device) = host.default_output_device() else {
-            return Err((self, "no audio output device found".to_string()));
+            return Err((Box::new(self), "no audio output device found".to_string()));
         };
         let supported = match device.default_output_config() {
             Ok(c) => c,
             Err(e) => {
                 return Err((
-                    self,
+                    Box::new(self),
                     format!("audio output has no usable configuration: {e}"),
                 ));
             }
@@ -182,17 +182,25 @@ impl AudioEngine {
             cpal::SampleFormat::I8 => build_stream::<i8>(&device, &config, handoff_rx),
             cpal::SampleFormat::U16 => build_stream::<u16>(&device, &config, handoff_rx),
             cpal::SampleFormat::U8 => build_stream::<u8>(&device, &config, handoff_rx),
-            other => return Err((self, format!("unsupported output sample format {other:?}"))),
+            other => {
+                return Err((
+                    Box::new(self),
+                    format!("unsupported output sample format {other:?}"),
+                ));
+            }
         };
         let stream = match stream {
             Ok(s) => s,
-            Err(e) => return Err((self, format!("could not open audio output: {e}"))),
+            Err(e) => return Err((Box::new(self), format!("could not open audio output: {e}"))),
         };
         if let Err(e) = stream.play() {
-            return Err((self, format!("could not start audio output: {e}")));
+            return Err((Box::new(self), format!("could not start audio output: {e}")));
         }
         if let Err(std::sync::mpsc::SendError(engine)) = handoff_tx.send(self) {
-            return Err((engine, "audio output closed during startup".to_string()));
+            return Err((
+                Box::new(engine),
+                "audio output closed during startup".to_string(),
+            ));
         }
         Ok(stream)
     }
@@ -504,15 +512,14 @@ impl AudioEngine {
                     element_id,
                     element_type,
                 } => {
-                    if let Some(cue) = self.get_cue_mut(bank_id, cue_id) {
-                        if let Some(element) = cue
+                    if let Some(cue) = self.get_cue_mut(bank_id, cue_id)
+                        && let Some(element) = cue
                             .layers
                             .iter_mut()
                             .flat_map(|l| l.elements.iter_mut())
                             .find(|e| e.id == element_id)
-                        {
-                            element.element_type = element_type;
-                        }
+                    {
+                        element.element_type = element_type;
                     }
                     needs_session_update = true;
                 }

@@ -15,6 +15,12 @@ pub struct AssetEntry {
     pub path_hint: Option<String>,
 }
 
+impl Default for AssetManifest {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl AssetManifest {
     pub fn new() -> Self {
         Self {

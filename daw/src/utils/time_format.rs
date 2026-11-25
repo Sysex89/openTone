@@ -1,4 +1,4 @@
-/// Utility functions for time formatting and display
+//! Utility functions for time formatting and display.
 
 /// Format sample position to time string (MM:SS.SS)
 pub fn format_time(samples: u64, sample_rate: u32) -> String {

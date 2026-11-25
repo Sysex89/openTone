@@ -23,10 +23,7 @@ fn make_shared(len: usize, sample_rate: u32, channels: usize) -> SharedClipData 
         len as u64,
         vec![],
     );
-    let mut resampler_input = vec![Vec::with_capacity(len); channels];
-    for c in 0..channels {
-        resampler_input[c].resize(len, 0.0);
-    }
+    let resampler_input = vec![vec![0.0; len]; channels];
     SharedClipData {
         source,
         resampler_input,

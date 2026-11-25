@@ -21,7 +21,7 @@ pub fn color_from_string(s: &str) -> egui::Color32 {
 
 /// Generate alternating track background colors
 pub fn track_background_color(track_index: usize, theme: &crate::config::Theme) -> egui::Color32 {
-    if track_index % 2 == 0 {
+    if track_index.is_multiple_of(2) {
         theme.track_bg_primary
     } else {
         theme.track_bg_secondary

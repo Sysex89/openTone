@@ -142,7 +142,10 @@ impl SoundClip {
             gain: 1.0,
             target_sample_rate,
             resampler,
-            resampled_buffer: vec![Vec::with_capacity(max_out); MIX_CHANNELS],
+            // Built per channel: cloning a Vec (as `vec![v; n]` does) does not keep its capacity.
+            resampled_buffer: (0..MIX_CHANNELS)
+                .map(|_| Vec::with_capacity(max_out))
+                .collect(),
             scratch: vec![vec![0.0; max_out]; channels],
             pad: vec![vec![0.0; RESAMPLER_CHUNK_FRAMES]; channels],
             input_frames_consumed: 0,
@@ -370,10 +373,10 @@ impl Element {
     /// call this off the audio thread.
     pub fn set_behavior_params(&mut self, params: Option<Value>) {
         self.compiled_conditional = None;
-        if let Some(p) = params.as_ref() {
-            if p.get("rules").is_some() {
-                self.compile_conditional_from_params(p);
-            }
+        if let Some(p) = params.as_ref()
+            && p.get("rules").is_some()
+        {
+            self.compile_conditional_from_params(p);
         }
         self.behavior_params = params;
     }
@@ -533,10 +536,10 @@ impl Element {
                 let base = (self.loop_count as usize).wrapping_mul(1103515245)
                     ^ (self.id as usize * 12345);
                 let mut candidate = base % self.clips.len();
-                if let Some(last) = self.last_random_index {
-                    if candidate == last {
-                        candidate = (candidate + 1) % self.clips.len();
-                    }
+                if let Some(last) = self.last_random_index
+                    && candidate == last
+                {
+                    candidate = (candidate + 1) % self.clips.len();
                 }
                 self.current_index = candidate;
                 self.last_random_index = Some(candidate);
@@ -624,20 +627,20 @@ impl Element {
         match cc.strategy {
             ConditionalStrategy::FirstMatch => {
                 for rule in &cc.rules {
-                    if rule.predicate.evaluate(playhead, self.loop_count) {
-                        if (rule.target_clip as usize) < self.clips.len() {
-                            self.active_mix[0] = (rule.target_clip as u16, 1.0);
-                            self.active_mix_len = 1;
-                            return true;
-                        }
-                    }
-                }
-                if let Some(dc) = cc.default_clip {
-                    if (dc as usize) < self.clips.len() {
-                        self.active_mix[0] = (dc as u16, 1.0);
+                    if rule.predicate.evaluate(playhead, self.loop_count)
+                        && (rule.target_clip as usize) < self.clips.len()
+                    {
+                        self.active_mix[0] = (rule.target_clip as u16, 1.0);
                         self.active_mix_len = 1;
                         return true;
                     }
+                }
+                if let Some(dc) = cc.default_clip
+                    && (dc as usize) < self.clips.len()
+                {
+                    self.active_mix[0] = (dc as u16, 1.0);
+                    self.active_mix_len = 1;
+                    return true;
                 }
             }
             ConditionalStrategy::Weighted | ConditionalStrategy::AllPass => {
@@ -646,27 +649,27 @@ impl Element {
                     if i >= self.active_mix.len() {
                         break;
                     }
-                    if rule.predicate.evaluate(playhead, self.loop_count) {
-                        if (rule.target_clip as usize) < self.clips.len() {
-                            let w = if matches!(cc.strategy, ConditionalStrategy::AllPass) {
-                                1.0
-                            } else {
-                                rule.weight.max(0.0)
-                            };
-                            self.active_mix[self.active_mix_len as usize] =
-                                (rule.target_clip as u16, w);
-                            self.active_mix_len += 1;
-                            total += w;
-                        }
+                    if rule.predicate.evaluate(playhead, self.loop_count)
+                        && (rule.target_clip as usize) < self.clips.len()
+                    {
+                        let w = if matches!(cc.strategy, ConditionalStrategy::AllPass) {
+                            1.0
+                        } else {
+                            rule.weight.max(0.0)
+                        };
+                        self.active_mix[self.active_mix_len as usize] =
+                            (rule.target_clip as u16, w);
+                        self.active_mix_len += 1;
+                        total += w;
                     }
                 }
                 if self.active_mix_len == 0 {
-                    if let Some(dc) = cc.default_clip {
-                        if (dc as usize) < self.clips.len() {
-                            self.active_mix[0] = (dc as u16, 1.0);
-                            self.active_mix_len = 1;
-                            return true;
-                        }
+                    if let Some(dc) = cc.default_clip
+                        && (dc as usize) < self.clips.len()
+                    {
+                        self.active_mix[0] = (dc as u16, 1.0);
+                        self.active_mix_len = 1;
+                        return true;
                     }
                 } else if total > 0.0 {
                     for i in 0..self.active_mix_len as usize {
@@ -935,6 +938,38 @@ impl CompiledPredicate {
                 val < *probability
             }
             CompiledPredicate::ExternalParamCmp { .. } => false, // not implemented yet
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sound::{SoundFormat, SoundSource};
+
+    #[test]
+    fn every_output_channel_is_preallocated() {
+        // Refilling the output buffer happens on the audio thread, so every channel must
+        // already have room for a full resampler chunk.
+        let format = SoundFormat {
+            sample_rate: 44_100,
+            channels: 1,
+            bits_per_sample: 16,
+        };
+        let source = SoundSource::new("t.wav".into(), format, true, "t.wav".into(), 10, vec![]);
+        let shared = Arc::new(SharedClipData {
+            source,
+            resampler_input: vec![vec![0.0; 10]],
+        });
+        let clip = SoundClip::new(0, 0, "t.wav".into(), shared, 0, 48_000).unwrap();
+        let max_out = clip.resampler.output_frames_max();
+        assert_eq!(clip.resampled_buffer.len(), MIX_CHANNELS);
+        for (ch, buf) in clip.resampled_buffer.iter().enumerate() {
+            assert!(
+                buf.capacity() >= max_out,
+                "channel {ch} has capacity {} < {max_out}",
+                buf.capacity()
+            );
         }
     }
 }

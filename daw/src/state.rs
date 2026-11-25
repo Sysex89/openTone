@@ -314,6 +314,16 @@ impl DawState {
         self.selection.selected_element_id = None;
     }
 
+    /// The timeline's current view (scroll position, zoom) for a widget drawn in `rect`.
+    pub fn timeline_view(&self, rect: egui::Rect) -> crate::utils::coordinates::TimelineView {
+        crate::utils::coordinates::TimelineView {
+            rect,
+            view_offset_samples: self.viewport.view_offset_samples,
+            zoom: self.viewport.zoom,
+            sample_rate: self.sample_rate,
+        }
+    }
+
     /// Swap the active UI theme at runtime
     pub fn set_theme(&mut self, new_theme: crate::config::Theme) {
         self.theme = new_theme;

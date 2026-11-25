@@ -80,4 +80,5 @@ On Windows the egui window hides the console in release via `#![cfg_attr(not(deb
 ## 11. Known Gaps
 - The runtime cannot load `.otex` exports yet.
 - Engine message handling and `SessionInfo` snapshots still allocate on the audio thread (small, but not zero).
+  Branch `runtime-v2-sketch` holds an early prototype of the intended fix: a control thread that builds immutable snapshots and an audio thread that only plays them (not wired into the DAW).
 - `daw/src/backupmain.rs` and runtime modules `element/behaviors`, `clip/`, `bank/loader.rs`, `session/project.rs` are not wired in.

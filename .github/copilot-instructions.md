@@ -4,7 +4,7 @@ Concise, project-specific guidance for AI assistants working in this repo. Focus
 
 ## 1. Workspace & Crates
 Rust cargo workspace (root `Cargo.toml`) with 3 crates:
-- `runtime/` (git submodule, repo `regxis_runtime`): real-time audio engine (cpal + ringbuf + rubato). Embeddable; provides `start_audio_engine()` and message-based control.
+- `runtime/`: real-time audio engine (cpal + ringbuf + rubato). Embeddable; provides `start_audio_engine()` and message-based control.
 - `daw/`: egui/eframe desktop authoring tool driving the engine by sending `EngineMessage`s and reacting to `UIEvent`s.
 - `file_format/`: editable project format (`.rgxproj`, JSON, versioned with migrations) and the optimized runtime export (`.otex`, bincode) plus export diagnostics.
 
@@ -80,4 +80,5 @@ On Windows the egui window hides the console in release via `#![cfg_attr(not(deb
 ## 11. Known Gaps
 - The runtime cannot load `.otex` exports yet.
 - Engine message handling and `SessionInfo` snapshots still allocate on the audio thread (small, but not zero).
+  Branch `runtime-v2-sketch` holds an early prototype of the intended fix: a control thread that builds immutable snapshots and an audio thread that only plays them (not wired into the DAW).
 - `daw/src/backupmain.rs` and runtime modules `element/behaviors`, `clip/`, `bank/loader.rs`, `session/project.rs` are not wired in.

@@ -66,7 +66,10 @@ Clip time math: absolute clip start = `element.start_time_samples + clip.element
 - Duplicating an element copies structure and behavior params but not clips.
 - Project files store sample positions at the project sample rate; loading rescales to the device rate.
 
-## 9. Build & Run
+## 9. Commits & Pull Requests
+- Never add by-lines to commit messages or PR descriptions: no `Co-Authored-By:` / `Signed-off-by:` trailers, no "Generated with ..." footers, no session links or tool attribution. Write only the summary and body describing the change.
+
+## 10. Build & Run
 - Linux needs ALSA headers: `libasound2-dev` + `pkg-config`.
 - Build workspace: `cargo build`; tests: `cargo test --workspace` (CI runs both).
 - Run DAW: `cargo run --bin daw` (use `--release` for audio performance).
@@ -74,7 +77,7 @@ Clip time math: absolute clip start = `element.start_time_samples + clip.element
 
 On Windows the egui window hides the console in release via `#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]`.
 
-## 10. Known Gaps
+## 11. Known Gaps
 - The runtime cannot load `.otex` exports yet.
 - Engine message handling and `SessionInfo` snapshots still allocate on the audio thread (small, but not zero).
 - `daw/src/backupmain.rs` and runtime modules `element/behaviors`, `clip/`, `bank/loader.rs`, `session/project.rs` are not wired in.

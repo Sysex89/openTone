@@ -1,6 +1,6 @@
+use crate::{AudioEngineHandle, state::DawState};
 use eframe::egui;
 use runtime::{BankId, CueId, LoadPriority};
-use crate::{state::DawState, AudioEngineHandle};
 
 #[derive(Default, Debug)]
 pub struct BankBrowserState {
@@ -62,12 +62,18 @@ impl BankBrowser {
 
                         ui.horizontal(|ui| {
                             // Bank status indicator
-                            let status_color = if is_loaded { egui::Color32::GREEN } else { egui::Color32::GRAY };
+                            let status_color = if is_loaded {
+                                egui::Color32::GREEN
+                            } else {
+                                egui::Color32::GRAY
+                            };
                             ui.colored_label(status_color, "●");
 
                             // Bank name - clickable to select
                             let bank_text = if is_current {
-                                egui::RichText::new(&bank.name).strong().color(egui::Color32::WHITE)
+                                egui::RichText::new(&bank.name)
+                                    .strong()
+                                    .color(egui::Color32::WHITE)
                             } else {
                                 egui::RichText::new(&bank.name)
                             };
@@ -79,7 +85,10 @@ impl BankBrowser {
                                 // and edits target the cue the UI shows.
                                 state.current_cue_id = bank.cue_infos.first().map(|c| c.id);
                                 if let Some(cue_id) = state.current_cue_id {
-                                    engine.send(runtime::EngineMessage::SelectCue { bank_id: bank.id, cue_id });
+                                    engine.send(runtime::EngineMessage::SelectCue {
+                                        bank_id: bank.id,
+                                        cue_id,
+                                    });
                                 }
                                 selection_changed = true;
                             }
@@ -95,7 +104,8 @@ impl BankBrowser {
                                 }
                                 ui.separator();
                                 if ui.button("♾️ Rename Bank").clicked() {
-                                    state.bank_browser_state.show_rename_bank_dialog = Some(bank.id);
+                                    state.bank_browser_state.show_rename_bank_dialog =
+                                        Some(bank.id);
                                     state.bank_browser_state.rename_bank_name = bank.name.clone();
                                     ui.close();
                                 }
@@ -105,23 +115,26 @@ impl BankBrowser {
                                 }
                             });
 
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                // Delete button
-                                if ui.small_button("❌").clicked() {
-                                    engine.send(runtime::EngineMessage::DeleteBank(bank.id));
-                                }
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    // Delete button
+                                    if ui.small_button("❌").clicked() {
+                                        engine.send(runtime::EngineMessage::DeleteBank(bank.id));
+                                    }
 
-                                // Load/Unload button
-                                let button_text = if is_loaded { "📤" } else { "💾" };
-                                if ui.small_button(button_text).clicked() {
-                                    let message = if is_loaded {
-                                        runtime::EngineMessage::UnloadBank(bank.id)
-                                    } else {
-                                        runtime::EngineMessage::LoadBank(bank.id)
-                                    };
-                                    engine.send(message);
-                                }
-                            });
+                                    // Load/Unload button
+                                    let button_text = if is_loaded { "📤" } else { "💾" };
+                                    if ui.small_button(button_text).clicked() {
+                                        let message = if is_loaded {
+                                            runtime::EngineMessage::UnloadBank(bank.id)
+                                        } else {
+                                            runtime::EngineMessage::LoadBank(bank.id)
+                                        };
+                                        engine.send(message);
+                                    }
+                                },
+                            );
                         });
 
                         // Show cues if this bank is current
@@ -132,12 +145,15 @@ impl BankBrowser {
 
                                     ui.horizontal(|ui| {
                                         let cue_text = if is_current_cue {
-                                            egui::RichText::new(&format!("🎵 {}", cue.name)).italics().color(egui::Color32::WHITE)
+                                            egui::RichText::new(format!("🎵 {}", cue.name))
+                                                .italics()
+                                                .color(egui::Color32::WHITE)
                                         } else {
-                                            egui::RichText::new(&format!("🎵 {}", cue.name))
+                                            egui::RichText::new(format!("🎵 {}", cue.name))
                                         };
 
-                                        let cue_response = ui.selectable_label(is_current_cue, cue_text);
+                                        let cue_response =
+                                            ui.selectable_label(is_current_cue, cue_text);
                                         if cue_response.clicked() {
                                             state.current_cue_id = Some(cue.id);
                                             selection_changed = true;
@@ -166,21 +182,29 @@ impl BankBrowser {
                                             }
                                         });
 
-                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                            // Delete cue button
-                                            if ui.small_button("❌").clicked() {
-                                                engine.send(runtime::EngineMessage::DeleteCue {
-                                                    bank_id: bank.id,
-                                                    cue_id: cue.id,
-                                                });
-                                            }
-                                        });
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                // Delete cue button
+                                                if ui.small_button("❌").clicked() {
+                                                    engine.send(
+                                                        runtime::EngineMessage::DeleteCue {
+                                                            bank_id: bank.id,
+                                                            cue_id: cue.id,
+                                                        },
+                                                    );
+                                                }
+                                            },
+                                        );
                                     });
 
                                     // Show cue info
                                     ui.horizontal(|ui| {
                                         ui.small(format!("Layers: {}", cue.layers.len()));
-                                        ui.small(format!("Duration: {:.2}s", cue.duration_samples as f32 / state.sample_rate as f32));
+                                        ui.small(format!(
+                                            "Duration: {:.2}s",
+                                            cue.duration_samples as f32 / state.sample_rate as f32
+                                        ));
                                     });
                                 }
 
@@ -215,7 +239,10 @@ impl BankBrowser {
                 if let Some(session) = &state.session {
                     ui.separator();
                     ui.small(format!("Loaded banks: {}", session.loaded_bank_ids.len()));
-                    ui.small(format!("Sample rate: {} Hz", session.global_settings.sample_rate));
+                    ui.small(format!(
+                        "Sample rate: {} Hz",
+                        session.global_settings.sample_rate
+                    ));
                 }
             });
 

@@ -1,7 +1,6 @@
-pub mod session;
-pub mod project;
 pub mod info;
+#[allow(clippy::module_inception)] // <name>/<name>.rs layout; items are re-exported below
+pub mod session;
 
-pub use session::{Session, SessionId, GlobalSettings};
-pub use project::{ProjectMetadata, ProjectFile};
 pub use info::SessionInfo;
+pub use session::{GlobalSettings, Session, SessionId};

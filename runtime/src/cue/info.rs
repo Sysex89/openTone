@@ -1,7 +1,7 @@
 use crate::{
+    cue::trigger::TriggerParameters,
     cue::{Cue, CueId, PlaybackState},
     layer::LayerInfo,
-    cue::trigger::TriggerParameters,
 };
 
 /// Information about a cue for the DAW interface

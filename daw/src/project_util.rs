@@ -4,8 +4,8 @@ use crate::state::DawState;
 use file_format::behavior::{behavior_from_params, behavior_params};
 use file_format::project::model::*;
 use runtime::element::Element;
-use runtime::layer::Layer;
 use runtime::element::SoundClip;
+use runtime::layer::Layer;
 use runtime::{Bank, BankId, Cue, CueId, ElementType, LoadPriority, Session};
 
 fn element_type_name(t: ElementType) -> &'static str {
@@ -40,16 +40,24 @@ pub fn build_project_from_state(state: &DawState) -> Option<Project> {
             for l in &c.layers {
                 let mut elements = Vec::new();
                 for e in &l.elements {
-                    let clips = e.clips.iter().map(|clip| ProjectClip {
-                        name: clip.name.clone(),
-                        asset_path: clip.asset_id.clone(),
-                        element_offset_samples: clip.element_offset_samples,
-                        length_samples: clip.length_samples,
-                        gain_db: (clip.gain_db.is_finite() && clip.gain_db != 0.0).then_some(clip.gain_db),
-                    }).collect();
+                    let clips = e
+                        .clips
+                        .iter()
+                        .map(|clip| ProjectClip {
+                            name: clip.name.clone(),
+                            asset_path: clip.asset_id.clone(),
+                            element_offset_samples: clip.element_offset_samples,
+                            length_samples: clip.length_samples,
+                            gain_db: (clip.gain_db.is_finite() && clip.gain_db != 0.0)
+                                .then_some(clip.gain_db),
+                        })
+                        .collect();
                     elements.push(ProjectElement {
                         name: e.name.clone(),
-                        behavior: behavior_from_params(element_type_name(e.element_type), e.behavior_params.as_ref()),
+                        behavior: behavior_from_params(
+                            element_type_name(e.element_type),
+                            e.behavior_params.as_ref(),
+                        ),
                         start_time_samples: e.start_time_samples,
                         duration_samples: e.duration_samples,
                         clips,
@@ -64,9 +72,18 @@ pub fn build_project_from_state(state: &DawState) -> Option<Project> {
                     solo: Some(l.solo),
                 });
             }
-            cues.push(ProjectCue { name: c.name.clone(), layers, loop_enabled: Some(c.loop_enabled), loop_start: Some(c.loop_start), loop_end: Some(c.loop_end) });
+            cues.push(ProjectCue {
+                name: c.name.clone(),
+                layers,
+                loop_enabled: Some(c.loop_enabled),
+                loop_start: Some(c.loop_start),
+                loop_end: Some(c.loop_end),
+            });
         }
-        banks.push(ProjectBank { name: b.name.clone(), cues });
+        banks.push(ProjectBank {
+            name: b.name.clone(),
+            cues,
+        });
     }
     let ui_state = UiState {
         last_selected_cue: state.current_cue().map(|c| c.name.clone()),
@@ -85,10 +102,18 @@ pub fn build_project_from_state(state: &DawState) -> Option<Project> {
     });
     let project = Project {
         version: file_format::CURRENT_PROJECT_VERSION,
-        session: ProjectSession { sample_rate: state.sample_rate, banks },
+        session: ProjectSession {
+            sample_rate: state.sample_rate,
+            banks,
+        },
         ui_state: Some(ui_state),
         metadata,
-        assets: state.imported_assets.iter().cloned().map(|path| ProjectAsset { path }).collect(),
+        assets: state
+            .imported_assets
+            .iter()
+            .cloned()
+            .map(|path| ProjectAsset { path })
+            .collect(),
         extras: None,
     };
     Some(project)
@@ -113,18 +138,33 @@ pub fn build_session_from_project(
     path: Option<PathBuf>,
     mut build_clip: impl FnMut(&str, u64) -> anyhow::Result<SoundClip>,
 ) -> LoadedSession {
-    let project_rate = if project.session.sample_rate == 0 { engine_rate } else { project.session.sample_rate };
+    let project_rate = if project.session.sample_rate == 0 {
+        engine_rate
+    } else {
+        project.session.sample_rate
+    };
     let scale = |samples: u64| -> u64 {
-        if project_rate == engine_rate { samples } else { (samples as u128 * engine_rate as u128 / project_rate as u128) as u64 }
+        if project_rate == engine_rate {
+            samples
+        } else {
+            (samples as u128 * engine_rate as u128 / project_rate as u128) as u64
+        }
     };
     let mut warnings = Vec::new();
 
-    let title = project.metadata.as_ref().and_then(|m| m.title.clone()).unwrap_or_else(|| "Untitled".to_string());
+    let title = project
+        .metadata
+        .as_ref()
+        .and_then(|m| m.title.clone())
+        .unwrap_or_else(|| "Untitled".to_string());
     let mut session = Session::new(title);
     session.global_settings.sample_rate = engine_rate;
     session.project_path = path;
 
-    let wanted_cue = project.ui_state.as_ref().and_then(|u| u.last_selected_cue.clone());
+    let wanted_cue = project
+        .ui_state
+        .as_ref()
+        .and_then(|u| u.last_selected_cue.clone());
     let mut active_cue: Option<(BankId, CueId)> = None;
     let mut first_cue: Option<(BankId, CueId)> = None;
 
@@ -139,7 +179,10 @@ pub fn build_session_from_project(
             cue.loop_end = scale(pcue.loop_end.unwrap_or(0));
             for (layer_index, player) in pcue.layers.iter().enumerate() {
                 let layer_id = cue.next_layer_id();
-                let name = player.name.clone().unwrap_or_else(|| format!("Layer {layer_index}"));
+                let name = player
+                    .name
+                    .clone()
+                    .unwrap_or_else(|| format!("Layer {layer_index}"));
                 let mut layer = Layer::new(layer_id, name);
                 layer.volume = player.volume.unwrap_or(1.0);
                 layer.pan = player.pan.unwrap_or(0.0);
@@ -164,7 +207,10 @@ pub fn build_session_from_project(
                                 clip.gain = 10f32.powf(pclip.gain_db.unwrap_or(0.0) / 20.0);
                                 element.add_clip(clip);
                             }
-                            Err(e) => warnings.push(format!("{} / {} / {}: {e}", pbank.name, pcue.name, pel.name)),
+                            Err(e) => warnings.push(format!(
+                                "{} / {} / {}: {e}",
+                                pbank.name, pcue.name, pel.name
+                            )),
                         }
                     }
                     layer.add_element(element);
@@ -183,7 +229,11 @@ pub fn build_session_from_project(
         let _ = session.load_bank(bank_id);
     }
 
-    LoadedSession { session, active_cue: active_cue.or(first_cue), warnings }
+    LoadedSession {
+        session,
+        active_cue: active_cue.or(first_cue),
+        warnings,
+    }
 }
 
 #[cfg(test)]
@@ -199,7 +249,12 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("regxis_daw_test_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(name);
-        let spec = hound::WavSpec { channels: 2, sample_rate: rate, bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
+        let spec = hound::WavSpec {
+            channels: 2,
+            sample_rate: rate,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
         let mut w = hound::WavWriter::create(&path, spec).unwrap();
         for i in 0..frames * 2 {
             w.write_sample(((i % 100) as i16) * 100).unwrap();
@@ -210,8 +265,11 @@ mod tests {
 
     fn clip_builder(engine_rate: u32) -> impl FnMut(&str, u64) -> anyhow::Result<SoundClip> {
         move |path, offset| {
-            let shared = Arc::new(runtime::asset_manager::load_wav(std::path::Path::new(path))?);
-            SoundClip::new(0, 0, path.to_string(), shared, offset, engine_rate).map_err(anyhow::Error::msg)
+            let shared = Arc::new(runtime::asset_manager::load_wav(std::path::Path::new(
+                path,
+            ))?);
+            SoundClip::new(0, 0, path.to_string(), shared, offset, engine_rate)
+                .map_err(anyhow::Error::msg)
         }
     }
 
@@ -220,11 +278,21 @@ mod tests {
             ElementPlaybackMode::Sequential,
             ElementPlaybackMode::RoundRobin,
             ElementPlaybackMode::Random,
-            ElementPlaybackMode::Crossfade(CrossfadeSpec { curve: Some("Linear".into()) }),
+            ElementPlaybackMode::Crossfade(CrossfadeSpec {
+                curve: Some("Linear".into()),
+            }),
             ElementPlaybackMode::Conditional(ConditionalSpec {
                 strategy: ConditionStrategy::FirstMatch,
                 default_clip: Some(0),
-                rules: vec![ConditionRule { predicate: ConditionPredicate::LoopCountModulo { modulo: 2, equals: 1 }, target_clip: 0, weight: None, priority: Some(1) }],
+                rules: vec![ConditionRule {
+                    predicate: ConditionPredicate::LoopCountModulo {
+                        modulo: 2,
+                        equals: 1,
+                    },
+                    target_clip: 0,
+                    weight: None,
+                    priority: Some(1),
+                }],
             }),
         ];
         let elements = behaviors
@@ -235,7 +303,17 @@ mod tests {
                 behavior,
                 start_time_samples: i as u64 * 48_000,
                 duration_samples: 24_000,
-                clips: vec![ProjectClip { name: std::path::Path::new(wav).file_name().unwrap().to_string_lossy().into_owned(), asset_path: wav.into(), element_offset_samples: 480, length_samples: clip_len, gain_db: Some(-6.0) }],
+                clips: vec![ProjectClip {
+                    name: std::path::Path::new(wav)
+                        .file_name()
+                        .unwrap()
+                        .to_string_lossy()
+                        .into_owned(),
+                    asset_path: wav.into(),
+                    element_offset_samples: 480,
+                    length_samples: clip_len,
+                    gain_db: Some(-6.0),
+                }],
             })
             .collect();
         Project {
@@ -247,7 +325,14 @@ mod tests {
                         name: "Music".into(),
                         cues: vec![ProjectCue {
                             name: "Intro".into(),
-                            layers: vec![ProjectLayer { name: Some("Drums".into()), elements, volume: Some(0.5), pan: Some(-0.25), mute: Some(false), solo: Some(true) }],
+                            layers: vec![ProjectLayer {
+                                name: Some("Drums".into()),
+                                elements,
+                                volume: Some(0.5),
+                                pan: Some(-0.25),
+                                mute: Some(false),
+                                solo: Some(true),
+                            }],
                             loop_enabled: Some(true),
                             loop_start: Some(1000),
                             loop_end: Some(96_000),
@@ -255,12 +340,31 @@ mod tests {
                     },
                     ProjectBank {
                         name: "SFX".into(),
-                        cues: vec![ProjectCue { name: "Hit".into(), layers: vec![], loop_enabled: Some(false), loop_start: Some(0), loop_end: Some(0) }],
+                        cues: vec![ProjectCue {
+                            name: "Hit".into(),
+                            layers: vec![],
+                            loop_enabled: Some(false),
+                            loop_start: Some(0),
+                            loop_end: Some(0),
+                        }],
                     },
                 ],
             },
-            ui_state: Some(UiState { last_selected_cue: Some("Hit".into()), zoom: Some(100.0), snap_enabled: Some(true), snap_interval_samples: Some(4800) }),
-            metadata: Some(ProjectMetadata { title: Some("Demo".into()), version: Some(env!("CARGO_PKG_VERSION").into()), author: None, description: None, created_date: None, modified_date: None, tags: None }),
+            ui_state: Some(UiState {
+                last_selected_cue: Some("Hit".into()),
+                zoom: Some(100.0),
+                snap_enabled: Some(true),
+                snap_interval_samples: Some(4800),
+            }),
+            metadata: Some(ProjectMetadata {
+                title: Some("Demo".into()),
+                version: Some(env!("CARGO_PKG_VERSION").into()),
+                author: None,
+                description: None,
+                created_date: None,
+                modified_date: None,
+                tags: None,
+            }),
             assets: vec![ProjectAsset { path: wav.into() }],
             extras: None,
         }
@@ -278,9 +382,14 @@ mod tests {
     fn project_round_trips_through_runtime_session() {
         let wav = temp_wav("roundtrip.wav", ENGINE_RATE, 4800);
         let original = sample_project(&wav, 4800);
-        let loaded = build_session_from_project(&original, ENGINE_RATE, None, clip_builder(ENGINE_RATE));
+        let loaded =
+            build_session_from_project(&original, ENGINE_RATE, None, clip_builder(ENGINE_RATE));
         assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
-        assert_eq!(loaded.active_cue, Some((1, 0)), "last selected cue is restored");
+        assert_eq!(
+            loaded.active_cue,
+            Some((1, 0)),
+            "last selected cue is restored"
+        );
 
         let mut state = state_from_session(&loaded.session, loaded.active_cue);
         state.imported_assets = vec![wav.clone()];
@@ -303,8 +412,14 @@ mod tests {
                 }
             }
         }
-        assert_eq!(format!("{:?}", original.session), format!("{:?}", saved_norm.session));
-        assert_eq!(format!("{:?}", original.ui_state), format!("{:?}", saved_norm.ui_state));
+        assert_eq!(
+            format!("{:?}", original.session),
+            format!("{:?}", saved_norm.session)
+        );
+        assert_eq!(
+            format!("{:?}", original.ui_state),
+            format!("{:?}", saved_norm.ui_state)
+        );
     }
 
     #[test]
@@ -313,21 +428,31 @@ mod tests {
         let mut project = sample_project(&wav, 4410);
         project.session.sample_rate = 44_100;
         project.session.banks[0].cues[0].layers[0].elements[1].start_time_samples = 44_100;
-        let loaded = build_session_from_project(&project, ENGINE_RATE, None, clip_builder(ENGINE_RATE));
+        let loaded =
+            build_session_from_project(&project, ENGINE_RATE, None, clip_builder(ENGINE_RATE));
         let cue = loaded.session.get_bank(0).unwrap().get_cue(0).unwrap();
         assert_eq!(cue.loop_end, 96_000 * 48_000 / 44_100);
         let el = &cue.layers[0].elements[1];
         assert_eq!(el.start_time_samples, 48_000, "one second stays one second");
-        assert_eq!(el.clips[0].output_len(), 4800, "clip length is reported at the engine rate");
+        assert_eq!(
+            el.clips[0].output_len(),
+            4800,
+            "clip length is reported at the engine rate"
+        );
     }
 
     #[test]
     fn missing_audio_is_reported_not_fatal() {
         let project = sample_project("/definitely/missing.wav", 100);
-        let loaded = build_session_from_project(&project, ENGINE_RATE, None, clip_builder(ENGINE_RATE));
+        let loaded =
+            build_session_from_project(&project, ENGINE_RATE, None, clip_builder(ENGINE_RATE));
         assert_eq!(loaded.warnings.len(), 5);
         let cue = loaded.session.get_bank(0).unwrap().get_cue(0).unwrap();
-        assert_eq!(cue.layers[0].elements.len(), 5, "elements survive even if their audio is missing");
+        assert_eq!(
+            cue.layers[0].elements.len(),
+            5,
+            "elements survive even if their audio is missing"
+        );
     }
 
     #[test]
@@ -336,10 +461,19 @@ mod tests {
         let mut project = sample_project(&wav, 100);
         let layer = project.session.banks[0].cues[0].layers[0].clone();
         project.session.banks[0].cues[0].layers.push(layer);
-        let loaded = build_session_from_project(&project, ENGINE_RATE, None, clip_builder(ENGINE_RATE));
+        let loaded =
+            build_session_from_project(&project, ENGINE_RATE, None, clip_builder(ENGINE_RATE));
         let cue = loaded.session.get_bank(0).unwrap().get_cue(0).unwrap();
-        let mut element_ids: Vec<u64> = cue.layers.iter().flat_map(|l| l.elements.iter().map(|e| e.id)).collect();
-        let mut clip_ids: Vec<u64> = cue.layers.iter().flat_map(|l| l.elements.iter().flat_map(|e| e.clips.iter().map(|c| c.id))).collect();
+        let mut element_ids: Vec<u64> = cue
+            .layers
+            .iter()
+            .flat_map(|l| l.elements.iter().map(|e| e.id))
+            .collect();
+        let mut clip_ids: Vec<u64> = cue
+            .layers
+            .iter()
+            .flat_map(|l| l.elements.iter().flat_map(|e| e.clips.iter().map(|c| c.id)))
+            .collect();
         let (n_el, n_clip) = (element_ids.len(), clip_ids.len());
         element_ids.dedup();
         clip_ids.sort();

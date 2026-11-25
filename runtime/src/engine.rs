@@ -4,8 +4,8 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, Sample, SizedSample};
 use ringbuf::{HeapConsumer, HeapProducer};
 
-use crate::element::{Element, ElementType, SoundClip};
 use crate::element::element::MIX_CHANNELS;
+use crate::element::{Element, ElementType, SoundClip};
 use crate::{BankId, CueId, PlaybackState, Session, SessionInfo};
 
 #[derive(Debug, Clone)]
@@ -102,7 +102,11 @@ impl AudioEngine {
     fn default_session(name: String, sample_rate: u32) -> Session {
         let mut session = Session::new(name);
         session.global_settings.sample_rate = sample_rate;
-        let mut bank = crate::Bank::new(0, "Default Bank".to_string(), crate::LoadPriority::Essential);
+        let mut bank = crate::Bank::new(
+            0,
+            "Default Bank".to_string(),
+            crate::LoadPriority::Essential,
+        );
         bank.add_cue(crate::Cue::new(0, "Default Cue".to_string(), sample_rate));
         session.add_bank(bank);
         let _ = session.load_bank(0);
@@ -141,7 +145,7 @@ impl AudioEngine {
             Err((mut engine, reason)) => {
                 eprintln!("Audio engine: {reason}; continuing without audio output");
                 let _ = engine.sender.push(UIEvent::OutputUnavailable(reason));
-                engine
+                *engine
             }
         };
         engine.run_without_device();
@@ -149,14 +153,19 @@ impl AudioEngine {
 
     /// Try to open and start the default output stream. On failure the engine is handed back
     /// together with a human-readable reason.
-    fn start_device_stream(mut self) -> Result<cpal::Stream, (Self, String)> {
+    fn start_device_stream(mut self) -> Result<cpal::Stream, (Box<Self>, String)> {
         let host = cpal::default_host();
         let Some(device) = host.default_output_device() else {
-            return Err((self, "no audio output device found".to_string()));
+            return Err((Box::new(self), "no audio output device found".to_string()));
         };
         let supported = match device.default_output_config() {
             Ok(c) => c,
-            Err(e) => return Err((self, format!("audio output has no usable configuration: {e}"))),
+            Err(e) => {
+                return Err((
+                    Box::new(self),
+                    format!("audio output has no usable configuration: {e}"),
+                ));
+            }
         };
         let sample_format = supported.sample_format();
         let config: cpal::StreamConfig = supported.into();
@@ -173,17 +182,25 @@ impl AudioEngine {
             cpal::SampleFormat::I8 => build_stream::<i8>(&device, &config, handoff_rx),
             cpal::SampleFormat::U16 => build_stream::<u16>(&device, &config, handoff_rx),
             cpal::SampleFormat::U8 => build_stream::<u8>(&device, &config, handoff_rx),
-            other => return Err((self, format!("unsupported output sample format {other:?}"))),
+            other => {
+                return Err((
+                    Box::new(self),
+                    format!("unsupported output sample format {other:?}"),
+                ));
+            }
         };
         let stream = match stream {
             Ok(s) => s,
-            Err(e) => return Err((self, format!("could not open audio output: {e}"))),
+            Err(e) => return Err((Box::new(self), format!("could not open audio output: {e}"))),
         };
         if let Err(e) = stream.play() {
-            return Err((self, format!("could not start audio output: {e}")));
+            return Err((Box::new(self), format!("could not start audio output: {e}")));
         }
         if let Err(std::sync::mpsc::SendError(engine)) = handoff_tx.send(self) {
-            return Err((engine, "audio output closed during startup".to_string()));
+            return Err((
+                Box::new(engine),
+                "audio output closed during startup".to_string(),
+            ));
         }
         Ok(stream)
     }
@@ -255,11 +272,15 @@ impl AudioEngine {
                 }
                 EngineMessage::Pause => {
                     self.is_playing = false;
-                    if let Some(cue) = self.get_current_cue() { cue.pause(); }
+                    if let Some(cue) = self.get_current_cue() {
+                        cue.pause();
+                    }
                 }
                 EngineMessage::Stop => {
                     self.is_playing = false;
-                    if let Some(cue) = self.get_current_cue() { cue.stop(); }
+                    if let Some(cue) = self.get_current_cue() {
+                        cue.stop();
+                    }
                     // Immediately notify UI so playhead jumps visually to start.
                     let _ = self.sender.push(UIEvent::UpdatePlayhead(0));
                 }
@@ -267,12 +288,24 @@ impl AudioEngine {
                     if let Some(cue) = self.get_cue_mut(bank_id, cue_id) {
                         let new_layer_id = cue.next_layer_id();
                         let name = format!("Layer {}", cue.layers.len());
-                        cue.layers.push(crate::layer::Layer::new(new_layer_id, name));
+                        cue.layers
+                            .push(crate::layer::Layer::new(new_layer_id, name));
                     }
                     needs_session_update = true;
                 }
-                EngineMessage::SetLayerMix { bank_id, cue_id, layer_id, volume, pan, mute, solo } => {
-                    if let Some(layer) = self.get_cue_mut(bank_id, cue_id).and_then(|c| c.get_layer_mut(layer_id)) {
+                EngineMessage::SetLayerMix {
+                    bank_id,
+                    cue_id,
+                    layer_id,
+                    volume,
+                    pan,
+                    mute,
+                    solo,
+                } => {
+                    if let Some(layer) = self
+                        .get_cue_mut(bank_id, cue_id)
+                        .and_then(|c| c.get_layer_mut(layer_id))
+                    {
                         layer.volume = volume.max(0.0);
                         layer.pan = pan.clamp(-1.0, 1.0);
                         layer.mute = mute;
@@ -280,7 +313,15 @@ impl AudioEngine {
                     }
                     needs_session_update = true;
                 }
-                EngineMessage::AddElementToCue { bank_id, cue_id, layer_id, element_type, name, start_time_samples, duration_samples } => {
+                EngineMessage::AddElementToCue {
+                    bank_id,
+                    cue_id,
+                    layer_id,
+                    element_type,
+                    name,
+                    start_time_samples,
+                    duration_samples,
+                } => {
                     if let Some(cue) = self.get_cue_mut(bank_id, cue_id) {
                         let new_element_id = cue.next_element_id();
                         if let Some(layer) = cue.layers.iter_mut().find(|l| l.id == layer_id) {
@@ -296,12 +337,22 @@ impl AudioEngine {
                     }
                     needs_session_update = true;
                 }
-                EngineMessage::AddClip { bank_id, cue_id, element_id, mut clip } => {
+                EngineMessage::AddClip {
+                    bank_id,
+                    cue_id,
+                    element_id,
+                    mut clip,
+                } => {
                     if let Some(cue) = self.get_cue_mut(bank_id, cue_id) {
                         let playhead = cue.playhead;
                         clip.id = cue.next_clip_id();
                         clip.element_id = element_id;
-                        if let Some(element) = cue.layers.iter_mut().flat_map(|l| l.elements.iter_mut()).find(|e| e.id == element_id) {
+                        if let Some(element) = cue
+                            .layers
+                            .iter_mut()
+                            .flat_map(|l| l.elements.iter_mut())
+                            .find(|e| e.id == element_id)
+                        {
                             let start = element.start_time_samples + clip.element_offset_samples;
                             clip.retime(playhead, start);
                             element.add_clip(*clip);
@@ -309,25 +360,46 @@ impl AudioEngine {
                     }
                     needs_session_update = true;
                 }
-                EngineMessage::MoveClip { clip_id, new_element_offset_samples, new_element_id } => {
+                EngineMessage::MoveClip {
+                    clip_id,
+                    new_element_offset_samples,
+                    new_element_id,
+                } => {
                     if let Some(cue) = self.get_current_cue() {
                         let playhead = cue.playhead;
                         let clip_to_move = cue
                             .layers
                             .iter_mut()
                             .flat_map(|l| l.elements.iter_mut())
-                            .find_map(|e| e.clips.iter().position(|c| c.id == clip_id).map(|i| e.clips.remove(i)));
+                            .find_map(|e| {
+                                e.clips
+                                    .iter()
+                                    .position(|c| c.id == clip_id)
+                                    .map(|i| e.clips.remove(i))
+                            });
                         if let Some(mut clip) = clip_to_move {
                             let old_element_id = clip.element_id;
-                            let target_id = if cue.layers.iter().any(|l| l.elements.iter().any(|e| e.id == new_element_id)) {
+                            let target_id = if cue
+                                .layers
+                                .iter()
+                                .any(|l| l.elements.iter().any(|e| e.id == new_element_id))
+                            {
                                 clip.element_offset_samples = new_element_offset_samples;
                                 new_element_id
                             } else {
                                 old_element_id // target vanished: put the clip back where it was
                             };
-                            if let Some(el) = cue.layers.iter_mut().flat_map(|l| l.elements.iter_mut()).find(|e| e.id == target_id) {
+                            if let Some(el) = cue
+                                .layers
+                                .iter_mut()
+                                .flat_map(|l| l.elements.iter_mut())
+                                .find(|e| e.id == target_id)
+                            {
                                 clip.element_id = target_id;
-                                clip.retime(playhead, el.start_time_samples + clip.element_offset_samples);
+                                clip.retime(
+                                    playhead,
+                                    el.start_time_samples + clip.element_offset_samples,
+                                );
                                 el.clips.push(clip);
                             }
                         }
@@ -345,27 +417,48 @@ impl AudioEngine {
                         }
                         cue.playhead
                     });
-                    if let Some(ph) = new_playhead { let _ = self.sender.push(UIEvent::UpdatePlayhead(ph)); }
+                    if let Some(ph) = new_playhead {
+                        let _ = self.sender.push(UIEvent::UpdatePlayhead(ph));
+                    }
                 }
                 EngineMessage::DeleteClip(clip_id) => {
                     if let Some(cue) = self.get_current_cue() {
-                        for layer in cue.layers.iter_mut() { for element in layer.elements.iter_mut() { element.remove_clip(clip_id); } }
+                        for layer in cue.layers.iter_mut() {
+                            for element in layer.elements.iter_mut() {
+                                element.remove_clip(clip_id);
+                            }
+                        }
                     }
                     needs_session_update = true;
                 }
-                EngineMessage::DeleteElementInCue { bank_id, cue_id, element_id } => {
+                EngineMessage::DeleteElementInCue {
+                    bank_id,
+                    cue_id,
+                    element_id,
+                } => {
                     if let Some(cue) = self.get_cue_mut(bank_id, cue_id) {
-                        for layer in cue.layers.iter_mut() { layer.elements.retain(|e| e.id != element_id); }
+                        for layer in cue.layers.iter_mut() {
+                            layer.elements.retain(|e| e.id != element_id);
+                        }
                     }
                     needs_session_update = true;
                 }
-                EngineMessage::DuplicateElementInCue { bank_id, cue_id, element_id } => {
+                EngineMessage::DuplicateElementInCue {
+                    bank_id,
+                    cue_id,
+                    element_id,
+                } => {
                     if let Some(cue) = self.get_cue_mut(bank_id, cue_id) {
                         let new_element_id = cue.next_element_id();
                         for layer in cue.layers.iter_mut() {
-                            if let Some(element) = layer.elements.iter().find(|e| e.id == element_id) {
+                            if let Some(element) =
+                                layer.elements.iter().find(|e| e.id == element_id)
+                            {
                                 // Clips are not copied (they own resampler state); see project docs.
-                                let copy = element.duplicate_without_clips(new_element_id, format!("{} Copy", element.name));
+                                let copy = element.duplicate_without_clips(
+                                    new_element_id,
+                                    format!("{} Copy", element.name),
+                                );
                                 layer.elements.push(copy);
                                 break;
                             }
@@ -373,41 +466,70 @@ impl AudioEngine {
                     }
                     needs_session_update = true;
                 }
-                EngineMessage::MoveElementInCue { bank_id, cue_id, element_id, new_layer_id, new_start_time_samples, new_duration_samples } => {
+                EngineMessage::MoveElementInCue {
+                    bank_id,
+                    cue_id,
+                    element_id,
+                    new_layer_id,
+                    new_start_time_samples,
+                    new_duration_samples,
+                } => {
                     if let Some(cue) = self.get_cue_mut(bank_id, cue_id) {
                         let playhead = cue.playhead;
                         let sr = cue.sample_rate;
                         let mut found = None;
                         for layer in cue.layers.iter_mut() {
-                            if let Some(pos) = layer.elements.iter().position(|e| e.id == element_id) {
+                            if let Some(pos) =
+                                layer.elements.iter().position(|e| e.id == element_id)
+                            {
                                 found = Some((layer.id, layer.elements.remove(pos)));
                                 break;
                             }
                         }
                         if let Some((old_layer_id, mut element)) = found {
-                            let target_layer_id = if cue.layers.iter().any(|l| l.id == new_layer_id) { new_layer_id } else { old_layer_id };
+                            let target_layer_id = if cue.layers.iter().any(|l| l.id == new_layer_id)
+                            {
+                                new_layer_id
+                            } else {
+                                old_layer_id
+                            };
                             element.layer_id = target_layer_id;
                             element.start_time_samples = new_start_time_samples;
                             element.duration_samples = new_duration_samples;
                             element.retime_clips_for_playhead(playhead, sr);
-                            if let Some(target) = cue.layers.iter_mut().find(|l| l.id == target_layer_id) {
+                            if let Some(target) =
+                                cue.layers.iter_mut().find(|l| l.id == target_layer_id)
+                            {
                                 target.elements.push(element);
                             }
                         }
                     }
                     needs_session_update = true;
                 }
-                EngineMessage::SetElementTypeInCue { bank_id, cue_id, element_id, element_type } => {
-                    if let Some(cue) = self.get_cue_mut(bank_id, cue_id) {
-                        if let Some(element) = cue.layers.iter_mut().flat_map(|l| l.elements.iter_mut()).find(|e| e.id == element_id) {
-                            element.element_type = element_type;
-                        }
+                EngineMessage::SetElementTypeInCue {
+                    bank_id,
+                    cue_id,
+                    element_id,
+                    element_type,
+                } => {
+                    if let Some(cue) = self.get_cue_mut(bank_id, cue_id)
+                        && let Some(element) = cue
+                            .layers
+                            .iter_mut()
+                            .flat_map(|l| l.elements.iter_mut())
+                            .find(|e| e.id == element_id)
+                    {
+                        element.element_type = element_type;
                     }
                     needs_session_update = true;
                 }
-                EngineMessage::CreateBank { name, load_priority } => {
+                EngineMessage::CreateBank {
+                    name,
+                    load_priority,
+                } => {
                     let bank_id = self.session.allocate_bank_id();
-                    self.session.add_bank(crate::Bank::new(bank_id, name, load_priority));
+                    self.session
+                        .add_bank(crate::Bank::new(bank_id, name, load_priority));
                     needs_session_update = true;
                 }
                 EngineMessage::LoadBank(bank_id) => {
@@ -432,7 +554,9 @@ impl AudioEngine {
                     }
                 }
                 EngineMessage::RenameBank { bank_id, new_name } => {
-                    if let Some(bank) = self.session.get_bank_mut(bank_id) { bank.name = new_name; }
+                    if let Some(bank) = self.session.get_bank_mut(bank_id) {
+                        bank.name = new_name;
+                    }
                     needs_session_update = true;
                 }
                 EngineMessage::CreateCue { bank_id, name } => {
@@ -446,7 +570,9 @@ impl AudioEngine {
                 EngineMessage::SelectCue { bank_id, cue_id } => {
                     if self.current_cue_id != Some((bank_id, cue_id)) {
                         // Leave the previous cue stopped so it restarts cleanly when reselected.
-                        if let Some(cue) = self.get_current_cue() { cue.stop(); }
+                        if let Some(cue) = self.get_current_cue() {
+                            cue.stop();
+                        }
                         self.is_playing = false;
                         self.current_cue_id = Some((bank_id, cue_id));
                         let _ = self.sender.push(UIEvent::UpdatePlayhead(0));
@@ -454,20 +580,28 @@ impl AudioEngine {
                     needs_session_update = true;
                 }
                 EngineMessage::DeleteCue { bank_id, cue_id } => {
-                    if let Some(bank) = self.session.get_bank_mut(bank_id) { bank.remove_cue(cue_id); }
+                    if let Some(bank) = self.session.get_bank_mut(bank_id) {
+                        bank.remove_cue(cue_id);
+                    }
                     if self.current_cue_id == Some((bank_id, cue_id)) {
                         self.current_cue_id = None;
                         self.is_playing = false;
                     }
                     needs_session_update = true;
                 }
-                EngineMessage::SetLoopEnabled { enabled } => { if let Some(cue) = self.get_current_cue() { cue.loop_enabled = enabled; } }
+                EngineMessage::SetLoopEnabled { enabled } => {
+                    if let Some(cue) = self.get_current_cue() {
+                        cue.loop_enabled = enabled;
+                    }
+                }
                 EngineMessage::SetLoopRange { start, end } => {
                     if let Some(cue) = self.get_current_cue() {
                         let min_len = (cue.sample_rate as f32 * 0.01) as u64; // 10ms minimum
                         let s = start;
                         let mut e = end.max(s + 1);
-                        if e - s < min_len { e = s + min_len; }
+                        if e - s < min_len {
+                            e = s + min_len;
+                        }
                         cue.loop_start = s;
                         cue.loop_end = e;
                     }
@@ -476,7 +610,10 @@ impl AudioEngine {
                     self.session.project_path = Some(path);
                     needs_session_update = true;
                 }
-                EngineMessage::ReplaceSession { session, active_cue } => {
+                EngineMessage::ReplaceSession {
+                    session,
+                    active_cue,
+                } => {
                     let old = std::mem::replace(&mut self.session, *session);
                     self.retire(old);
                     self.current_cue_id = active_cue;
@@ -495,7 +632,9 @@ impl AudioEngine {
                 }
             }
         }
-        if needs_session_update { self.send_session_update(); }
+        if needs_session_update {
+            self.send_session_update();
+        }
     }
 
     /// Hand a session back to the UI side to be freed off the audio thread.
@@ -516,7 +655,12 @@ impl AudioEngine {
         self.mix[..mix_len].fill(0.0);
 
         if !self.is_playing {
-            let _ = self.sender.push(UIEvent::VolumeUpdate { master: 0.0, clips: HashMap::new(), elements: HashMap::new(), layers: HashMap::new() });
+            let _ = self.sender.push(UIEvent::VolumeUpdate {
+                master: 0.0,
+                clips: HashMap::new(),
+                elements: HashMap::new(),
+                layers: HashMap::new(),
+            });
             return;
         }
 
@@ -524,8 +668,16 @@ impl AudioEngine {
         let mut element_volumes = HashMap::new();
         let mut layer_volumes = HashMap::new();
 
-        let Some((bank_id, cue_id)) = self.current_cue_id else { return; };
-        let Some(cue) = self.session.get_bank_mut(bank_id).and_then(|b| b.get_cue_mut(cue_id)) else { return; };
+        let Some((bank_id, cue_id)) = self.current_cue_id else {
+            return;
+        };
+        let Some(cue) = self
+            .session
+            .get_bank_mut(bank_id)
+            .and_then(|b| b.get_cue_mut(cue_id))
+        else {
+            return;
+        };
         let mix = &mut self.mix[..mix_len];
 
         let block_start = cue.playhead;
@@ -544,7 +696,11 @@ impl AudioEngine {
             for element in layer.elements.iter_mut() {
                 // Evaluate at the element start if it begins inside this block, so the
                 // first partial block of the element is not skipped.
-                let eval_at = if element.start_time_samples >= block_end { block_start } else { block_start.max(element.start_time_samples) };
+                let eval_at = if element.start_time_samples >= block_end {
+                    block_start
+                } else {
+                    block_start.max(element.start_time_samples)
+                };
                 let active = element.prepare_mix_set(eval_at) as usize;
                 let element_end = element.start_time_samples + element.duration_samples;
                 let mut element_sum_sq = 0.0;
@@ -552,11 +708,17 @@ impl AudioEngine {
                 for mi in 0..active {
                     let (clip_index, weight) = element.active_mix[mi];
                     let element_start = element.start_time_samples;
-                    let Some(clip) = element.clips.get_mut(clip_index as usize) else { continue; };
-                    if clip.is_finished() { continue; }
+                    let Some(clip) = element.clips.get_mut(clip_index as usize) else {
+                        continue;
+                    };
+                    if clip.is_finished() {
+                        continue;
+                    }
                     let clip_start = element_start + clip.element_offset_samples;
                     let clip_end = (clip_start + clip.output_len()).min(element_end);
-                    if clip_start >= block_end || clip_end <= block_start { continue; }
+                    if clip_start >= block_end || clip_end <= block_start {
+                        continue;
+                    }
                     let from = clip_start.max(block_start);
                     let to = clip_end.min(block_end);
                     let offset = (from - block_start) as usize;
@@ -571,7 +733,8 @@ impl AudioEngine {
                     }
                 }
                 if element_samples > 0 {
-                    element_volumes.insert(element.id, (element_sum_sq / element_samples as f32).sqrt());
+                    element_volumes
+                        .insert(element.id, (element_sum_sq / element_samples as f32).sqrt());
                     layer_sum_sq += element_sum_sq;
                     layer_samples += element_samples;
                 }
@@ -582,7 +745,11 @@ impl AudioEngine {
         }
 
         let master_sum_sq: f32 = mix.iter().map(|s| s * s).sum();
-        let master_rms = if mix_len > 0 { (master_sum_sq / mix_len as f32).sqrt() } else { 0.0 };
+        let master_rms = if mix_len > 0 {
+            (master_sum_sq / mix_len as f32).sqrt()
+        } else {
+            0.0
+        };
 
         cue.playhead += frames as u64;
         if cue.loop_enabled && cue.loop_end > cue.loop_start && cue.playhead >= cue.loop_end {
@@ -601,7 +768,12 @@ impl AudioEngine {
         }
         let playhead = cue.playhead;
         let _ = self.sender.push(UIEvent::UpdatePlayhead(playhead));
-        let _ = self.sender.push(UIEvent::VolumeUpdate { master: master_rms, clips: clip_volumes, elements: element_volumes, layers: layer_volumes });
+        let _ = self.sender.push(UIEvent::VolumeUpdate {
+            master: master_rms,
+            clips: clip_volumes,
+            elements: element_volumes,
+            layers: layer_volumes,
+        });
     }
 }
 
@@ -609,46 +781,130 @@ pub enum EngineMessage {
     Play,
     Pause,
     Stop,
-    AddLayerToCue { bank_id: BankId, cue_id: CueId },
-    SetLayerMix { bank_id: BankId, cue_id: CueId, layer_id: u64, volume: f32, pan: f32, mute: bool, solo: bool },
-    AddElementToCue { bank_id: BankId, cue_id: CueId, layer_id: u64, element_type: ElementType, name: String, start_time_samples: u64, duration_samples: u64 },
-    MoveElementInCue { bank_id: BankId, cue_id: CueId, element_id: u64, new_layer_id: u64, new_start_time_samples: u64, new_duration_samples: u64 },
-    SetElementTypeInCue { bank_id: BankId, cue_id: CueId, element_id: u64, element_type: ElementType },
+    AddLayerToCue {
+        bank_id: BankId,
+        cue_id: CueId,
+    },
+    SetLayerMix {
+        bank_id: BankId,
+        cue_id: CueId,
+        layer_id: u64,
+        volume: f32,
+        pan: f32,
+        mute: bool,
+        solo: bool,
+    },
+    AddElementToCue {
+        bank_id: BankId,
+        cue_id: CueId,
+        layer_id: u64,
+        element_type: ElementType,
+        name: String,
+        start_time_samples: u64,
+        duration_samples: u64,
+    },
+    MoveElementInCue {
+        bank_id: BankId,
+        cue_id: CueId,
+        element_id: u64,
+        new_layer_id: u64,
+        new_start_time_samples: u64,
+        new_duration_samples: u64,
+    },
+    SetElementTypeInCue {
+        bank_id: BankId,
+        cue_id: CueId,
+        element_id: u64,
+        element_type: ElementType,
+    },
     /// Add a prebuilt clip (see `AudioEngineHandle::load_clip`). The engine assigns its ID.
-    AddClip { bank_id: BankId, cue_id: CueId, element_id: u64, clip: Box<SoundClip> },
-    MoveClip { clip_id: u64, new_element_offset_samples: u64, new_element_id: u64 },
+    AddClip {
+        bank_id: BankId,
+        cue_id: CueId,
+        element_id: u64,
+        clip: Box<SoundClip>,
+    },
+    MoveClip {
+        clip_id: u64,
+        new_element_offset_samples: u64,
+        new_element_id: u64,
+    },
     Seek(u64),
     DeleteClip(u64),
-    DeleteElementInCue { bank_id: BankId, cue_id: CueId, element_id: u64 },
-    DuplicateElementInCue { bank_id: BankId, cue_id: CueId, element_id: u64 },
-    CreateBank { name: String, load_priority: crate::LoadPriority },
+    DeleteElementInCue {
+        bank_id: BankId,
+        cue_id: CueId,
+        element_id: u64,
+    },
+    DuplicateElementInCue {
+        bank_id: BankId,
+        cue_id: CueId,
+        element_id: u64,
+    },
+    CreateBank {
+        name: String,
+        load_priority: crate::LoadPriority,
+    },
     LoadBank(BankId),
     UnloadBank(BankId),
     DeleteBank(BankId),
-    RenameBank { bank_id: BankId, new_name: String },
-    CreateCue { bank_id: BankId, name: String },
-    SelectCue { bank_id: BankId, cue_id: CueId },
-    DeleteCue { bank_id: BankId, cue_id: CueId },
-    SetLoopEnabled { enabled: bool },
-    SetLoopRange { start: u64, end: u64 },
+    RenameBank {
+        bank_id: BankId,
+        new_name: String,
+    },
+    CreateCue {
+        bank_id: BankId,
+        name: String,
+    },
+    SelectCue {
+        bank_id: BankId,
+        cue_id: CueId,
+    },
+    DeleteCue {
+        bank_id: BankId,
+        cue_id: CueId,
+    },
+    SetLoopEnabled {
+        enabled: bool,
+    },
+    SetLoopRange {
+        start: u64,
+        end: u64,
+    },
     /// Record where the project was saved.
-    SaveProject { path: std::path::PathBuf },
+    SaveProject {
+        path: std::path::PathBuf,
+    },
     /// Swap in a fully built session (e.g. a loaded project). Built off the audio thread.
-    ReplaceSession { session: Box<Session>, active_cue: Option<(BankId, CueId)> },
-    NewProject { name: String, sample_rate: Option<u32> },
+    ReplaceSession {
+        session: Box<Session>,
+        active_cue: Option<(BankId, CueId)>,
+    },
+    NewProject {
+        name: String,
+        sample_rate: Option<u32>,
+    },
 }
 
 impl std::fmt::Debug for EngineMessage {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            EngineMessage::AddClip { bank_id, cue_id, element_id, clip } => f
+            EngineMessage::AddClip {
+                bank_id,
+                cue_id,
+                element_id,
+                clip,
+            } => f
                 .debug_struct("AddClip")
                 .field("bank_id", bank_id)
                 .field("cue_id", cue_id)
                 .field("element_id", element_id)
                 .field("asset_id", &clip.asset_id)
                 .finish(),
-            EngineMessage::ReplaceSession { session, active_cue } => f
+            EngineMessage::ReplaceSession {
+                session,
+                active_cue,
+            } => f
                 .debug_struct("ReplaceSession")
                 .field("session", &session.name)
                 .field("active_cue", active_cue)
@@ -684,9 +940,16 @@ mod tests {
             let (tx, erx) = HeapRb::<EngineMessage>::new(1024).split();
             let (etx, rx) = HeapRb::<UIEvent>::new(1 << 16).split();
             let (gtx, grx) = HeapRb::<Garbage>::new(16).split();
-            Self { engine: AudioEngine::new(erx, etx, gtx, SR, 2), tx, rx, _garbage: grx }
+            Self {
+                engine: AudioEngine::new(erx, etx, gtx, SR, 2),
+                tx,
+                rx,
+                _garbage: grx,
+            }
         }
-        fn send(&mut self, m: EngineMessage) { assert!(self.tx.push(m).is_ok()); }
+        fn send(&mut self, m: EngineMessage) {
+            assert!(self.tx.push(m).is_ok());
+        }
         /// Render one block; returns interleaved stereo output.
         fn block(&mut self) -> Vec<f32> {
             let mut buf = vec![0.0f32; BLOCK * 2];
@@ -695,31 +958,69 @@ mod tests {
         }
         fn last_session(&mut self) -> Option<SessionInfo> {
             let mut last = None;
-            while let Some(ev) = self.rx.pop() { if let UIEvent::SessionUpdated(s) = ev { last = Some(s); } }
+            while let Some(ev) = self.rx.pop() {
+                if let UIEvent::SessionUpdated(s) = ev {
+                    last = Some(s);
+                }
+            }
             last
         }
-        fn cue(&mut self) -> &mut crate::Cue { self.engine.get_current_cue().unwrap() }
+        fn cue(&mut self) -> &mut crate::Cue {
+            self.engine.get_current_cue().unwrap()
+        }
         /// Layer 0 with one element spanning `[start, start+dur)`.
         fn with_element(mut self, element_type: ElementType, start: u64, dur: u64) -> Self {
-            self.send(EngineMessage::AddLayerToCue { bank_id: 0, cue_id: 0 });
-            self.send(EngineMessage::AddElementToCue { bank_id: 0, cue_id: 0, layer_id: 0, element_type, name: "e".into(), start_time_samples: start, duration_samples: dur });
+            self.send(EngineMessage::AddLayerToCue {
+                bank_id: 0,
+                cue_id: 0,
+            });
+            self.send(EngineMessage::AddElementToCue {
+                bank_id: 0,
+                cue_id: 0,
+                layer_id: 0,
+                element_type,
+                name: "e".into(),
+                start_time_samples: start,
+                duration_samples: dur,
+            });
             self.block();
             self
         }
         fn add_clip(&mut self, element_id: u64, channels: usize, frames: usize, value: f32) {
-            self.send(EngineMessage::AddClip { bank_id: 0, cue_id: 0, element_id, clip: Box::new(dc_clip(channels, frames, value)) });
+            self.send(EngineMessage::AddClip {
+                bank_id: 0,
+                cue_id: 0,
+                element_id,
+                clip: Box::new(dc_clip(channels, frames, value)),
+            });
         }
     }
 
     /// A clip holding a constant (DC) signal, resampled 1:1.
     fn dc_clip(channels: usize, frames: usize, value: f32) -> SoundClip {
-        let format = SoundFormat { sample_rate: SR, channels: channels as u16, bits_per_sample: 32 };
-        let source = SoundSource::new("dc.wav".into(), format, true, "dc.wav".into(), frames as u64, vec![]);
-        let shared = Arc::new(SharedClipData { source, resampler_input: vec![vec![value; frames]; channels] });
+        let format = SoundFormat {
+            sample_rate: SR,
+            channels: channels as u16,
+            bits_per_sample: 32,
+        };
+        let source = SoundSource::new(
+            "dc.wav".into(),
+            format,
+            true,
+            "dc.wav".into(),
+            frames as u64,
+            vec![],
+        );
+        let shared = Arc::new(SharedClipData {
+            source,
+            resampler_input: vec![vec![value; frames]; channels],
+        });
         SoundClip::new(0, 0, "dc.wav".into(), shared, 0, SR).unwrap()
     }
 
-    fn peak(buf: &[f32]) -> f32 { buf.iter().fold(0.0, |a, b| a.max(b.abs())) }
+    fn peak(buf: &[f32]) -> f32 {
+        buf.iter().fold(0.0, |a, b| a.max(b.abs()))
+    }
 
     #[test]
     fn mono_clip_plays_on_both_channels() {
@@ -727,10 +1028,15 @@ mod tests {
         rig.add_clip(0, 1, SR as usize, 0.5);
         rig.send(EngineMessage::Play);
         let mut out = Vec::new();
-        for _ in 0..8 { out.extend(rig.block()); }
+        for _ in 0..8 {
+            out.extend(rig.block());
+        }
         let left: Vec<f32> = out.iter().step_by(2).copied().collect();
         let right: Vec<f32> = out.iter().skip(1).step_by(2).copied().collect();
-        assert!(peak(&left) > 0.4 && peak(&right) > 0.4, "mono source should reach both channels");
+        assert!(
+            peak(&left) > 0.4 && peak(&right) > 0.4,
+            "mono source should reach both channels"
+        );
     }
 
     #[test]
@@ -751,16 +1057,24 @@ mod tests {
         rig.add_clip(0, 2, SR as usize, 0.25);
         rig.add_clip(0, 2, SR as usize, 0.5);
         rig.send(EngineMessage::SetLoopEnabled { enabled: true });
-        rig.send(EngineMessage::SetLoopRange { start: 0, end: SR as u64 });
+        rig.send(EngineMessage::SetLoopRange {
+            start: 0,
+            end: SR as u64,
+        });
         rig.send(EngineMessage::Play);
         let mut passes = Vec::new();
         for _ in 0..(SR as usize * 4 / BLOCK) {
             rig.block();
             let el = &rig.cue().layers[0].elements[0];
-            if passes.last() != Some(&(el.loop_count, el.current_index)) { passes.push((el.loop_count, el.current_index)); }
+            if passes.last() != Some(&(el.loop_count, el.current_index)) {
+                passes.push((el.loop_count, el.current_index));
+            }
         }
         let indices: Vec<usize> = passes.iter().map(|p| p.1).collect();
-        assert!(indices.len() >= 4, "expected several passes, got {passes:?}");
+        assert!(
+            indices.len() >= 4,
+            "expected several passes, got {passes:?}"
+        );
         assert_eq!(&indices[..4], &[0, 1, 0, 1]);
     }
 
@@ -770,9 +1084,14 @@ mod tests {
         rig.add_clip(0, 2, 1024, 0.25);
         rig.add_clip(0, 2, 1024, 0.5);
         rig.send(EngineMessage::SetLoopEnabled { enabled: true });
-        rig.send(EngineMessage::SetLoopRange { start: 0, end: 1024 });
+        rig.send(EngineMessage::SetLoopRange {
+            start: 0,
+            end: 1024,
+        });
         rig.send(EngineMessage::Play);
-        for _ in 0..6 { rig.block(); }
+        for _ in 0..6 {
+            rig.block();
+        }
         assert_eq!(rig.cue().layers[0].elements[0].current_index, 1);
         rig.send(EngineMessage::Stop);
         rig.send(EngineMessage::Play);
@@ -785,31 +1104,85 @@ mod tests {
         let mut rig = Rig::new().with_element(ElementType::Sequential, 0, SR as u64);
         rig.add_clip(0, 2, SR as usize, 0.5);
         rig.send(EngineMessage::Play);
-        for _ in 0..2 { rig.block(); }
+        for _ in 0..2 {
+            rig.block();
+        }
         let loud = peak(&rig.block());
         assert!(loud > 0.4);
 
-        rig.send(EngineMessage::SetLayerMix { bank_id: 0, cue_id: 0, layer_id: 0, volume: 0.5, pan: 0.0, mute: false, solo: false });
+        rig.send(EngineMessage::SetLayerMix {
+            bank_id: 0,
+            cue_id: 0,
+            layer_id: 0,
+            volume: 0.5,
+            pan: 0.0,
+            mute: false,
+            solo: false,
+        });
         let half = peak(&rig.block());
-        assert!((half - loud * 0.5).abs() < 0.02, "volume 0.5 should halve output ({loud} -> {half})");
+        assert!(
+            (half - loud * 0.5).abs() < 0.02,
+            "volume 0.5 should halve output ({loud} -> {half})"
+        );
 
-        rig.send(EngineMessage::SetLayerMix { bank_id: 0, cue_id: 0, layer_id: 0, volume: 1.0, pan: 0.0, mute: true, solo: false });
+        rig.send(EngineMessage::SetLayerMix {
+            bank_id: 0,
+            cue_id: 0,
+            layer_id: 0,
+            volume: 1.0,
+            pan: 0.0,
+            mute: true,
+            solo: false,
+        });
         assert_eq!(peak(&rig.block()), 0.0, "muted layer must be silent");
 
         // Soloing another layer silences this one.
-        rig.send(EngineMessage::SetLayerMix { bank_id: 0, cue_id: 0, layer_id: 0, volume: 1.0, pan: 0.0, mute: false, solo: false });
-        rig.send(EngineMessage::AddLayerToCue { bank_id: 0, cue_id: 0 });
-        rig.send(EngineMessage::SetLayerMix { bank_id: 0, cue_id: 0, layer_id: 1, volume: 1.0, pan: 0.0, mute: false, solo: true });
-        assert_eq!(peak(&rig.block()), 0.0, "non-soloed layer must be silent while another layer is soloed");
+        rig.send(EngineMessage::SetLayerMix {
+            bank_id: 0,
+            cue_id: 0,
+            layer_id: 0,
+            volume: 1.0,
+            pan: 0.0,
+            mute: false,
+            solo: false,
+        });
+        rig.send(EngineMessage::AddLayerToCue {
+            bank_id: 0,
+            cue_id: 0,
+        });
+        rig.send(EngineMessage::SetLayerMix {
+            bank_id: 0,
+            cue_id: 0,
+            layer_id: 1,
+            volume: 1.0,
+            pan: 0.0,
+            mute: false,
+            solo: true,
+        });
+        assert_eq!(
+            peak(&rig.block()),
+            0.0,
+            "non-soloed layer must be silent while another layer is soloed"
+        );
     }
 
     #[test]
     fn hard_pan_left_silences_right() {
         let mut rig = Rig::new().with_element(ElementType::Sequential, 0, SR as u64);
         rig.add_clip(0, 2, SR as usize, 0.5);
-        rig.send(EngineMessage::SetLayerMix { bank_id: 0, cue_id: 0, layer_id: 0, volume: 1.0, pan: -1.0, mute: false, solo: false });
+        rig.send(EngineMessage::SetLayerMix {
+            bank_id: 0,
+            cue_id: 0,
+            layer_id: 0,
+            volume: 1.0,
+            pan: -1.0,
+            mute: false,
+            solo: false,
+        });
         rig.send(EngineMessage::Play);
-        for _ in 0..2 { rig.block(); }
+        for _ in 0..2 {
+            rig.block();
+        }
         let out = rig.block();
         let right: Vec<f32> = out.iter().skip(1).step_by(2).copied().collect();
         assert!(peak(&out) > 0.4);
@@ -823,9 +1196,14 @@ mod tests {
         rig.add_clip(0, 2, 1500, 0.5);
         rig.send(EngineMessage::Play);
         let mut out = Vec::new();
-        for _ in 0..6 { out.extend(rig.block()); }
+        for _ in 0..6 {
+            out.extend(rig.block());
+        }
         let frame_1400 = out[1400 * 2];
-        assert!(frame_1400.abs() > 0.3, "tail of the clip should be audible, got {frame_1400}");
+        assert!(
+            frame_1400.abs() > 0.3,
+            "tail of the clip should be audible, got {frame_1400}"
+        );
     }
 
     #[test]
@@ -834,9 +1212,19 @@ mod tests {
         rig.add_clip(0, 2, 1500, 0.5);
         rig.send(EngineMessage::Play);
         let mut out = Vec::new();
-        for _ in 0..4 { out.extend(rig.block()); }
-        assert!(out[10 * 2] > 0.4, "audio starts at the clip start, got {}", out[20]);
-        assert!(out[1490 * 2] > 0.3, "the last frames are not cut off, got {}", out[1490 * 2]);
+        for _ in 0..4 {
+            out.extend(rig.block());
+        }
+        assert!(
+            out[10 * 2] > 0.4,
+            "audio starts at the clip start, got {}",
+            out[20]
+        );
+        assert!(
+            out[1490 * 2] > 0.3,
+            "the last frames are not cut off, got {}",
+            out[1490 * 2]
+        );
         assert!(out[1600 * 2].abs() < 0.01, "silence after the clip ends");
     }
 
@@ -847,24 +1235,49 @@ mod tests {
         rig.send(EngineMessage::Play);
         let first = rig.block();
         assert_eq!(peak(&first[..200]), 0.0, "nothing before the element start");
-        assert!(peak(&first) > 0.3, "element starting inside the first block should sound in that block");
+        assert!(
+            peak(&first) > 0.3,
+            "element starting inside the first block should sound in that block"
+        );
     }
 
     #[test]
     fn bank_and_cue_ids_are_not_reused() {
         let mut rig = Rig::new();
-        rig.send(EngineMessage::CreateBank { name: "A".into(), load_priority: crate::LoadPriority::OnDemand }); // id 1
-        rig.send(EngineMessage::CreateBank { name: "B".into(), load_priority: crate::LoadPriority::OnDemand }); // id 2
+        rig.send(EngineMessage::CreateBank {
+            name: "A".into(),
+            load_priority: crate::LoadPriority::OnDemand,
+        }); // id 1
+        rig.send(EngineMessage::CreateBank {
+            name: "B".into(),
+            load_priority: crate::LoadPriority::OnDemand,
+        }); // id 2
         rig.send(EngineMessage::DeleteBank(1));
-        rig.send(EngineMessage::CreateBank { name: "C".into(), load_priority: crate::LoadPriority::OnDemand }); // must be id 3
-        rig.send(EngineMessage::CreateCue { bank_id: 0, name: "c1".into() }); // id 1
-        rig.send(EngineMessage::DeleteCue { bank_id: 0, cue_id: 1 });
-        rig.send(EngineMessage::CreateCue { bank_id: 0, name: "c2".into() }); // must be id 2
+        rig.send(EngineMessage::CreateBank {
+            name: "C".into(),
+            load_priority: crate::LoadPriority::OnDemand,
+        }); // must be id 3
+        rig.send(EngineMessage::CreateCue {
+            bank_id: 0,
+            name: "c1".into(),
+        }); // id 1
+        rig.send(EngineMessage::DeleteCue {
+            bank_id: 0,
+            cue_id: 1,
+        });
+        rig.send(EngineMessage::CreateCue {
+            bank_id: 0,
+            name: "c2".into(),
+        }); // must be id 2
         rig.block();
         let s = rig.last_session().unwrap();
         let banks: Vec<(u64, &str)> = s.banks.iter().map(|b| (b.id, b.name.as_str())).collect();
         assert_eq!(banks, vec![(0, "Default Bank"), (2, "B"), (3, "C")]);
-        let cues: Vec<(u64, &str)> = s.banks[0].cue_infos.iter().map(|c| (c.id, c.name.as_str())).collect();
+        let cues: Vec<(u64, &str)> = s.banks[0]
+            .cue_infos
+            .iter()
+            .map(|c| (c.id, c.name.as_str()))
+            .collect();
         assert_eq!(cues, vec![(0, "Default Cue"), (2, "c2")]);
     }
 
@@ -872,7 +1285,10 @@ mod tests {
     fn deleting_active_cue_clears_selection_and_stops() {
         let mut rig = Rig::new();
         rig.send(EngineMessage::Play);
-        rig.send(EngineMessage::DeleteCue { bank_id: 0, cue_id: 0 });
+        rig.send(EngineMessage::DeleteCue {
+            bank_id: 0,
+            cue_id: 0,
+        });
         rig.block();
         assert_eq!(rig.last_session().unwrap().active_cue, None);
         assert!(!rig.engine.is_playing);
@@ -885,12 +1301,17 @@ mod tests {
         let mut bank = crate::Bank::new(5, "Loaded Bank".into(), crate::LoadPriority::Essential);
         bank.add_cue(crate::Cue::new(7, "Loaded Cue".into(), SR));
         session.add_bank(bank);
-        rig.send(EngineMessage::ReplaceSession { session: Box::new(session), active_cue: Some((5, 7)) });
+        rig.send(EngineMessage::ReplaceSession {
+            session: Box::new(session),
+            active_cue: Some((5, 7)),
+        });
         rig.block();
         let s = rig.last_session().unwrap();
         assert_eq!(s.name, "Loaded");
         assert_eq!(s.active_cue, Some((5, 7)));
-        assert!(matches!(rig._garbage.pop(), Some(Garbage::Session(old)) if old.name == "Default Session"));
+        assert!(
+            matches!(rig._garbage.pop(), Some(Garbage::Session(old)) if old.name == "Default Session")
+        );
     }
 
     #[test]

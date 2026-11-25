@@ -1,8 +1,10 @@
-use std::sync::Arc;
-use rubato::{Resampler, SincFixedIn, SincInterpolationParameters, SincInterpolationType, WindowFunction};
 use crate::asset_manager::{AssetId, SharedClipData};
+use rubato::{
+    Resampler, SincFixedIn, SincInterpolationParameters, SincInterpolationType, WindowFunction,
+};
 use serde_json::Value;
 use std::cell::Cell;
+use std::sync::Arc;
 
 /// Element types that define how clips within an element behave.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -109,7 +111,9 @@ impl SoundClip {
         let source_rate = shared_data.source.get_format().sample_rate;
         let channels = shared_data.resampler_input.len();
         if channels == 0 || channels > MAX_CLIP_CHANNELS {
-            return Err(format!("unsupported channel count {channels} (1..={MAX_CLIP_CHANNELS})"));
+            return Err(format!(
+                "unsupported channel count {channels} (1..={MAX_CLIP_CHANNELS})"
+            ));
         }
         if source_rate == 0 || target_sample_rate == 0 {
             return Err("sample rate must be non-zero".to_string());
@@ -138,7 +142,10 @@ impl SoundClip {
             gain: 1.0,
             target_sample_rate,
             resampler,
-            resampled_buffer: vec![Vec::with_capacity(max_out); MIX_CHANNELS],
+            // Built per channel: cloning a Vec (as `vec![v; n]` does) does not keep its capacity.
+            resampled_buffer: (0..MIX_CHANNELS)
+                .map(|_| Vec::with_capacity(max_out))
+                .collect(),
             scratch: vec![vec![0.0; max_out]; channels],
             pad: vec![vec![0.0; RESAMPLER_CHUNK_FRAMES]; channels],
             input_frames_consumed: 0,
@@ -166,7 +173,10 @@ impl SoundClip {
 
     /// Number of source frames in the clip.
     pub fn input_len(&self) -> usize {
-        self.shared_data.resampler_input.first().map_or(0, |ch| ch.len())
+        self.shared_data
+            .resampler_input
+            .first()
+            .map_or(0, |ch| ch.len())
     }
 
     /// Length of the clip on the output timeline, in samples at `target_sample_rate`.
@@ -191,7 +201,9 @@ impl SoundClip {
 
     /// True once every source frame has been resampled and every buffered frame played.
     pub fn is_finished(&self) -> bool {
-        self.input_frames_consumed >= self.input_len() && self.flushed && self.buffered_frames() == 0
+        self.input_frames_consumed >= self.input_len()
+            && self.flushed
+            && self.buffered_frames() == 0
     }
 
     fn buffered_frames(&self) -> usize {
@@ -201,7 +213,12 @@ impl SoundClip {
     /// Mix up to `frames` frames of this clip into the interleaved stereo buffer `out`,
     /// scaled by `gains` (per output channel). Returns the sum of squares of what was written.
     /// Does not allocate.
-    pub fn render_into(&mut self, out: &mut [f32], frames: usize, gains: [f32; MIX_CHANNELS]) -> f32 {
+    pub fn render_into(
+        &mut self,
+        out: &mut [f32],
+        frames: usize,
+        gains: [f32; MIX_CHANNELS],
+    ) -> f32 {
         let mut sum_sq = 0.0f32;
         let mut written = 0usize;
         let gains = [gains[0] * self.gain, gains[1] * self.gain];
@@ -212,7 +229,8 @@ impl SoundClip {
                 let n = available.min(frames - written);
                 for i in 0..n {
                     for ch in 0..MIX_CHANNELS {
-                        let s = self.resampled_buffer[ch][self.output_frames_consumed + i] * gains[ch];
+                        let s =
+                            self.resampled_buffer[ch][self.output_frames_consumed + i] * gains[ch];
                         out[(written + i) * MIX_CHANNELS + ch] += s;
                         sum_sq += s * s;
                     }
@@ -235,17 +253,25 @@ impl SoundClip {
             let needed = self.resampler.input_frames_next();
             let result = if remaining >= needed {
                 let mut slices: [&[f32]; MAX_CLIP_CHANNELS] = [&[]; MAX_CLIP_CHANNELS];
-                for (slot, ch) in slices.iter_mut().zip(self.shared_data.resampler_input.iter()) {
+                for (slot, ch) in slices
+                    .iter_mut()
+                    .zip(self.shared_data.resampler_input.iter())
+                {
                     *slot = &ch[start..];
                 }
-                self.resampler.process_into_buffer(&slices[..channels], &mut self.scratch, None)
+                self.resampler
+                    .process_into_buffer(&slices[..channels], &mut self.scratch, None)
             } else if remaining > 0 || !self.flushed {
                 // Final short chunk, then one chunk of silence to push out the filter's
                 // delayed tail. Pad into a preallocated buffer (rubato's helper allocates).
                 if remaining == 0 {
                     self.flushed = true;
                 }
-                for (pad, src) in self.pad.iter_mut().zip(self.shared_data.resampler_input.iter()) {
+                for (pad, src) in self
+                    .pad
+                    .iter_mut()
+                    .zip(self.shared_data.resampler_input.iter())
+                {
                     pad[..remaining].copy_from_slice(&src[start..start + remaining]);
                     pad[remaining..needed].fill(0.0);
                 }
@@ -253,7 +279,8 @@ impl SoundClip {
                 for (slot, pad) in slices.iter_mut().zip(self.pad.iter()) {
                     *slot = &pad[..needed];
                 }
-                self.resampler.process_into_buffer(&slices[..channels], &mut self.scratch, None)
+                self.resampler
+                    .process_into_buffer(&slices[..channels], &mut self.scratch, None)
             } else {
                 break;
             };
@@ -266,7 +293,8 @@ impl SoundClip {
                     break;
                 }
             };
-            self.input_frames_consumed = (start + needed.min(remaining.max(1))).min(self.input_len());
+            self.input_frames_consumed =
+                (start + needed.min(remaining.max(1))).min(self.input_len());
             if produced == 0 {
                 continue;
             }
@@ -334,7 +362,7 @@ impl Element {
             has_played: false,
             clip_weights: Vec::new(),
             last_random_index: None,
-            active_mix: [(0,0.0); 4],
+            active_mix: [(0, 0.0); 4],
             active_mix_len: 0,
             compiled_conditional: None,
             behavior_params: None,
@@ -345,17 +373,24 @@ impl Element {
     /// call this off the audio thread.
     pub fn set_behavior_params(&mut self, params: Option<Value>) {
         self.compiled_conditional = None;
-        if let Some(p) = params.as_ref() {
-            if p.get("rules").is_some() {
-                self.compile_conditional_from_params(p);
-            }
+        if let Some(p) = params.as_ref()
+            && p.get("rules").is_some()
+        {
+            self.compile_conditional_from_params(p);
         }
         self.behavior_params = params;
     }
 
     /// Copy of this element's structure and behavior parameters, without clips.
     pub fn duplicate_without_clips(&self, id: u64, name: String) -> Self {
-        let mut copy = Element::new(id, self.layer_id, self.element_type, name, self.start_time_samples, self.duration_samples);
+        let mut copy = Element::new(
+            id,
+            self.layer_id,
+            self.element_type,
+            name,
+            self.start_time_samples,
+            self.duration_samples,
+        );
         copy.compiled_conditional = self.compiled_conditional.clone();
         copy.behavior_params = self.behavior_params.clone();
         copy
@@ -377,7 +412,8 @@ impl Element {
 
     /// True if `playhead` falls inside the element's time span.
     pub fn contains(&self, playhead: u64) -> bool {
-        playhead >= self.start_time_samples && playhead < self.start_time_samples + self.duration_samples
+        playhead >= self.start_time_samples
+            && playhead < self.start_time_samples + self.duration_samples
     }
 
     /// Update pass state for a seek. Landing inside the element counts as being in (and having
@@ -449,13 +485,21 @@ impl Element {
     /// Returns true if weights were updated (multi-clip case) or false if
     /// behavior falls back to single-clip (no change / not crossfade).
     pub fn update_crossfade_weights(&mut self, playhead: u64) -> bool {
-        if !matches!(self.element_type, ElementType::Crossfade) { return false; }
-        if self.duration_samples == 0 || self.clips.len() < 2 { return false; }
+        if !matches!(self.element_type, ElementType::Crossfade) {
+            return false;
+        }
+        if self.duration_samples == 0 || self.clips.len() < 2 {
+            return false;
+        }
         let element_pos = (playhead.saturating_sub(self.start_time_samples)) as f64;
         let dur = self.duration_samples as f64;
-        if dur <= 0.0 { return false; }
+        if dur <= 0.0 {
+            return false;
+        }
         let mut phase = (element_pos / dur) % 1.0;
-        if phase.is_sign_negative() { phase = 0.0; }
+        if phase.is_sign_negative() {
+            phase = 0.0;
+        }
         let n = self.clips.len();
         self.ensure_weights();
         self.clip_weights.fill(0.0);
@@ -470,21 +514,33 @@ impl Element {
 
     /// Called when the element starts a new pass to advance to the next clip
     fn on_loop(&mut self) {
-        if self.clips.is_empty() { return; }
+        if self.clips.is_empty() {
+            return;
+        }
         match self.element_type {
             ElementType::Sequential => {
                 // advance until end then hold last
-                if self.current_index + 1 < self.clips.len() { self.current_index += 1; }
+                if self.current_index + 1 < self.clips.len() {
+                    self.current_index += 1;
+                }
             }
             ElementType::RoundRobin => {
                 self.current_index = (self.current_index + 1) % self.clips.len();
             }
             ElementType::Random => {
-                if self.clips.len() == 1 { self.current_index = 0; return; }
+                if self.clips.len() == 1 {
+                    self.current_index = 0;
+                    return;
+                }
                 // simple hash-based pseudo-random
-                let base = (self.loop_count as usize).wrapping_mul(1103515245) ^ (self.id as usize * 12345);
+                let base = (self.loop_count as usize).wrapping_mul(1103515245)
+                    ^ (self.id as usize * 12345);
                 let mut candidate = base % self.clips.len();
-                if let Some(last) = self.last_random_index { if candidate == last { candidate = (candidate + 1) % self.clips.len(); } }
+                if let Some(last) = self.last_random_index
+                    && candidate == last
+                {
+                    candidate = (candidate + 1) % self.clips.len();
+                }
                 self.current_index = candidate;
                 self.last_random_index = Some(candidate);
             }
@@ -494,7 +550,9 @@ impl Element {
 
     /// Public helper primarily for tests to simulate a loop boundary.
     /// Not intended for real-time engine use outside controlled scenarios.
-    pub fn advance_loop_for_test(&mut self) { self.on_loop(); }
+    pub fn advance_loop_for_test(&mut self) {
+        self.on_loop();
+    }
 
     /// Recompute clip resampler consumption for a new absolute playhead position (similar to Seek logic).
     pub fn retime_clips_for_playhead(&mut self, position: u64, cue_sample_rate: u32) {
@@ -509,77 +567,149 @@ impl Element {
     /// Compile conditional params JSON (export format) into fast runtime structure.
     pub fn compile_conditional_from_params(&mut self, params: &Value) {
         // Expect keys: strategy, default_clip, rules: [ { target_clip, predicate:{kind,...}, weight?, priority? } ]
-        let strategy_str = params.get("strategy").and_then(|v| v.as_str()).unwrap_or("FirstMatch");
+        let strategy_str = params
+            .get("strategy")
+            .and_then(|v| v.as_str())
+            .unwrap_or("FirstMatch");
         let strategy = match strategy_str {
             "Weighted" => ConditionalStrategy::Weighted,
             "AllPass" => ConditionalStrategy::AllPass,
             _ => ConditionalStrategy::FirstMatch,
         };
-        let default_clip = params.get("default_clip").and_then(|v| v.as_u64()).map(|v| v as u32);
+        let default_clip = params
+            .get("default_clip")
+            .and_then(|v| v.as_u64())
+            .map(|v| v as u32);
         let mut compiled_rules = Vec::new();
         if let Some(rules) = params.get("rules").and_then(|v| v.as_array()) {
             for r in rules {
                 let target_clip = r.get("target_clip").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
-                let weight = r.get("weight").and_then(|v| v.as_f64()).map(|f| f as f32).unwrap_or(1.0);
-                let priority = r.get("priority").and_then(|v| v.as_u64()).map(|v| v as u8).unwrap_or(0);
+                let weight = r
+                    .get("weight")
+                    .and_then(|v| v.as_f64())
+                    .map(|f| f as f32)
+                    .unwrap_or(1.0);
+                let priority = r
+                    .get("priority")
+                    .and_then(|v| v.as_u64())
+                    .map(|v| v as u8)
+                    .unwrap_or(0);
                 let pred_val = r.get("predicate").unwrap_or(&Value::Null);
                 let predicate = CompiledPredicate::from_json(pred_val);
-                compiled_rules.push(CompiledRule { target_clip, weight, priority, predicate });
+                compiled_rules.push(CompiledRule {
+                    target_clip,
+                    weight,
+                    priority,
+                    predicate,
+                });
             }
         }
         // Basic sort for FirstMatch by priority ascending
         if matches!(strategy, ConditionalStrategy::FirstMatch) {
             compiled_rules.sort_by_key(|r| r.priority);
         }
-        self.compiled_conditional = Some(CompiledConditional { strategy, default_clip, rules: compiled_rules });
+        self.compiled_conditional = Some(CompiledConditional {
+            strategy,
+            default_clip,
+            rules: compiled_rules,
+        });
     }
 
     /// Evaluate conditional behavior if compiled. Populates active_mix. Returns true if applied.
     pub fn evaluate_conditional(&mut self, playhead: u64) -> bool {
-        let Some(cc) = &self.compiled_conditional else { return false; };
-        if self.clips.is_empty() { return false; }
+        let Some(cc) = &self.compiled_conditional else {
+            return false;
+        };
+        if self.clips.is_empty() {
+            return false;
+        }
         self.active_mix_len = 0;
         match cc.strategy {
             ConditionalStrategy::FirstMatch => {
                 for rule in &cc.rules {
-                    if rule.predicate.evaluate(playhead, self.loop_count) {
-                        if (rule.target_clip as usize) < self.clips.len() {
-                            self.active_mix[0] = (rule.target_clip as u16, 1.0);
-                            self.active_mix_len = 1;
-                            return true;
-                        }
+                    if rule.predicate.evaluate(playhead, self.loop_count)
+                        && (rule.target_clip as usize) < self.clips.len()
+                    {
+                        self.active_mix[0] = (rule.target_clip as u16, 1.0);
+                        self.active_mix_len = 1;
+                        return true;
                     }
                 }
-                if let Some(dc) = cc.default_clip { if (dc as usize) < self.clips.len() { self.active_mix[0]=(dc as u16,1.0); self.active_mix_len=1; return true; } }
+                if let Some(dc) = cc.default_clip
+                    && (dc as usize) < self.clips.len()
+                {
+                    self.active_mix[0] = (dc as u16, 1.0);
+                    self.active_mix_len = 1;
+                    return true;
+                }
             }
             ConditionalStrategy::Weighted | ConditionalStrategy::AllPass => {
                 let mut total = 0.0f32;
-                for (i,rule) in cc.rules.iter().enumerate() { if i>= self.active_mix.len() { break; } if rule.predicate.evaluate(playhead, self.loop_count) { if (rule.target_clip as usize) < self.clips.len() { let w = if matches!(cc.strategy, ConditionalStrategy::AllPass) {1.0} else {rule.weight.max(0.0)}; self.active_mix[self.active_mix_len as usize] = (rule.target_clip as u16, w); self.active_mix_len +=1; total += w; } } }
-                if self.active_mix_len==0 { if let Some(dc)=cc.default_clip { if (dc as usize) < self.clips.len() { self.active_mix[0]=(dc as u16,1.0); self.active_mix_len=1; return true; }} }
-                else if total>0.0 { for i in 0..self.active_mix_len as usize { let (_,ref mut w)= self.active_mix[i]; *w /= total; } return true; }
+                for (i, rule) in cc.rules.iter().enumerate() {
+                    if i >= self.active_mix.len() {
+                        break;
+                    }
+                    if rule.predicate.evaluate(playhead, self.loop_count)
+                        && (rule.target_clip as usize) < self.clips.len()
+                    {
+                        let w = if matches!(cc.strategy, ConditionalStrategy::AllPass) {
+                            1.0
+                        } else {
+                            rule.weight.max(0.0)
+                        };
+                        self.active_mix[self.active_mix_len as usize] =
+                            (rule.target_clip as u16, w);
+                        self.active_mix_len += 1;
+                        total += w;
+                    }
+                }
+                if self.active_mix_len == 0 {
+                    if let Some(dc) = cc.default_clip
+                        && (dc as usize) < self.clips.len()
+                    {
+                        self.active_mix[0] = (dc as u16, 1.0);
+                        self.active_mix_len = 1;
+                        return true;
+                    }
+                } else if total > 0.0 {
+                    for i in 0..self.active_mix_len as usize {
+                        let (_, ref mut w) = self.active_mix[i];
+                        *w /= total;
+                    }
+                    return true;
+                }
             }
         }
-        self.active_mix_len>0
+        self.active_mix_len > 0
     }
 
     /// Prepares the active mix set for the current playhead. Returns number of active entries.
     pub fn prepare_mix_set(&mut self, playhead: u64) -> u8 {
         self.active_mix_len = 0;
-        if self.clips.is_empty() { return 0; }
-        if !self.update_pass(playhead) { return 0; }
+        if self.clips.is_empty() {
+            return 0;
+        }
+        if !self.update_pass(playhead) {
+            return 0;
+        }
 
         match self.element_type {
             ElementType::Crossfade => {
                 if self.duration_samples == 0 || self.clips.len() < 2 {
                     // Single clip fallback
-                    let idx = self.current_index.min(self.clips.len()-1) as u16;
+                    let idx = self.current_index.min(self.clips.len() - 1) as u16;
                     self.active_mix[0] = (idx, 1.0);
                     self.active_mix_len = 1;
                 } else {
                     let element_pos = (playhead.saturating_sub(self.start_time_samples)) as f64;
                     let dur = self.duration_samples as f64;
-                    if dur <= 0.0 { return 0; }
-                    let mut phase = (element_pos / dur) % 1.0; if phase.is_sign_negative() { phase = 0.0; }
+                    if dur <= 0.0 {
+                        return 0;
+                    }
+                    let mut phase = (element_pos / dur) % 1.0;
+                    if phase.is_sign_negative() {
+                        phase = 0.0;
+                    }
                     let n = self.clips.len();
                     let seg = phase * n as f64;
                     let i0 = seg.floor() as usize % n;
@@ -593,12 +723,15 @@ impl Element {
             ElementType::Conditional => {
                 if !self.evaluate_conditional(playhead) {
                     // fallback silent or first clip if exists
-                    if !self.clips.is_empty() { self.active_mix[0]=(0,1.0); self.active_mix_len=1; }
+                    if !self.clips.is_empty() {
+                        self.active_mix[0] = (0, 1.0);
+                        self.active_mix_len = 1;
+                    }
                 }
             }
             _ => {
                 // Single-clip behaviors
-                let idx = self.current_index.min(self.clips.len()-1) as u16;
+                let idx = self.current_index.min(self.clips.len() - 1) as u16;
                 self.active_mix[0] = (idx, 1.0);
                 self.active_mix_len = 1;
             }
@@ -668,7 +801,11 @@ impl From<&SoundClip> for ClipInfo {
             name: clip.shared_data.source.get_name().to_string(),
             element_offset_samples: clip.element_offset_samples,
             length_samples: clip.output_len(),
-            gain_db: if clip.gain > 0.0 { 20.0 * clip.gain.log10() } else { f32::NEG_INFINITY },
+            gain_db: if clip.gain > 0.0 {
+                20.0 * clip.gain.log10()
+            } else {
+                f32::NEG_INFINITY
+            },
         }
     }
 }
@@ -691,13 +828,26 @@ impl From<&Element> for ElementInfo {
 // ------- Conditional runtime compilation structures -------
 
 #[derive(Debug, Clone, Copy)]
-pub enum ConditionalStrategy { FirstMatch, Weighted, AllPass }
+pub enum ConditionalStrategy {
+    FirstMatch,
+    Weighted,
+    AllPass,
+}
 
 #[derive(Debug, Clone)]
-pub struct CompiledConditional { pub strategy: ConditionalStrategy, pub default_clip: Option<u32>, pub rules: Vec<CompiledRule> }
+pub struct CompiledConditional {
+    pub strategy: ConditionalStrategy,
+    pub default_clip: Option<u32>,
+    pub rules: Vec<CompiledRule>,
+}
 
 #[derive(Debug, Clone)]
-pub struct CompiledRule { pub target_clip: u32, pub weight: f32, pub priority: u8, pub predicate: CompiledPredicate }
+pub struct CompiledRule {
+    pub target_clip: u32,
+    pub weight: f32,
+    pub priority: u8,
+    pub predicate: CompiledPredicate,
+}
 
 #[derive(Debug, Clone)]
 pub enum CompiledPredicate {
@@ -709,22 +859,57 @@ pub enum CompiledPredicate {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub enum CmpOp { Lt, Le, Eq, Ge, Gt, Ne }
+pub enum CmpOp {
+    Lt,
+    Le,
+    Eq,
+    Ge,
+    Gt,
+    Ne,
+}
 
 impl CompiledPredicate {
     pub fn from_json(v: &serde_json::Value) -> Self {
         let kind = v.get("kind").and_then(|k| k.as_str()).unwrap_or("Always");
         match kind {
-            "PlayheadRange" => Self::PlayheadRange { start: v.get("start").and_then(|x| x.as_u64()).unwrap_or(0), end: v.get("end").and_then(|x| x.as_u64()).unwrap_or(0) },
-            "LoopCountModulo" => Self::LoopCountModulo { modulo: v.get("modulo").and_then(|x| x.as_u64()).unwrap_or(1) as u32, equals: v.get("equals").and_then(|x| x.as_u64()).unwrap_or(0) as u32 },
+            "PlayheadRange" => Self::PlayheadRange {
+                start: v.get("start").and_then(|x| x.as_u64()).unwrap_or(0),
+                end: v.get("end").and_then(|x| x.as_u64()).unwrap_or(0),
+            },
+            "LoopCountModulo" => Self::LoopCountModulo {
+                modulo: v.get("modulo").and_then(|x| x.as_u64()).unwrap_or(1) as u32,
+                equals: v.get("equals").and_then(|x| x.as_u64()).unwrap_or(0) as u32,
+            },
             "RandomChance" => {
-                let p = v.get("probability").and_then(|x| x.as_f64()).unwrap_or(1.0).clamp(0.0, 1.0) as f32;
-                Self::RandomChance { probability: p, state: Cell::new(0x12345678) }
+                let p = v
+                    .get("probability")
+                    .and_then(|x| x.as_f64())
+                    .unwrap_or(1.0)
+                    .clamp(0.0, 1.0) as f32;
+                Self::RandomChance {
+                    probability: p,
+                    state: Cell::new(0x12345678),
+                }
             }
             "ExternalParamCmp" => {
                 let op_str = v.get("op").and_then(|x| x.as_str()).unwrap_or("Eq");
-                let op = match op_str { "Lt"=>CmpOp::Lt, "Le"=>CmpOp::Le, "Ge"=>CmpOp::Ge, "Gt"=>CmpOp::Gt, "Ne"=>CmpOp::Ne, _=>CmpOp::Eq };
-                Self::ExternalParamCmp { key: v.get("key").and_then(|x| x.as_str()).unwrap_or("").to_string(), op, value: v.get("value").and_then(|x| x.as_f64()).unwrap_or(0.0) as f32 }
+                let op = match op_str {
+                    "Lt" => CmpOp::Lt,
+                    "Le" => CmpOp::Le,
+                    "Ge" => CmpOp::Ge,
+                    "Gt" => CmpOp::Gt,
+                    "Ne" => CmpOp::Ne,
+                    _ => CmpOp::Eq,
+                };
+                Self::ExternalParamCmp {
+                    key: v
+                        .get("key")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("")
+                        .to_string(),
+                    op,
+                    value: v.get("value").and_then(|x| x.as_f64()).unwrap_or(0.0) as f32,
+                }
             }
             _ => Self::Always,
         }
@@ -733,8 +918,16 @@ impl CompiledPredicate {
     pub fn evaluate(&self, playhead: u64, loop_count: u32) -> bool {
         match self {
             CompiledPredicate::Always => true,
-            CompiledPredicate::PlayheadRange { start, end } => playhead >= *start && playhead < *end,
-            CompiledPredicate::LoopCountModulo { modulo, equals } => if *modulo == 0 { false } else { loop_count % *modulo == *equals },
+            CompiledPredicate::PlayheadRange { start, end } => {
+                playhead >= *start && playhead < *end
+            }
+            CompiledPredicate::LoopCountModulo { modulo, equals } => {
+                if *modulo == 0 {
+                    false
+                } else {
+                    loop_count % *modulo == *equals
+                }
+            }
             CompiledPredicate::RandomChance { probability, state } => {
                 let mut s = state.get();
                 s ^= s << 13;
@@ -745,6 +938,38 @@ impl CompiledPredicate {
                 val < *probability
             }
             CompiledPredicate::ExternalParamCmp { .. } => false, // not implemented yet
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sound::{SoundFormat, SoundSource};
+
+    #[test]
+    fn every_output_channel_is_preallocated() {
+        // Refilling the output buffer happens on the audio thread, so every channel must
+        // already have room for a full resampler chunk.
+        let format = SoundFormat {
+            sample_rate: 44_100,
+            channels: 1,
+            bits_per_sample: 16,
+        };
+        let source = SoundSource::new("t.wav".into(), format, true, "t.wav".into(), 10, vec![]);
+        let shared = Arc::new(SharedClipData {
+            source,
+            resampler_input: vec![vec![0.0; 10]],
+        });
+        let clip = SoundClip::new(0, 0, "t.wav".into(), shared, 0, 48_000).unwrap();
+        let max_out = clip.resampler.output_frames_max();
+        assert_eq!(clip.resampled_buffer.len(), MIX_CHANNELS);
+        for (ch, buf) in clip.resampled_buffer.iter().enumerate() {
+            assert!(
+                buf.capacity() >= max_out,
+                "channel {ch} has capacity {} < {max_out}",
+                buf.capacity()
+            );
         }
     }
 }

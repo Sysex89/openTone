@@ -1,4 +1,4 @@
-/// Utility functions for time formatting and display
+//! Utility functions for time formatting and display.
 
 /// Format sample position to time string (MM:SS.SS)
 pub fn format_time(samples: u64, sample_rate: u32) -> String {
@@ -23,7 +23,6 @@ pub fn format_time_ruler(time_seconds: f64) -> String {
 pub fn samples_to_pixels(samples: i64, zoom: f32, sample_rate: u32) -> f32 {
     samples as f32 * (zoom / sample_rate as f32)
 }
-
 
 /// Convert seconds to pixels using zoom level
 pub fn seconds_to_pixels(seconds: f64, zoom: f32) -> f32 {

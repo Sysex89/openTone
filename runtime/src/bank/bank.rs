@@ -1,5 +1,5 @@
-use std::collections::HashMap;
 use crate::cue::{Cue, CueId};
+use std::collections::HashMap;
 
 /// Unique identifier for a bank
 pub type BankId = u64;
@@ -26,7 +26,7 @@ pub struct Bank {
     pub cues: HashMap<CueId, Cue>,
     pub load_priority: LoadPriority,
     pub memory_budget: Option<usize>, // Max memory in bytes
-    
+
     // Runtime state
     pub is_loaded: bool,
     pub memory_usage: usize,

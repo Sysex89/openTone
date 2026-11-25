@@ -1,5 +1,5 @@
-use crate::layer::Layer;
 use crate::cue::trigger::TriggerParameters;
+use crate::layer::Layer;
 
 /// Unique identifier for a cue
 pub type CueId = u64;
@@ -10,8 +10,8 @@ pub enum PlaybackState {
     Stopped,
     Playing,
     Paused,
-    Stopping,  // Fading out
-    Starting,  // Fading in
+    Stopping, // Fading out
+    Starting, // Fading in
 }
 
 /// Represents a complete triggerable audio event
@@ -20,15 +20,15 @@ pub struct Cue {
     pub name: String,
     pub layers: Vec<Layer>,
     pub trigger_params: TriggerParameters,
-    
+
     // Runtime state
     pub playback_state: PlaybackState,
-    pub playhead: u64,  // Position in samples
+    pub playhead: u64, // Position in samples
     pub sample_rate: u32,
     pub loop_enabled: bool,
     pub loop_start: u64,
     pub loop_end: u64,
-    
+
     // Counters for generating IDs
     layer_id_counter: u64,
     element_id_counter: u64,

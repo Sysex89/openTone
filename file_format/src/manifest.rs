@@ -1,5 +1,5 @@
-use serde::{Serialize, Deserialize};
 use crate::keys::AssetKey;
+use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AssetManifest {
@@ -15,6 +15,17 @@ pub struct AssetEntry {
     pub path_hint: Option<String>,
 }
 
+impl Default for AssetManifest {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl AssetManifest {
-    pub fn new() -> Self { Self { version: 1, assets: Vec::new() } }
+    pub fn new() -> Self {
+        Self {
+            version: 1,
+            assets: Vec::new(),
+        }
+    }
 }

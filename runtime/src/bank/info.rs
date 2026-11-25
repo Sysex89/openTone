@@ -1,5 +1,5 @@
 use crate::{
-    bank::{Bank, BankId, LoadPriority, BankCategory},
+    bank::{Bank, BankCategory, BankId, LoadPriority},
     cue::CueInfo,
 };
 

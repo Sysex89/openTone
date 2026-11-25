@@ -1,39 +1,65 @@
-use runtime::element::{Element, ElementType, SoundClip};
 use runtime::asset_manager::SharedClipData;
-use runtime::sound::{SoundSource, SoundFormat};
+use runtime::element::{Element, ElementType, SoundClip};
+use runtime::sound::{SoundFormat, SoundSource};
 
 fn dummy_shared(len: usize, sample_rate: u32, channels: usize) -> SharedClipData {
-
-    let format = SoundFormat { sample_rate, channels: channels as u16, bits_per_sample: 16 };
+    let format = SoundFormat {
+        sample_rate,
+        channels: channels as u16,
+        bits_per_sample: 16,
+    };
     // Create silent samples
 
-
     // Build SoundSource (unloaded variant then force-load style)
-    let source = SoundSource::new("dummy.wav".into(), format.clone(), true, "dummy.wav".into(), len as u64, vec![]);
+    let source = SoundSource::new(
+        "dummy.wav".into(),
+        format.clone(),
+        true,
+        "dummy.wav".into(),
+        len as u64,
+        vec![],
+    );
     // Hack: store samples via private field access not allowed => construct via new and treat length only; we won't read samples.
     // Provide resampler_input directly as zeros deinterleaved
-    let mut resampler_input = vec![Vec::with_capacity(len); channels];
-    for c in 0..channels { resampler_input[c].resize(len, 0.0); }
-    SharedClipData { source, resampler_input }
+    let resampler_input = vec![vec![0.0; len]; channels];
+    SharedClipData {
+        source,
+        resampler_input,
+    }
 }
 
 fn make_clip(id: u64, element_id: u64, shared: &SharedClipData, ratio: f64) -> SoundClip {
     let source_rate = shared.source.get_format().sample_rate;
     let target_rate = (source_rate as f64 * ratio) as u32;
-    SoundClip::new(id, element_id, format!("asset_{id}"), std::sync::Arc::new(shared.clone()), 0, target_rate).unwrap()
+    SoundClip::new(
+        id,
+        element_id,
+        format!("asset_{id}"),
+        std::sync::Arc::new(shared.clone()),
+        0,
+        target_rate,
+    )
+    .unwrap()
 }
 
 #[test]
 fn random_no_immediate_repeat() {
     let shared = dummy_shared(512, 48000, 1);
     let mut el = Element::new(1, 0, ElementType::Random, "Rand".into(), 0, 48000); // 1s duration
-    for i in 0..3 { el.add_clip(make_clip(i as u64, el.id, &shared, 1.0)); }
+    for i in 0..3 {
+        el.add_clip(make_clip(i as u64, el.id, &shared, 1.0));
+    }
     let mut last = None;
     let mut repeated = false;
-    for loop_idx in 0..20 { // simulate loops
-    el.loop_count = loop_idx; el.advance_loop_for_test();
+    for loop_idx in 0..20 {
+        // simulate loops
+        el.loop_count = loop_idx;
+        el.advance_loop_for_test();
         let idx = el.select_active_clip_index(0).unwrap();
-        if Some(idx) == last { repeated = true; break; }
+        if Some(idx) == last {
+            repeated = true;
+            break;
+        }
         last = Some(idx);
     }
     assert!(!repeated, "Random behavior repeated clip consecutively");
@@ -43,8 +69,12 @@ fn random_no_immediate_repeat() {
 fn sequential_holds_last() {
     let shared = dummy_shared(256, 48000, 1);
     let mut el = Element::new(2, 0, ElementType::Sequential, "Seq".into(), 0, 1000);
-    for i in 0..4 { el.add_clip(make_clip(i as u64, el.id, &shared, 1.0)); }
-    for _ in 0..10 { el.advance_loop_for_test(); }
+    for i in 0..4 {
+        el.add_clip(make_clip(i as u64, el.id, &shared, 1.0));
+    }
+    for _ in 0..10 {
+        el.advance_loop_for_test();
+    }
     assert_eq!(el.current_index, 3, "Sequential should hold last index");
 }
 
@@ -52,21 +82,42 @@ fn sequential_holds_last() {
 fn round_robin_wraps() {
     let shared = dummy_shared(256, 48000, 1);
     let mut el = Element::new(3, 0, ElementType::RoundRobin, "RR".into(), 0, 1000);
-    for i in 0..3 { el.add_clip(make_clip(i as u64, el.id, &shared, 1.0)); }
-    for _ in 0..5 { el.advance_loop_for_test(); }
+    for i in 0..3 {
+        el.add_clip(make_clip(i as u64, el.id, &shared, 1.0));
+    }
+    for _ in 0..5 {
+        el.advance_loop_for_test();
+    }
     // Start at 0, after 5 loops with 3 clips -> index = 5 % 3 = 2
     assert_eq!(el.current_index, 2);
     el.advance_loop_for_test();
-    assert_eq!(el.current_index, 0, "Should wrap to 0 after completing cycle");
+    assert_eq!(
+        el.current_index, 0,
+        "Should wrap to 0 after completing cycle"
+    );
 }
 
 #[test]
 fn crossfade_weights_sum_and_monotonic() {
     let shared = dummy_shared(256, 48000, 1);
     let mut el = Element::new(4, 0, ElementType::Crossfade, "X".into(), 0, 1000);
-    for i in 0..2 { el.add_clip(make_clip(i as u64, el.id, &shared, 1.0)); }
+    for i in 0..2 {
+        el.add_clip(make_clip(i as u64, el.id, &shared, 1.0));
+    }
     // sample positions within first segment only to avoid wrap-around (0..500)
     let positions = [0u64, 100, 250, 400, 499];
     let mut prev_w0 = 1.0;
-    for p in positions { el.update_crossfade_weights(p); assert_eq!(el.clip_weights.len(), 2); let w0 = el.clip_weights[0]; let w1 = el.clip_weights[1]; let sum = (w0 + w1 - 1.0).abs(); assert!(sum < 1e-5, "Weights must sum to 1 (got {w0}+{w1})"); assert!(w0 <= prev_w0 + 1e-4, "w0 should non-increasing in first segment (prev {prev_w0} now {w0})"); prev_w0 = w0; }
+    for p in positions {
+        el.update_crossfade_weights(p);
+        assert_eq!(el.clip_weights.len(), 2);
+        let w0 = el.clip_weights[0];
+        let w1 = el.clip_weights[1];
+        let sum = (w0 + w1 - 1.0).abs();
+        assert!(sum < 1e-5, "Weights must sum to 1 (got {w0}+{w1})");
+        assert!(
+            w0 <= prev_w0 + 1e-4,
+            "w0 should non-increasing in first segment (prev {prev_w0} now {w0})"
+        );
+        prev_w0 = w0;
+    }
 }

@@ -1,6 +1,13 @@
-use anyhow::Result;use crate::export::model::RuntimeSession;use crate::version::ExportFileVersion;use bincode;use postcard;
+use crate::export::model::RuntimeSession;
+use crate::version::ExportFileVersion;
+use anyhow::Result;
+use bincode;
+use postcard;
 
-pub enum RuntimeEncoding { Bincode, PostcardJsonFallback }
+pub enum RuntimeEncoding {
+    Bincode,
+    PostcardJsonFallback,
+}
 
 pub fn serialize_runtime(session: &RuntimeSession, encoding: RuntimeEncoding) -> Result<Vec<u8>> {
     match encoding {

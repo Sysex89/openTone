@@ -1,4 +1,4 @@
+#[allow(clippy::module_inception)] // <name>/<name>.rs layout; items are re-exported below
 pub mod element;
-pub mod behaviors;
 
-pub use element::{Element, ElementType, ElementInfo, ClipInfo, SoundClip};
+pub use element::{ClipInfo, Element, ElementInfo, ElementType, SoundClip};

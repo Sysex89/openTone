@@ -1,6 +1,9 @@
-use runtime::engine::{EngineMessage, UIEvent};
+use crate::{
+    AudioEngineHandle,
+    state::{DawState, PendingDrop, PendingDropStage},
+};
 use runtime::ElementType;
-use crate::{AudioEngineHandle, state::{DawState, PendingDrop, PendingDropStage}};
+use runtime::engine::{EngineMessage, UIEvent};
 
 /// Handle events from the audio engine
 pub fn handle_engine_events(state: &mut DawState, engine_handle: &mut AudioEngineHandle) {
@@ -53,10 +56,16 @@ fn advance_pending_drops(state: &mut DawState, engine_handle: &mut AudioEngineHa
                 let layer_id = layer.id;
                 let known_elements = layer.elements.iter().map(|e| e.id).collect();
                 send_add_element(engine_handle, &drop, layer_id);
-                drop.stage = PendingDropStage::AwaitElement { layer_id, known_elements };
+                drop.stage = PendingDropStage::AwaitElement {
+                    layer_id,
+                    known_elements,
+                };
                 state.pending_drops.push(drop);
             }
-            PendingDropStage::AwaitElement { layer_id, known_elements } => {
+            PendingDropStage::AwaitElement {
+                layer_id,
+                known_elements,
+            } => {
                 let new_element = cue
                     .layers
                     .iter()
@@ -66,7 +75,13 @@ fn advance_pending_drops(state: &mut DawState, engine_handle: &mut AudioEngineHa
                     state.pending_drops.push(drop);
                     continue;
                 };
-                if let Err(e) = engine_handle.load_clip(drop.bank_id, drop.cue_id, element.id, &drop.asset_path, 0) {
+                if let Err(e) = engine_handle.load_clip(
+                    drop.bank_id,
+                    drop.cue_id,
+                    element.id,
+                    &drop.asset_path,
+                    0,
+                ) {
                     state.status_message = Some(format!("Could not load {}: {e}", drop.asset_path));
                 }
             }

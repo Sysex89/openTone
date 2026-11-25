@@ -25,23 +25,12 @@ impl Default for TriggerParameters {
 }
 
 /// Loop settings for a cue
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct LoopSettings {
     pub is_looping: bool,
     pub loop_count: Option<u32>, // None = infinite
     pub loop_start_samples: Option<u64>,
     pub loop_end_samples: Option<u64>,
-}
-
-impl Default for LoopSettings {
-    fn default() -> Self {
-        Self {
-            is_looping: false,
-            loop_count: None,
-            loop_start_samples: None,
-            loop_end_samples: None,
-        }
-    }
 }
 
 /// A trigger instance for a cue with randomized parameters
@@ -56,10 +45,10 @@ pub struct CueTrigger {
 impl CueTrigger {
     /// Create a new trigger from parameters
     pub fn from_params(
-        cue_id: u64, 
-        params: &TriggerParameters, 
+        cue_id: u64,
+        params: &TriggerParameters,
         sample_rate: u32,
-        instance_id: u64
+        instance_id: u64,
     ) -> Self {
         // Randomize volume within range
         let volume = if params.volume_range.0 == params.volume_range.1 {
@@ -78,7 +67,8 @@ impl CueTrigger {
         };
 
         // Calculate delay in samples
-        let delay_samples = params.start_delay
+        let delay_samples = params
+            .start_delay
             .map(|d| (d.as_secs_f32() * sample_rate as f32) as u64)
             .unwrap_or(0);
 
@@ -123,25 +113,24 @@ impl TriggerCondition {
     pub fn evaluate(&self, context: &TriggerContext) -> bool {
         match self {
             TriggerCondition::Always => true,
-            TriggerCondition::Parameter { name, min_value, max_value } => {
+            TriggerCondition::Parameter {
+                name,
+                min_value,
+                max_value,
+            } => {
                 if let Some(value) = context.parameters.get(name) {
                     *value >= *min_value && *value <= *max_value
                 } else {
                     false
                 }
             }
-            TriggerCondition::State { state_name, required_value } => {
-                context.states.get(state_name) == Some(required_value)
-            }
-            TriggerCondition::Random { probability } => {
-                rand::random::<f32>() < *probability
-            }
-            TriggerCondition::All(conditions) => {
-                conditions.iter().all(|c| c.evaluate(context))
-            }
-            TriggerCondition::Any(conditions) => {
-                conditions.iter().any(|c| c.evaluate(context))
-            }
+            TriggerCondition::State {
+                state_name,
+                required_value,
+            } => context.states.get(state_name) == Some(required_value),
+            TriggerCondition::Random { probability } => rand::random::<f32>() < *probability,
+            TriggerCondition::All(conditions) => conditions.iter().all(|c| c.evaluate(context)),
+            TriggerCondition::Any(conditions) => conditions.iter().any(|c| c.evaluate(context)),
         }
     }
 }

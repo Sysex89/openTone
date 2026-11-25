@@ -1,51 +1,62 @@
-use eframe::egui;
-use crate::state::DawState;
-use file_format::export::build::{build_export, ExportOptions};
 use crate::project_util::{build_project_from_state, build_session_from_project};
+use crate::state::DawState;
+use crate::utils::time_format::format_time;
+use anyhow::Result;
+use eframe::egui;
+use file_format::export::build::{ExportOptions, build_export};
 use file_format::project::{load::load_project_from_reader, save::save_project_to_writer};
+use runtime::EngineMessage;
 use std::fs;
 use std::path::PathBuf;
-use anyhow::Result;
-use crate::utils::time_format::format_time;
-use runtime::EngineMessage;
 
 /// Status panel showing selected item and playhead position
 pub struct StatusPanel;
 
 impl StatusPanel {
-    pub fn show(state: &mut DawState, engine_handle: &mut runtime::AudioEngineHandle, ctx: &egui::Context) {
+    pub fn show(
+        state: &mut DawState,
+        engine_handle: &mut runtime::AudioEngineHandle,
+        ctx: &egui::Context,
+    ) {
         egui::TopBottomPanel::bottom("status_panel").show(ctx, |ui| {
             ui.horizontal(|ui| {
                 // Show selected item
                 ui.label(state.get_selected_path());
-                
+
                 ui.separator();
-                
+
                 // Show playhead position
                 ui.label(format!(
-                    "Playhead: {}", 
+                    "Playhead: {}",
                     format_time(state.playhead_position, state.sample_rate)
                 ));
                 ui.separator();
                 if ui.button("New Project").clicked() {
                     state.imported_assets.clear();
                     state.reset_for_new_session();
-                    engine_handle.send(EngineMessage::NewProject { name: "Untitled".to_string(), sample_rate: None });
+                    engine_handle.send(EngineMessage::NewProject {
+                        name: "Untitled".to_string(),
+                        sample_rate: None,
+                    });
                     state.status_message = None;
                 }
                 if ui.button("Save Project").clicked() {
                     match save_project_logic(state, engine_handle) {
-                        Ok(Some(path)) => state.status_message = Some(format!("Saved {}", path.display())),
+                        Ok(Some(path)) => {
+                            state.status_message = Some(format!("Saved {}", path.display()))
+                        }
                         Ok(None) => {}
                         Err(e) => state.status_message = Some(format!("Save failed: {e}")),
                     }
                 }
-                if ui.button("Load Project").clicked() {
-                    if let Some(path) = rfd::FileDialog::new().add_filter("Regxis Project", &["rgxproj"]).pick_file() {
-                        match load_project_logic(state, engine_handle, path) {
-                            Ok(msg) => state.status_message = Some(msg),
-                            Err(e) => state.status_message = Some(format!("Load failed: {e}")),
-                        }
+                if ui.button("Load Project").clicked()
+                    && let Some(path) = rfd::FileDialog::new()
+                        .add_filter("Regxis Project", &["rgxproj"])
+                        .pick_file()
+                {
+                    match load_project_logic(state, engine_handle, path) {
+                        Ok(msg) => state.status_message = Some(msg),
+                        Err(e) => state.status_message = Some(format!("Load failed: {e}")),
                     }
                 }
                 if ui.button("Export Runtime").clicked() {
@@ -59,18 +70,25 @@ impl StatusPanel {
                 ui.checkbox(&mut state.snap_enabled, "Snap");
                 if state.snap_enabled {
                     // Display interval in ms and allow editing
-                    let mut interval_ms: f32 = (state.snap_interval_samples as f32 / state.sample_rate as f32) * 1000.0;
-                    let slider = egui::Slider::new(&mut interval_ms, 5.0..=1000.0).logarithmic(true).text("ms");
+                    let mut interval_ms: f32 =
+                        (state.snap_interval_samples as f32 / state.sample_rate as f32) * 1000.0;
+                    let slider = egui::Slider::new(&mut interval_ms, 5.0..=1000.0)
+                        .logarithmic(true)
+                        .text("ms");
                     if ui.add(slider).changed() {
                         interval_ms = interval_ms.max(1.0);
-                        state.snap_interval_samples = ((interval_ms / 1000.0) * state.sample_rate as f32) as u64;
+                        state.snap_interval_samples =
+                            ((interval_ms / 1000.0) * state.sample_rate as f32) as u64;
                         state.snap_interval_samples = state.snap_interval_samples.max(1);
                     }
                 }
                 if let Some(reason) = &state.audio_output_error {
                     ui.separator();
-                    ui.colored_label(egui::Color32::from_rgb(160, 0, 0), "No audio output: playback is silent")
-                        .on_hover_text(reason);
+                    ui.colored_label(
+                        egui::Color32::from_rgb(160, 0, 0),
+                        "No audio output: playback is silent",
+                    )
+                    .on_hover_text(reason);
                 }
                 if let Some(msg) = &state.status_message {
                     ui.separator();
@@ -83,7 +101,9 @@ impl StatusPanel {
 
 /// Build the runtime export and write it (plus a diagnostics JSON next to it) where the user chooses.
 fn attempt_export(state: &DawState) -> Result<Option<String>> {
-    let Some(project) = build_project_from_state(state) else { return Ok(None) };
+    let Some(project) = build_project_from_state(state) else {
+        return Ok(None);
+    };
     let Some(path) = rfd::FileDialog::new()
         .add_filter("Regxis Runtime Export", &["otex"])
         .set_file_name("session.otex")
@@ -91,21 +111,42 @@ fn attempt_export(state: &DawState) -> Result<Option<String>> {
     else {
         return Ok(None);
     };
-    let artifact = build_export(&project, &ExportOptions { target_sample_rate: state.sample_rate, ..ExportOptions::default() })?;
-    let bytes = file_format::export::serialize::serialize_runtime(&artifact.session, file_format::export::serialize::RuntimeEncoding::Bincode)?;
+    let artifact = build_export(
+        &project,
+        &ExportOptions {
+            target_sample_rate: state.sample_rate,
+            ..ExportOptions::default()
+        },
+    )?;
+    let bytes = file_format::export::serialize::serialize_runtime(
+        &artifact.session,
+        file_format::export::serialize::RuntimeEncoding::Bincode,
+    )?;
     fs::write(&path, bytes)?;
     let diag_path = path.with_extension("diagnostics.json");
-    fs::write(&diag_path, serde_json::to_string_pretty(&artifact.diagnostics)?)?;
+    fs::write(
+        &diag_path,
+        serde_json::to_string_pretty(&artifact.diagnostics)?,
+    )?;
     let warnings = artifact
         .diagnostics
         .iter()
         .filter(|d| !matches!(d.level, file_format::ExportDiagnosticLevel::Info))
         .count();
-    Ok(Some(format!("Exported {} ({warnings} warning(s), see {})", path.display(), diag_path.display())))
+    Ok(Some(format!(
+        "Exported {} ({warnings} warning(s), see {})",
+        path.display(),
+        diag_path.display()
+    )))
 }
 
-fn save_project_logic(state: &DawState, engine_handle: &mut runtime::AudioEngineHandle) -> Result<Option<PathBuf>> {
-    let Some(project) = build_project_from_state(state) else { return Ok(None) };
+fn save_project_logic(
+    state: &DawState,
+    engine_handle: &mut runtime::AudioEngineHandle,
+) -> Result<Option<PathBuf>> {
+    let Some(project) = build_project_from_state(state) else {
+        return Ok(None);
+    };
     let default_name = state
         .session
         .as_ref()
@@ -128,28 +169,48 @@ fn save_project_logic(state: &DawState, engine_handle: &mut runtime::AudioEngine
 
 /// Parse a project file (with migrations), build the runtime session on this thread and
 /// hand it to the engine. Restores the editor state saved alongside it.
-fn load_project_logic(state: &mut DawState, engine_handle: &mut runtime::AudioEngineHandle, path: PathBuf) -> Result<String> {
+fn load_project_logic(
+    state: &mut DawState,
+    engine_handle: &mut runtime::AudioEngineHandle,
+    path: PathBuf,
+) -> Result<String> {
     let file = fs::File::open(&path)?;
     let project = load_project_from_reader(std::io::BufReader::new(file))?;
     let engine_rate = engine_handle.sample_rate;
-    let loaded = build_session_from_project(&project, engine_rate, Some(path.clone()), |asset, offset| engine_handle.build_clip(asset, offset));
+    let loaded = build_session_from_project(
+        &project,
+        engine_rate,
+        Some(path.clone()),
+        |asset, offset| engine_handle.build_clip(asset, offset),
+    );
 
     state.reset_for_new_session();
     state.imported_assets = project.assets.iter().map(|a| a.path.clone()).collect();
     if let Some(ui) = &project.ui_state {
-        if let Some(zoom) = ui.zoom { state.viewport.zoom = zoom.clamp(state.config.min_zoom, state.config.max_zoom); }
-        if let Some(snap) = ui.snap_enabled { state.snap_enabled = snap; }
+        if let Some(zoom) = ui.zoom {
+            state.viewport.zoom = zoom.clamp(state.config.min_zoom, state.config.max_zoom);
+        }
+        if let Some(snap) = ui.snap_enabled {
+            state.snap_enabled = snap;
+        }
         if let Some(interval) = ui.snap_interval_samples {
             let project_rate = project.session.sample_rate.max(1) as u64;
-            state.snap_interval_samples = (interval * state.sample_rate as u64 / project_rate).max(1);
+            state.snap_interval_samples =
+                (interval * state.sample_rate as u64 / project_rate).max(1);
         }
     }
     state.viewport.view_offset_samples = 0;
     engine_handle.replace_session(loaded.session, loaded.active_cue);
 
-    for w in &loaded.warnings { eprintln!("Load warning: {w}"); }
+    for w in &loaded.warnings {
+        eprintln!("Load warning: {w}");
+    }
     Ok(match loaded.warnings.len() {
         0 => format!("Loaded {}", path.display()),
-        n => format!("Loaded {} with {n} problem(s), e.g. {}", path.display(), loaded.warnings[0]),
+        n => format!(
+            "Loaded {} with {n} problem(s), e.g. {}",
+            path.display(),
+            loaded.warnings[0]
+        ),
     })
 }

@@ -1,5 +1,5 @@
-use serde::{Serialize, Deserialize};
 use crate::version::ProjectFileVersion;
+use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Project {
@@ -105,24 +105,37 @@ pub enum ConditionPredicate {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub enum CmpOp { Lt, Le, Eq, Ge, Gt, Ne }
+pub enum CmpOp {
+    Lt,
+    Le,
+    Eq,
+    Ge,
+    Gt,
+    Ne,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub enum ConditionStrategy { FirstMatch, Weighted, AllPass }
+pub enum ConditionStrategy {
+    FirstMatch,
+    Weighted,
+    AllPass,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ProjectAsset { pub path: String }
+pub struct ProjectAsset {
+    pub path: String,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct UiState { 
-    pub last_selected_cue: Option<String>, 
+pub struct UiState {
+    pub last_selected_cue: Option<String>,
     pub zoom: Option<f32>,
     pub snap_enabled: Option<bool>,
     pub snap_interval_samples: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ProjectMetadata { 
+pub struct ProjectMetadata {
     pub title: Option<String>,
     pub version: Option<String>,
     pub author: Option<String>,

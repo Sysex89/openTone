@@ -1,6 +1,16 @@
+//! Coordinate conversion utilities for the timeline.
+
 use eframe::egui;
 
-/// Coordinate conversion utilities for timeline
+/// The visible part of the timeline: where it is on screen and which samples it shows.
+#[derive(Debug, Clone, Copy)]
+pub struct TimelineView {
+    pub rect: egui::Rect,
+    pub view_offset_samples: i64,
+    /// Pixels per second.
+    pub zoom: f32,
+    pub sample_rate: u32,
+}
 
 /// Calculate track index from Y coordinate
 pub fn y_to_track_index(y: f32, timeline_rect: egui::Rect, track_height: f32) -> usize {
@@ -14,38 +24,47 @@ pub fn track_top_y(track_index: usize, timeline_rect: egui::Rect, track_height: 
 
 /// Calculate clip rectangle based on time and track position
 pub fn calculate_clip_rect(
+    view: &TimelineView,
     start_samples: u64,
     length_samples: u64,
     track_top: f32,
     track_height: f32,
-    view_offset_samples: i64,
-    zoom: f32,
-    sample_rate: u32,
-    timeline_rect: egui::Rect,
     padding: f32,
 ) -> egui::Rect {
+    let TimelineView {
+        rect: timeline_rect,
+        view_offset_samples,
+        zoom,
+        sample_rate,
+    } = *view;
     let samples_to_pixels = zoom / sample_rate as f32;
     let clip_start_x = (start_samples as i64 - view_offset_samples) as f32 * samples_to_pixels;
     let clip_end_x = clip_start_x + length_samples as f32 * samples_to_pixels;
-    
+
     egui::Rect::from_min_max(
         egui::pos2(timeline_rect.min.x + clip_start_x, track_top + padding),
-        egui::pos2(timeline_rect.min.x + clip_end_x, track_top + track_height - padding),
+        egui::pos2(
+            timeline_rect.min.x + clip_end_x,
+            track_top + track_height - padding,
+        ),
     )
 }
 
 /// Calculate element rectangle using timeline positioning
 pub fn calculate_element_rect(
+    view: &TimelineView,
     start_samples: u64,
     duration_samples: u64,
     track_top: f32,
     track_height: f32,
-    view_offset_samples: i64,
-    zoom: f32,
-    sample_rate: u32,
-    timeline_rect: egui::Rect,
     padding: f32,
 ) -> egui::Rect {
+    let TimelineView {
+        rect: timeline_rect,
+        view_offset_samples,
+        zoom,
+        sample_rate,
+    } = *view;
     let samples_to_pixels = zoom / sample_rate as f32;
     let element_start_x = (start_samples as i64 - view_offset_samples) as f32 * samples_to_pixels;
     let element_width = if duration_samples == 0 {
@@ -54,7 +73,7 @@ pub fn calculate_element_rect(
     } else {
         duration_samples as f32 * samples_to_pixels
     };
-    
+
     egui::Rect::from_min_size(
         egui::pos2(timeline_rect.min.x + element_start_x, track_top + padding),
         egui::vec2(element_width, track_height - 2.0 * padding),
@@ -80,14 +99,18 @@ pub fn find_element_at_position(
         let element_start = element.start_time_samples;
         let element_end = if element.duration_samples == 0 {
             // Auto-sized element spans to end of its clips or a default size
-            element.clips.iter()
-                .map(|clip| element.start_time_samples + clip.element_offset_samples + clip.length_samples)
+            element
+                .clips
+                .iter()
+                .map(|clip| {
+                    element.start_time_samples + clip.element_offset_samples + clip.length_samples
+                })
                 .max()
                 .unwrap_or(element_start + 48000) // Default 1 second if no clips
         } else {
             element_start + element.duration_samples
         };
-        
+
         if timeline_position_samples >= element_start && timeline_position_samples <= element_end {
             return Some(element.id);
         }
@@ -103,37 +126,40 @@ pub enum ElementEdge {
 }
 
 pub fn check_element_edge(
+    view: &TimelineView,
     mouse_x: f32,
     element_start_samples: u64,
     element_duration_samples: u64,
-    view_offset_samples: i64,
-    zoom: f32,
-    sample_rate: u32,
-    timeline_rect: egui::Rect,
     edge_tolerance: f32,
 ) -> Option<ElementEdge> {
+    let TimelineView {
+        rect: timeline_rect,
+        view_offset_samples,
+        zoom,
+        sample_rate,
+    } = *view;
     let samples_to_pixels = zoom / sample_rate as f32;
-    let element_start_x = timeline_rect.min.x + 
-        (element_start_samples as i64 - view_offset_samples) as f32 * samples_to_pixels;
-    
+    let element_start_x = timeline_rect.min.x
+        + (element_start_samples as i64 - view_offset_samples) as f32 * samples_to_pixels;
+
     let element_width = if element_duration_samples == 0 {
         200.0 // Default width for auto-sized elements
     } else {
         element_duration_samples as f32 * samples_to_pixels
     };
-    
+
     let element_end_x = element_start_x + element_width;
-    
+
     // Check left edge
     if (mouse_x - element_start_x).abs() <= edge_tolerance {
         return Some(ElementEdge::Left);
     }
-    
+
     // Check right edge
     if (mouse_x - element_end_x).abs() <= edge_tolerance {
         return Some(ElementEdge::Right);
     }
-    
+
     None
 }
 
@@ -149,7 +175,9 @@ pub fn calculate_ruler_tick_x(
 
 /// Snap a sample position to the nearest grid interval if snapping enabled.
 pub fn snap_samples(pos: i64, interval: u64, enabled: bool) -> i64 {
-    if !enabled || interval == 0 { return pos.max(0); }
+    if !enabled || interval == 0 {
+        return pos.max(0);
+    }
     let interval_i = interval as i64;
     let snapped = ((pos + interval_i / 2) / interval_i) * interval_i; // round to nearest
     snapped.max(0)

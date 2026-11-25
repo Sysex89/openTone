@@ -51,6 +51,8 @@ pub struct DawState {
     pub audio_output_error: Option<String>,
     /// A project whose audio is being loaded on a background thread.
     pub pending_project: Option<PendingProjectLoad>,
+    /// Waveform overviews of the clips' audio, by file.
+    pub waveforms: crate::waveform::Waveforms,
     /// An action waiting for an answer to "save changes?".
     pub unsaved_prompt: Option<crate::ui::unsaved_prompt::GuardedAction>,
     /// The user chose to close the window without saving; let the close through.
@@ -221,6 +223,7 @@ impl DawState {
             status_message: None,
             audio_output_error: None,
             pending_project: None,
+            waveforms: Default::default(),
             unsaved_prompt: None,
             close_confirmed: false,
             window_title: String::new(),

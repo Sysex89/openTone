@@ -20,7 +20,6 @@ a behavior); an element holds *clips* (placed audio).
 
 ## Next
 
-- [ ] **Waveforms in clips.** Clips are drawn as filled rectangles with a name.
 - [ ] **Relink missing audio.** Keep clips whose file is missing as placeholders and offer
       "locate file…". They are dropped on load, with only a count in the status bar.
 - [ ] **Drop files from the file manager straight onto a track.** Files dropped on the

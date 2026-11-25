@@ -48,6 +48,7 @@ pub fn draw_ui(state: &mut DawState, engine_handle: &mut AudioEngineHandle, ui: 
     handle_engine_events(state, engine_handle);
     unsaved_prompt::intercept_close(state, engine_handle, ctx);
     AssetBrowser::accept_dropped_files(state, ctx);
+    update_waveforms(state, engine_handle);
     update_window_title(state, ctx);
     // While "save changes?" is open, keys belong to it.
     if state.unsaved_prompt.is_none() {
@@ -72,6 +73,27 @@ pub fn draw_ui(state: &mut DawState, engine_handle: &mut AudioEngineHandle, ui: 
         // Main timeline
         Timeline::show(state, engine_handle, ui);
     });
+}
+
+/// Collect finished waveform overviews and start them for the current cue's clips.
+fn update_waveforms(state: &mut DawState, engine: &AudioEngineHandle) {
+    let (Some(bank_id), Some(cue_id)) = (state.current_bank_id, state.current_cue_id) else {
+        return;
+    };
+    let Some(cue) = engine
+        .session()
+        .get_bank(bank_id)
+        .and_then(|b| b.get_cue(cue_id))
+    else {
+        return;
+    };
+    let clips = cue
+        .layers
+        .iter()
+        .flat_map(|l| l.elements.iter())
+        .flat_map(|e| e.clips.iter())
+        .filter_map(|clip| Some((clip.asset_id.as_str(), clip.data.as_ref()?)));
+    state.waveforms.update(clips);
 }
 
 /// "song.rgxproj* - Regxis": the project file, marked while it has unsaved changes.

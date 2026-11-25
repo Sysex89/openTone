@@ -1296,3 +1296,60 @@ fn files_and_folders_dropped_on_the_window_are_imported() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// ---------- Waveforms ----------
+
+/// Top edges of the waveform lines painted in the last frame, left to right.
+fn waveform_tops(harness: &Harness<'_, App>) -> Vec<(f32, f32)> {
+    let color = harness.state().state.theme.clip_waveform;
+    let mut tops: Vec<(f32, f32)> = harness
+        .output()
+        .shapes
+        .iter()
+        .filter_map(|clipped| match &clipped.shape {
+            egui::Shape::LineSegment { points, stroke } if stroke.color == color => {
+                Some((points[0].x, points[0].y.min(points[1].y)))
+            }
+            _ => None,
+        })
+        .collect();
+    tops.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    tops
+}
+
+#[test]
+fn clips_show_their_waveform_scaled_by_gain() {
+    let mut harness = harness(app());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while harness
+        .state()
+        .state
+        .waveforms
+        .get("/audio/snare.wav")
+        .is_none()
+    {
+        assert!(std::time::Instant::now() < deadline, "never computed");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        harness.run_steps(1);
+    }
+    harness.run_steps(1);
+    // Both clips of element 0 are 0.1 s long: 10 px each at 100 px/s, less a pixel of margin.
+    let loud = waveform_tops(&harness);
+    assert!((16..=22).contains(&loud.len()), "{} lines", loud.len());
+
+    for clip_id in [0, 1] {
+        harness.state_mut().engine.send(EngineMessage::SetClipGain {
+            clip_id,
+            gain_db: f32::NEG_INFINITY,
+        });
+    }
+    harness.run_steps(2);
+    let silent = waveform_tops(&harness);
+    assert_eq!(silent.len(), loud.len());
+    for (l, s) in loud.iter().zip(&silent) {
+        assert!(
+            s.1 > l.1,
+            "a silenced clip draws its centre line, below the 0.5 peaks"
+        );
+    }
+}

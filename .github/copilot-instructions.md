@@ -34,6 +34,8 @@ Timeline view (`ui/timeline_navigation.rs`, state in `ViewportState`): vertical 
 
 Selection: `DawState.current_bank_id/current_cue_id`. When the UI selects a cue it sends `SelectCue`. `DawState::update_session` keeps a still-valid UI selection, otherwise adopts `SessionInfo::active_cue`; loop settings always mirror the selected cue.
 
+Waveforms (`daw/src/waveform.rs`): `Peaks` holds min/max per 64-frame block and coarser levels (×4 each); `range` covers a pixel column exactly at its 64-frame blocks with a few lookups per level. `Waveforms` computes them on background threads, once per asset ID, from the audio in the engine's session (`update_waveforms` in `app.rs`, each frame, for the current cue); the timeline draws one min/max line per pixel column, scaled by clip gain, at the audio's true level. A clip plays its audio from frame 0.
+
 Files dropped from the file manager (`raw.dropped_files`) go through `asset_browser::import_paths` (folders add their `.wav` files), like the Import dialog. winit 0.30 reports no drop position, and no drops at all on Wayland: `OPENTONE_X11=1` runs the editor through XWayland (`platform.rs`, `main.rs`).
 
 Asset drops: onto an element → `load_clip` into it (loads in the background; failures arrive as `UIEvent::ClipLoadFailed`). Onto empty space → `AddElementToCue` (and `AddLayerToCue` if needed) and a `PendingDrop` that loads the clip once a `SessionUpdated` shows the new element (IDs are engine-assigned; never predict them).

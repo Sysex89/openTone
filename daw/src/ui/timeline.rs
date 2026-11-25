@@ -513,6 +513,9 @@ impl Timeline {
             };
 
             ui.painter().rect_filled(clip_rect, 5.0, fill_color);
+            if clip.is_loaded {
+                Self::draw_waveform(state, ui, clip, clip_rect, timeline_rect);
+            }
             ui.painter().rect_stroke(
                 clip_rect,
                 5.0,
@@ -528,6 +531,55 @@ impl Timeline {
                 state.theme.clip_text,
             );
         }
+    }
+
+    /// The clip's audio as one vertical min/max line per pixel column, scaled by its gain,
+    /// once its overview has been computed.
+    fn draw_waveform(
+        state: &DawState,
+        ui: &egui::Ui,
+        clip: &runtime::ClipInfo,
+        clip_rect: egui::Rect,
+        timeline_rect: egui::Rect,
+    ) {
+        let Some(peaks) = state.waveforms.get(&clip.asset_id) else {
+            return;
+        };
+        let area = clip_rect.shrink2(egui::vec2(1.0, 3.0));
+        let visible = area.intersect(timeline_rect);
+        if !visible.is_positive() {
+            return;
+        }
+        let gain = if clip.gain_db == f32::NEG_INFINITY {
+            0.0
+        } else {
+            10f32.powf(clip.gain_db / 20.0)
+        };
+        let half_height = area.height() / 2.0;
+        let center = area.center().y;
+        let frames_per_pixel = state.sample_rate as f32 / state.viewport.zoom;
+        let length = (clip.length_samples as usize).min(peaks.frames());
+        let y = |sample: f32| center - (sample * gain).clamp(-1.0, 1.0) * half_height;
+        let stroke = egui::Stroke::new(1.0_f32, state.theme.clip_waveform);
+        let mut lines = Vec::new();
+        let mut x = visible.min.x.floor();
+        while x < visible.max.x {
+            // Frames of the clip under this pixel column (the clip starts at its audio's start).
+            let start = ((x - clip_rect.min.x) * frames_per_pixel).max(0.0) as usize;
+            let end = (((x + 1.0 - clip_rect.min.x) * frames_per_pixel).ceil() as usize)
+                .max(start + 1)
+                .min(length);
+            if let Some((lo, hi)) = peaks.range(start, end) {
+                // At least a pixel tall, so silence still shows as a line.
+                let (top, bottom) = (y(hi), y(lo).max(y(hi) + 1.0));
+                lines.push(egui::Shape::line_segment(
+                    [egui::pos2(x + 0.5, top), egui::pos2(x + 0.5, bottom)],
+                    stroke,
+                ));
+            }
+            x += 1.0;
+        }
+        ui.painter().with_clip_rect(visible).extend(lines);
     }
 
     fn handle_drag_and_drop(

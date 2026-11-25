@@ -1007,6 +1007,87 @@ fn the_session_is_modified_until_saved_or_undone_back_to_the_save() {
 }
 
 #[test]
+fn layers_and_elements_are_renamed_reordered_and_deleted() {
+    let mut rig = Rig::new();
+    for _ in 0..3 {
+        rig.add_layer();
+    }
+    rig.add_element(1, ElementType::Sequential, 0, 1000);
+    rig.frame();
+    let layers = |rig: &mut Rig| -> Vec<(u64, String, usize)> {
+        rig.last_session().unwrap().banks[0].cue_infos[0]
+            .layers
+            .iter()
+            .map(|l| (l.id, l.name.clone(), l.elements.len()))
+            .collect()
+    };
+    let edit = |rig: &mut Rig, m| {
+        rig.send(m);
+        rig.frame();
+    };
+    edit(
+        &mut rig,
+        EngineMessage::RenameLayer {
+            bank_id: 0,
+            cue_id: 0,
+            layer_id: 1,
+            new_name: "Drums".into(),
+        },
+    );
+    edit(
+        &mut rig,
+        EngineMessage::RenameElementInCue {
+            bank_id: 0,
+            cue_id: 0,
+            element_id: 0,
+            new_name: "Groove".into(),
+        },
+    );
+    assert_eq!(
+        rig.last_session().unwrap().banks[0].cue_infos[0].layers[1].elements[0].name,
+        "Groove"
+    );
+    // To the top, then past the end (clamped).
+    edit(
+        &mut rig,
+        EngineMessage::MoveLayer {
+            bank_id: 0,
+            cue_id: 0,
+            layer_id: 1,
+            new_index: 0,
+        },
+    );
+    let ids = |rig: &mut Rig| layers(rig).iter().map(|l| l.0).collect::<Vec<_>>();
+    assert_eq!(ids(&mut rig), [1, 0, 2]);
+    edit(
+        &mut rig,
+        EngineMessage::MoveLayer {
+            bank_id: 0,
+            cue_id: 0,
+            layer_id: 0,
+            new_index: 99,
+        },
+    );
+    assert_eq!(ids(&mut rig), [1, 2, 0]);
+
+    edit(
+        &mut rig,
+        EngineMessage::DeleteLayer {
+            bank_id: 0,
+            cue_id: 0,
+            layer_id: 1,
+        },
+    );
+    assert_eq!(ids(&mut rig), [2, 0], "the layer and its element are gone");
+    rig.send(EngineMessage::Undo);
+    assert_eq!(
+        layers(&mut rig)[0],
+        (1, "Drums".into(), 1),
+        "undo brings it back in place, element included"
+    );
+}
+
+#[test]
 fn a_dropped_asset_undoes_in_one_step() {
     // The editor's asset drop: a layer, then (next frame) an element, then (when the file
     // has loaded) the clip.

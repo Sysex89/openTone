@@ -348,8 +348,11 @@ fn editing_text_keeps_the_keys() {
     harness.get_by_label("🎵 Default Cue").click_secondary();
     harness.run_steps(3);
     click(&mut harness, "♾️ Rename Cue");
+    // The dialog's field, holding the cue's name (its text run matches too, after it).
     harness
-        .get_by_role(egui::accesskit::Role::TextInput)
+        .get_all_by_value("Default Cue")
+        .next()
+        .unwrap()
         .focus();
     harness.run_steps(2);
     for key in [Key::Backspace, Key::Delete, Key::Space, Key::Home] {
@@ -662,4 +665,142 @@ fn closing_the_window_asks_before_discarding_changes() {
     request_close(&mut harness);
     let commands = run_collecting_commands(&mut harness, 2);
     assert!(!commands.contains(&egui::ViewportCommand::CancelClose));
+}
+
+// ---------- Renaming ----------
+
+/// Focus the text field labelled `label`, replace its text with `text` and finish with `key`.
+fn type_into(harness: &mut Harness<'_, App>, label: &str, text: &str, key: Option<Key>) {
+    harness
+        .get_by_role_and_label(egui::accesskit::Role::TextInput, label)
+        .focus();
+    harness.run_steps(2);
+    press(harness, Modifiers::COMMAND, Key::A);
+    harness
+        .get_by_role_and_label(egui::accesskit::Role::TextInput, label)
+        .type_text(text);
+    harness.run_steps(2);
+    if let Some(key) = key {
+        press(harness, Modifiers::NONE, key);
+    }
+}
+
+#[test]
+fn elements_are_renamed_in_the_inspector() {
+    let mut harness = harness(app());
+    harness.state_mut().state.select_element(1);
+    harness.run_steps(2);
+
+    type_into(&mut harness, "Name", "Bridge", Some(Key::Enter));
+    assert_eq!(element(&harness, 1).name, "Bridge");
+    harness.get_by_label("Element: Bridge");
+    assert_eq!(
+        harness.state().state.playhead_position,
+        0,
+        "Enter went to the field"
+    );
+    // The whole edit is one undo step.
+    press(&mut harness, Modifiers::COMMAND, Key::Z);
+    assert_eq!(element(&harness, 1).name, "Crossfade");
+
+    type_into(&mut harness, "Name", "Nope", Some(Key::Escape));
+    assert_eq!(element(&harness, 1).name, "Crossfade", "Escape abandons it");
+    type_into(&mut harness, "Name", "   ", Some(Key::Enter));
+    assert_eq!(
+        element(&harness, 1).name,
+        "Crossfade",
+        "a blank name is ignored"
+    );
+
+    // Clicking elsewhere finishes the edit too.
+    type_into(&mut harness, "Name", "Outro", None);
+    assert_eq!(
+        element(&harness, 1).name,
+        "Crossfade",
+        "not until it is finished"
+    );
+    let pos = egui::pos2(600.0, 950.0);
+    harness.input_mut().events.extend([
+        egui::Event::PointerMoved(pos),
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: Modifiers::NONE,
+        },
+    ]);
+    harness.run_steps(1);
+    harness.input_mut().events.push(egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: Modifiers::NONE,
+    });
+    harness.run_steps(2);
+    assert_eq!(element(&harness, 1).name, "Outro");
+}
+
+#[test]
+fn tracks_are_renamed_reordered_and_deleted() {
+    let mut harness = harness(app());
+    for _ in 0..2 {
+        harness
+            .state_mut()
+            .engine
+            .send(EngineMessage::AddLayerToCue {
+                bank_id: 0,
+                cue_id: 0,
+            });
+    }
+    harness.run_steps(3);
+    let tracks = |harness: &Harness<'_, App>| -> Vec<String> {
+        let bank = harness.state().engine.session().get_bank(0).unwrap();
+        let cue = bank.get_cue(0).unwrap();
+        cue.layers.iter().map(|l| l.name.clone()).collect()
+    };
+    assert_eq!(tracks(&harness), ["Layer 0", "Layer 1", "Layer 2"]);
+
+    // Rename: the name is a text field holding it (its text run, a child, matches too).
+    harness.get_all_by_value("Layer 1").next().unwrap().focus();
+    harness.run_steps(2);
+    press(&mut harness, Modifiers::COMMAND, Key::A);
+    harness
+        .get_all_by_value("Layer 1")
+        .next()
+        .unwrap()
+        .type_text("Drums");
+    harness.run_steps(2);
+    press(&mut harness, Modifiers::NONE, Key::Enter);
+    assert_eq!(tracks(&harness), ["Layer 0", "Drums", "Layer 2"]);
+
+    // The buttons' symbols are in egui's built-in fonts (no empty boxes).
+    assert!(
+        harness
+            .ctx
+            .fonts(|f| f.has_glyphs(&egui::FontId::proportional(14.0), "⬆⬇🗑"))
+    );
+
+    // Reorder: the first track cannot go up, the last cannot go down.
+    harness.get_all_by_label("⬆").next().unwrap().click();
+    harness.get_all_by_label("⬇").last().unwrap().click();
+    harness.run_steps(3);
+    assert_eq!(tracks(&harness), ["Layer 0", "Drums", "Layer 2"]);
+    harness.get_all_by_label("⬆").nth(1).unwrap().click();
+    harness.run_steps(3);
+    assert_eq!(tracks(&harness), ["Drums", "Layer 0", "Layer 2"]);
+    harness.get_all_by_label("⬇").next().unwrap().click();
+    harness.run_steps(3);
+    assert_eq!(tracks(&harness), ["Layer 0", "Drums", "Layer 2"]);
+
+    // Delete the track holding the selected element: it and the selection go.
+    harness.state_mut().state.select_element(0);
+    harness.run_steps(2);
+    harness.get_all_by_label("🗑").next().unwrap().click();
+    harness.run_steps(3);
+    assert_eq!(tracks(&harness), ["Drums", "Layer 2"]);
+    assert_eq!(harness.state().state.selection.selected_element_id, None);
+    harness.get_by_label("Select an element or a clip to edit its settings.");
+    press(&mut harness, Modifiers::COMMAND, Key::Z);
+    assert_eq!(tracks(&harness), ["Layer 0", "Drums", "Layer 2"]);
+    assert_eq!(element_names(&harness), ["Conditional", "Crossfade"]);
 }

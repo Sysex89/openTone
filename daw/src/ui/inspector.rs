@@ -1,4 +1,4 @@
-use crate::{AudioEngineHandle, state::DawState};
+use crate::{AudioEngineHandle, state::DawState, utils::name_field::name_field};
 use eframe::egui;
 use file_format::behavior::{behavior_from_params, behavior_params};
 use file_format::project::model::{
@@ -109,6 +109,20 @@ fn element_section(
     element: &ElementInfo,
 ) {
     ui.strong(format!("Element: {}", element.name));
+    ui.horizontal(|ui| {
+        let label = ui.label("Name");
+        let id = egui::Id::new(("element_name", bank_id, cue_id, element.id));
+        let (field, renamed) = name_field(ui, id, &element.name, 180.0);
+        field.labelled_by(label.id);
+        if let Some(new_name) = renamed {
+            engine.send(EngineMessage::RenameElementInCue {
+                bank_id,
+                cue_id,
+                element_id: element.id,
+                new_name,
+            });
+        }
+    });
     let mut element_type = element.element_type;
     egui::ComboBox::from_label("Type")
         .selected_text(element_type.name())

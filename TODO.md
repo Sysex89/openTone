@@ -10,10 +10,6 @@ a behavior); an element holds *clips* (placed audio).
 
 - [ ] **Audition assets.** A play button per asset in the asset list, so a file can be
       heard before it is placed. Needs a second playback path in the engine.
-- [ ] **Track management.** Delete, rename and reorder layers. Only "Add Track" exists and
-      layers keep the name "Layer N".
-- [ ] **Rename elements.** An editable name field in the inspector. Names come from the
-      dropped file or "Element N" and cannot be changed.
 - [ ] **Timeline navigation.** Horizontal scroll (Shift+wheel, two-finger), zoom-to-fit,
       and follow-playhead during playback. The wheel only zooms and panning needs a
       middle-button drag.

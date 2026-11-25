@@ -31,6 +31,7 @@ pub mod handlers {
 pub mod utils {
     pub mod colors;
     pub mod coordinates;
+    pub mod name_field;
     pub mod time_format;
 }
 

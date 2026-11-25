@@ -40,6 +40,25 @@ pub enum EngineMessage {
         bank_id: BankId,
         cue_id: CueId,
     },
+    RenameLayer {
+        bank_id: BankId,
+        cue_id: CueId,
+        layer_id: u64,
+        new_name: String,
+    },
+    /// Remove a layer with all its elements.
+    DeleteLayer {
+        bank_id: BankId,
+        cue_id: CueId,
+        layer_id: u64,
+    },
+    /// Move a layer to position `new_index` among the cue's layers (clamped to the last).
+    MoveLayer {
+        bank_id: BankId,
+        cue_id: CueId,
+        layer_id: u64,
+        new_index: usize,
+    },
     SetLayerMix {
         bank_id: BankId,
         cue_id: CueId,
@@ -71,6 +90,12 @@ pub enum EngineMessage {
         cue_id: CueId,
         element_id: u64,
         element_type: ElementType,
+    },
+    RenameElementInCue {
+        bank_id: BankId,
+        cue_id: CueId,
+        element_id: u64,
+        new_name: String,
     },
     /// Set an element's behavior parameters (conditional rules, crossfade curve) in the
     /// export JSON form; see [`Element::set_behavior_params`].
@@ -789,6 +814,41 @@ impl AudioEngineHandle {
                     cue.layers.push(Layer::new(id, name));
                 }
             }
+            EngineMessage::RenameLayer {
+                bank_id,
+                cue_id,
+                layer_id,
+                new_name,
+            } => {
+                if let Some(layer) = cue_mut(&mut self.session, bank_id, cue_id)
+                    .and_then(|c| c.get_layer_mut(layer_id))
+                {
+                    layer.name = new_name;
+                }
+            }
+            EngineMessage::DeleteLayer {
+                bank_id,
+                cue_id,
+                layer_id,
+            } => {
+                if let Some(cue) = cue_mut(&mut self.session, bank_id, cue_id) {
+                    cue.layers.retain(|l| l.id != layer_id);
+                }
+            }
+            EngineMessage::MoveLayer {
+                bank_id,
+                cue_id,
+                layer_id,
+                new_index,
+            } => {
+                if let Some(cue) = cue_mut(&mut self.session, bank_id, cue_id)
+                    && let Some(index) = cue.layers.iter().position(|l| l.id == layer_id)
+                {
+                    let layer = cue.layers.remove(index);
+                    let new_index = new_index.min(cue.layers.len());
+                    cue.layers.insert(new_index, layer);
+                }
+            }
             EngineMessage::SetLayerMix {
                 bank_id,
                 cue_id,
@@ -871,6 +931,18 @@ impl AudioEngineHandle {
                     .and_then(|c| find_element_mut(c, element_id))
                 {
                     element.element_type = element_type;
+                }
+            }
+            EngineMessage::RenameElementInCue {
+                bank_id,
+                cue_id,
+                element_id,
+                new_name,
+            } => {
+                if let Some(element) = cue_mut(&mut self.session, bank_id, cue_id)
+                    .and_then(|c| find_element_mut(c, element_id))
+                {
+                    element.name = new_name;
                 }
             }
             EngineMessage::SetElementBehaviorParams {

@@ -24,7 +24,9 @@ Per block (`AudioEngine::render`, at most `MAX_BLOCK_FRAMES` per step): apply co
 Entry: `daw/src/main.rs` → `DawApp` (`daw/src/app.rs`). Update loop:
 1. `handle_engine_events` polls the handle, updates `DawState`, advances pending asset drops and finishes a background project load (`finish_project_load`).
 2. `handle_shortcuts` (Ctrl+S, Ctrl+Shift+S, Ctrl+Z, Ctrl+Shift+Z / Ctrl+Y, Space play/pause, Home / Enter return to start, Delete / Backspace delete the selection, Ctrl+D duplicate it). It runs before the panels so a focused button never also gets Space or Enter, and stands aside only while a text field has focus. The actions shared with buttons and menus are in `handlers/commands.rs`.
-3. Panels: `StatusPanel` (new/save/save as/load/export, undo/redo, snap, status message), `BankBrowser` (banks and cues, bank import/export, load/unload), `AssetBrowser`, `Inspector` (selected element's behavior settings, selected clip's gain, engine parameter test values), `ContextMenu`, `unsaved_prompt::show` (the "save changes?" modal), `TransportControls`, `LayerMixer` (per-track M/S/volume/pan), `Timeline`.
+3. Panels: `StatusPanel` (new/save/save as/load/export, undo/redo, snap, status message), `BankBrowser` (banks and cues, bank import/export, load/unload), `AssetBrowser`, `Inspector` (selected element's name and behavior settings, selected clip's gain, engine parameter test values), `ContextMenu`, `unsaved_prompt::show` (the "save changes?" modal), `TransportControls`, `LayerMixer` (per-track name, M/S/volume/pan, move up/down, delete), `Timeline`.
+
+Names the engine owns (elements, layers) are edited with `utils::name_field::name_field`: it edits a draft in egui memory and returns the name once, on Enter or focus loss (Escape abandons it), so a rename is one message and one undo step.
 
 One frame is `daw::app::draw_ui`; `daw/tests/ui.rs` drives it without a window (egui_kittest), clicking controls by label and checking the engine's session. Extend it when adding controls.
 

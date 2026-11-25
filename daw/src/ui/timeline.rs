@@ -308,8 +308,12 @@ impl Timeline {
             }
 
             // Check for element edge detection and start appropriate interaction
+            // Measured from where the button went down: egui reports the drag only once the
+            // pointer has moved a few pixels, and the element must not lag by that much.
             if element_response.drag_started_by(egui::PointerButton::Primary)
-                && let Some(pointer_pos) = element_response.interact_pointer_pos()
+                && let Some(pointer_pos) = ui
+                    .input(|i| i.pointer.press_origin())
+                    .or(element_response.interact_pointer_pos())
             {
                 // Check if we're near an element edge for resizing
                 let edge_tolerance = 5.0; // pixels
@@ -476,7 +480,10 @@ impl Timeline {
             }
 
             if clip_response.drag_started_by(egui::PointerButton::Primary) {
-                let pointer_pos = ui.input(|i| i.pointer.interact_pos()).unwrap_or_default();
+                // From where the button went down (see the element drag above).
+                let pointer_pos = ui
+                    .input(|i| i.pointer.press_origin().or(i.pointer.interact_pos()))
+                    .unwrap_or_default();
                 // Store lane info in drag state for proper preview rendering
                 DragDropHandler::start_clip_drag_with_lane(
                     state,

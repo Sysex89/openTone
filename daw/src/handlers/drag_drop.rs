@@ -1,6 +1,7 @@
 use crate::handlers::engine_events::send_add_element;
 use crate::utils::coordinates::{
-    ElementEdge, find_element_at_position, pixels_to_samples, snap_samples, y_to_track_index,
+    ElementEdge, find_element_at_position, pixels_to_samples, snap_samples, track_top_y,
+    y_to_track_index,
 };
 use crate::{
     AudioEngineHandle,
@@ -200,79 +201,12 @@ impl DragDropHandler {
         new_pos: egui::Pos2,
         timeline_rect: egui::Rect,
     ) {
-        if let Some(drag_state) = &state.interaction.dragging_clip {
-            let new_clip_pos = new_pos - drag_state.offset;
-            let new_track_idx = y_to_track_index(
-                new_clip_pos.y,
-                timeline_rect,
-                state.config.ruler_height,
-                state.config.track_height,
-            );
-
-            // Get the current layers from cue
-            let layers = if let Some(current_cue) = state.current_cue() {
-                &current_cue.layers
-            } else {
-                // No cue selected - can't move clips
-                state.interaction.dragging_clip = None;
-                return;
-            };
-
-            if new_track_idx < layers.len() {
-                let x_pos = new_clip_pos.x - timeline_rect.left();
-                let raw_start = state.viewport.view_offset_samples
-                    + pixels_to_samples(x_pos, state.viewport.zoom, state.sample_rate);
-                let new_start_samples =
-                    snap_samples(raw_start, state.snap_interval_samples, state.snap_enabled);
-
-                // Smart element selection: find which element the clip is dropped onto
-                let target_track = &layers[new_track_idx];
-
-                // Find element at the drop position
-                if let Some(target_element_id) =
-                    find_element_at_position(new_start_samples as u64, target_track)
-                {
-                    // Find the target element to calculate offset
-                    if let Some(target_element) = target_track
-                        .elements
-                        .iter()
-                        .find(|e| e.id == target_element_id)
-                    {
-                        let element_offset = if new_start_samples
-                            >= target_element.start_time_samples as i64
-                        {
-                            (new_start_samples - target_element.start_time_samples as i64) as u64
-                        } else {
-                            0 // Place at beginning of element if drag is before element start
-                        };
-
-                        engine_handle.send(EngineMessage::MoveClip {
-                            clip_id: drag_state.clip_id,
-                            new_element_offset_samples: element_offset,
-                            new_element_id: target_element_id,
-                        });
-                    }
-                } else {
-                    // No element at drop position - create a new element or use first element as fallback
-                    if let Some(first_element) = target_track.elements.first() {
-                        let element_offset =
-                            if new_start_samples >= first_element.start_time_samples as i64 {
-                                (new_start_samples - first_element.start_time_samples as i64) as u64
-                            } else {
-                                0
-                            };
-
-                        engine_handle.send(EngineMessage::MoveClip {
-                            clip_id: drag_state.clip_id,
-                            new_element_offset_samples: element_offset,
-                            new_element_id: first_element.id,
-                        });
-                    }
-                }
-            }
+        if let Some(drag) = state.interaction.dragging_clip.take()
+            && let Some(drop) =
+                plan_clip_drop(state, drag.clip_id, new_pos - drag.offset, timeline_rect)
+        {
+            apply_clip_drop(state, engine_handle, drag.clip_id, &drop);
         }
-
-        state.interaction.dragging_clip = None;
     }
 
     /// Handle element drag completion
@@ -326,8 +260,8 @@ impl DragDropHandler {
             let time_delta = new_start_samples - primary_element_original_start as i64;
             let track_delta = new_track_idx as i32 - primary_element_original_track_idx as i32;
 
-            // Move all selected elements with their individual deltas applied
-            for &element_id in &state.selection.selected_element_ids {
+            // Move all selected elements (as Delete and Duplicate see them) by the same deltas
+            for element_id in crate::handlers::commands::selected_elements(state) {
                 for (track_idx, layer) in layers.iter().enumerate() {
                     for element in &layer.elements {
                         if element.id == element_id {
@@ -430,61 +364,62 @@ impl DragDropHandler {
         state: &DawState,
         ui: &mut egui::Ui,
         pointer_pos: egui::Pos2,
-        _timeline_rect: egui::Rect,
+        timeline_rect: egui::Rect,
     ) {
-        // Draw clip drag preview
+        // Draw clip drag preview: where the clip will land, and the element's new outline
+        // if the drag stretches it.
         if let Some(drag_state) = &state.interaction.dragging_clip {
-            let new_clip_pos = pointer_pos - drag_state.offset;
-
-            // Find the clip being dragged to get its dimensions
-            if let Some(current_cue) = state.current_cue() {
-                for layer in &current_cue.layers {
-                    for element in &layer.elements {
-                        if let Some(clip) =
-                            element.clips.iter().find(|c| c.id == drag_state.clip_id)
-                        {
-                            let samples_to_pixels = state.viewport.zoom / state.sample_rate as f32;
-
-                            // Calculate height based on lanes
-                            let clip_height = if drag_state.total_lanes > 1 {
-                                (state.config.track_height - 20.0) / drag_state.total_lanes as f32
-                            } else {
-                                state.config.track_height - 20.0
-                            };
-
-                            let preview_rect = egui::Rect::from_min_size(
-                                new_clip_pos,
-                                egui::vec2(
-                                    clip.length_samples as f32 * samples_to_pixels,
-                                    clip_height,
-                                ),
-                            );
-                            ui.painter().rect_stroke(
-                                preview_rect,
-                                5.0,
-                                egui::Stroke::new(2.0_f32, egui::Color32::YELLOW),
-                                egui::StrokeKind::Middle,
-                            );
-
-                            // Show lane indicator if multiple lanes
-                            if drag_state.total_lanes > 1 {
-                                ui.painter().text(
-                                    preview_rect.left_top() + egui::vec2(5.0, 5.0),
-                                    egui::Align2::LEFT_TOP,
-                                    format!(
-                                        "Lane {}/{}",
-                                        drag_state.lane + 1,
-                                        drag_state.total_lanes
-                                    ),
-                                    egui::FontId::proportional(10.0),
-                                    egui::Color32::YELLOW,
-                                );
-                            }
-                            return;
-                        }
-                    }
-                }
+            let Some(drop) = plan_clip_drop(
+                state,
+                drag_state.clip_id,
+                pointer_pos - drag_state.offset,
+                timeline_rect,
+            ) else {
+                return;
+            };
+            let view = state.timeline_view(timeline_rect);
+            let x = |t: u64| {
+                view.rect.min.x
+                    + (t as i64 - view.view_offset_samples) as f32 * view.zoom
+                        / view.sample_rate as f32
+            };
+            let track_top = track_top_y(
+                drop.track_index,
+                timeline_rect,
+                state.config.ruler_height,
+                state.config.track_height,
+            );
+            let padding = state.config.clip_padding * 2.0;
+            let clip_start = drop.element_start + drop.offset;
+            let preview_rect = egui::Rect::from_min_max(
+                egui::pos2(x(clip_start), track_top + padding),
+                egui::pos2(
+                    x(clip_start + drop.clip_length),
+                    track_top + state.config.track_height - padding,
+                ),
+            );
+            ui.painter().rect_stroke(
+                preview_rect,
+                5.0,
+                egui::Stroke::new(2.0_f32, egui::Color32::YELLOW),
+                egui::StrokeKind::Middle,
+            );
+            if let Some(stretch) = drop.stretch {
+                let outline = egui::Rect::from_min_max(
+                    egui::pos2(x(stretch.start), track_top + state.config.element_padding),
+                    egui::pos2(
+                        x(stretch.start + stretch.duration),
+                        track_top + state.config.track_height - state.config.element_padding,
+                    ),
+                );
+                ui.painter().rect_stroke(
+                    outline,
+                    3.0,
+                    egui::Stroke::new(2.0_f32, egui::Color32::LIGHT_BLUE),
+                    egui::StrokeKind::Middle,
+                );
             }
+            return;
         }
 
         // Draw element drag preview
@@ -521,4 +456,199 @@ impl DragDropHandler {
             }
         }
     }
+}
+
+/// Where a dragged clip lands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClipDrop {
+    pub element_id: u64,
+    /// Position of the element's track among the cue's tracks.
+    pub track_index: usize,
+    /// Start of the element on the timeline, after any stretch.
+    pub element_start: u64,
+    /// The clip's new offset in the element.
+    pub offset: u64,
+    pub clip_length: u64,
+    /// The clip's own element's new span, if the drag stretches it.
+    pub stretch: Option<Stretch>,
+}
+
+/// A new span for the dragged clip's element.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Stretch {
+    pub start: u64,
+    pub duration: u64,
+    /// How much later the element's other clips sit in it (its start moved this much
+    /// earlier), so they keep their place on the timeline.
+    pub shift_others: u64,
+}
+
+/// Where the clip `clip_id` lands with its top-left corner dragged to `clip_pos`.
+///
+/// Onto another element: into that element. Anywhere else it stays in its own element and
+/// moves only in time: within the element freely; pulled past an edge by no more than the
+/// magnet distance, it stops at the edge; pulled further, the edge follows it (never into a
+/// neighbouring element on the same track, where it stops instead). A clip already longer
+/// than its element counts any pull to the right as past the edge.
+pub fn plan_clip_drop(
+    state: &DawState,
+    clip_id: u64,
+    clip_pos: egui::Pos2,
+    timeline_rect: egui::Rect,
+) -> Option<ClipDrop> {
+    let cue = state.current_cue()?;
+    let (home_index, home, clip) = cue.layers.iter().enumerate().find_map(|(index, layer)| {
+        layer.elements.iter().find_map(|element| {
+            let clip = element.clips.iter().find(|c| c.id == clip_id)?;
+            Some((index, element, clip))
+        })
+    })?;
+    let length = clip.length_samples;
+    let raw = state.viewport.view_offset_samples
+        + pixels_to_samples(
+            clip_pos.x - timeline_rect.left(),
+            state.viewport.zoom,
+            state.sample_rate,
+        );
+    let mut t = snap_samples(raw, state.snap_interval_samples, state.snap_enabled) as u64;
+
+    // Onto another element (on any track): into it.
+    let track_index = y_to_track_index(
+        clip_pos.y,
+        timeline_rect,
+        state.config.ruler_height,
+        state.config.track_height,
+    );
+    if let Some(track) = cue.layers.get(track_index)
+        && let Some(target_id) = find_element_at_position(t, track)
+        && target_id != home.id
+        && let Some(target) = track.elements.iter().find(|e| e.id == target_id)
+    {
+        return Some(ClipDrop {
+            element_id: target.id,
+            track_index,
+            element_start: target.start_time_samples,
+            offset: t.saturating_sub(target.start_time_samples),
+            clip_length: length,
+            stretch: None,
+        });
+    }
+
+    // Within its own element, stretching it if pulled far enough past an edge.
+    let magnet = pixels_to_samples(
+        state.config.clip_magnet_px,
+        state.viewport.zoom,
+        state.sample_rate,
+    )
+    .max(0) as u64;
+    let (start, end) = (home.start_time_samples, element_end(home));
+    let neighbours = || {
+        cue.layers[home_index]
+            .elements
+            .iter()
+            .filter(|e| e.id != home.id)
+    };
+    // How far the element may grow either way before it meets another.
+    let earliest = neighbours()
+        .filter(|e| e.start_time_samples < start)
+        .map(element_end)
+        .max()
+        .unwrap_or(0)
+        .min(start);
+    let latest = neighbours()
+        .map(|e| e.start_time_samples)
+        .filter(|&s| s >= end)
+        .min()
+        .unwrap_or(u64::MAX);
+    let (mut new_start, mut new_end) = (start, end);
+    if t < start {
+        if start - t <= magnet {
+            t = start;
+        } else {
+            new_start = t.max(earliest);
+            t = new_start;
+        }
+    }
+    // How far the clip is pulled past the right edge: for a clip that fits, how far its end
+    // goes past; for one already sticking out, how far it moved right.
+    let was_at = start + clip.element_offset_samples;
+    let pushed = if was_at + length > end {
+        t.saturating_sub(was_at)
+    } else {
+        (t + length).saturating_sub(end)
+    };
+    if pushed > 0 {
+        if pushed <= magnet {
+            t -= pushed; // stops at the edge (or stays where it stuck out)
+        } else {
+            // The edge follows, as far as the next element.
+            new_end = (end + pushed).min(latest);
+            t -= end + pushed - new_end;
+        }
+    }
+    let stretch = (new_start != start || new_end != end).then_some(Stretch {
+        start: new_start,
+        duration: new_end - new_start,
+        shift_others: start - new_start,
+    });
+    Some(ClipDrop {
+        element_id: home.id,
+        track_index: home_index,
+        element_start: new_start,
+        offset: t - new_start,
+        clip_length: length,
+        stretch,
+    })
+}
+
+/// End of an element on the timeline (an auto-sized one ends with its last clip).
+fn element_end(element: &runtime::ElementInfo) -> u64 {
+    if element.duration_samples > 0 {
+        return element.start_time_samples + element.duration_samples;
+    }
+    element
+        .clips
+        .iter()
+        .map(|c| element.start_time_samples + c.element_offset_samples + c.length_samples)
+        .max()
+        .unwrap_or(element.start_time_samples)
+}
+
+/// Make a planned drop happen: stretch the element (keeping its other clips in place) and
+/// move the clip. Sent together, so they undo as one step.
+fn apply_clip_drop(
+    state: &DawState,
+    engine: &mut AudioEngineHandle,
+    clip_id: u64,
+    drop: &ClipDrop,
+) {
+    if let Some(stretch) = drop.stretch
+        && let (Some(bank_id), Some(cue_id)) = (state.current_bank_id, state.current_cue_id)
+        && let Some(cue) = state.current_cue()
+        && let Some(layer) = cue.layers.get(drop.track_index)
+        && let Some(element) = layer.elements.iter().find(|e| e.id == drop.element_id)
+    {
+        engine.send(EngineMessage::MoveElementInCue {
+            bank_id,
+            cue_id,
+            element_id: element.id,
+            new_layer_id: layer.id,
+            new_start_time_samples: stretch.start,
+            new_duration_samples: stretch.duration,
+        });
+        if stretch.shift_others > 0 {
+            for other in element.clips.iter().filter(|c| c.id != clip_id) {
+                engine.send(EngineMessage::MoveClip {
+                    clip_id: other.id,
+                    new_element_offset_samples: other.element_offset_samples + stretch.shift_others,
+                    new_element_id: element.id,
+                });
+            }
+        }
+    }
+    engine.send(EngineMessage::MoveClip {
+        clip_id,
+        new_element_offset_samples: drop.offset,
+        new_element_id: drop.element_id,
+    });
 }

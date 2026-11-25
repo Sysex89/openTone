@@ -1387,3 +1387,192 @@ fn assets_are_auditioned_from_the_asset_list() {
     assert_eq!(harness.get_all_by_label("▶").count(), 2);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// ---------- Dragging clips ----------
+
+const S: u64 = SR as u64; // one second in samples
+
+/// Snap off, so positions follow the pointer exactly (1 px = 480 samples at 100 px/s).
+fn drag_app(setup: &[EngineMessage]) -> Harness<'static, App> {
+    let mut harness = harness(app());
+    harness.state_mut().state.snap_enabled = false;
+    for message in setup {
+        let message = match message {
+            EngineMessage::MoveClip {
+                clip_id,
+                new_element_offset_samples,
+                new_element_id,
+            } => EngineMessage::MoveClip {
+                clip_id: *clip_id,
+                new_element_offset_samples: *new_element_offset_samples,
+                new_element_id: *new_element_id,
+            },
+            EngineMessage::MoveElementInCue {
+                element_id,
+                new_start_time_samples,
+                new_duration_samples,
+                ..
+            } => move_element(*element_id, *new_start_time_samples, *new_duration_samples),
+            _ => unreachable!(),
+        };
+        harness.state_mut().engine.send(message);
+        harness.run_steps(1);
+    }
+    harness.run_steps(2);
+    harness
+}
+
+fn move_element(element_id: u64, start: u64, duration: u64) -> EngineMessage {
+    EngineMessage::MoveElementInCue {
+        bank_id: 0,
+        cue_id: 0,
+        element_id,
+        new_layer_id: 0,
+        new_start_time_samples: start,
+        new_duration_samples: duration,
+    }
+}
+
+fn place_clip(clip_id: u64, offset: u64) -> EngineMessage {
+    EngineMessage::MoveClip {
+        clip_id,
+        new_element_offset_samples: offset,
+        new_element_id: 0,
+    }
+}
+
+/// Press the primary button at `from`, move `dx` pixels in steps, and release; `before_release`
+/// sees the last frame of the drag.
+fn drag(
+    harness: &mut Harness<'_, App>,
+    from: egui::Pos2,
+    dx: f32,
+    before_release: impl FnOnce(&Harness<'_, App>),
+) {
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    harness
+        .input_mut()
+        .events
+        .extend([egui::Event::PointerMoved(from), button(from, true)]);
+    harness.run_steps(1);
+    for step in 1..=5 {
+        let pos = from + egui::vec2(dx * step as f32 / 5.0, 0.0);
+        harness
+            .input_mut()
+            .events
+            .push(egui::Event::PointerMoved(pos));
+        harness.run_steps(1);
+    }
+    before_release(harness);
+    harness
+        .input_mut()
+        .events
+        .push(button(from + egui::vec2(dx, 0.0), false));
+    harness.run_steps(3);
+}
+
+/// (start, duration) of an element and the offsets of its clips by ID.
+fn layout(harness: &Harness<'_, App>, element_id: u64) -> (u64, u64, Vec<(u64, u64)>) {
+    let e = element(harness, element_id);
+    let mut clips: Vec<_> = e
+        .clips
+        .iter()
+        .map(|c| (c.id, c.element_offset_samples))
+        .collect();
+    clips.sort();
+    (e.start_time_samples, e.duration_samples, clips)
+}
+
+/// The kick clip (ID 0, 0.1 s) sits in the upper lane of element 0, the snare (ID 1) below.
+const KICK_LANE: f32 = 20.0;
+const SNARE_LANE: f32 = 60.0;
+
+#[test]
+fn a_dragged_clip_moves_within_its_element() {
+    let mut harness = drag_app(&[]);
+    let from = timeline_pos(&harness, 0.05, KICK_LANE);
+    drag(&mut harness, from, 30.0, |_| {});
+    assert_eq!(layout(&harness, 0), (0, S, vec![(0, 3 * S / 10), (1, 0)]));
+}
+
+#[test]
+fn a_clip_pulled_a_little_past_the_edge_stops_there() {
+    // Kick at 0.85 s; 10 px more puts its end 5 px past the element's end, inside the magnet.
+    let mut harness = drag_app(&[move_element(1, 3 * S, S), place_clip(0, 85 * S / 100)]);
+    let from = timeline_pos(&harness, 0.9, KICK_LANE);
+    drag(&mut harness, from, 10.0, |_| {});
+    assert_eq!(layout(&harness, 0), (0, S, vec![(0, 9 * S / 10), (1, 0)]));
+}
+
+#[test]
+fn a_clip_pulled_further_stretches_its_element_in_one_undo_step() {
+    let mut harness = drag_app(&[move_element(1, 3 * S, S), place_clip(0, 85 * S / 100)]);
+    let from = timeline_pos(&harness, 0.9, KICK_LANE);
+    drag(&mut harness, from, 40.0, |harness| {
+        // While dragging, the element's new outline is shown.
+        let outlined = harness.output().shapes.iter().any(|c| {
+            matches!(&c.shape, egui::Shape::Rect(r) if r.stroke.color == egui::Color32::LIGHT_BLUE)
+        });
+        assert!(outlined, "no stretch outline during the drag");
+    });
+    // The clip now starts at 1.25 s and ends at 1.35 s, and so does the element.
+    assert_eq!(
+        layout(&harness, 0),
+        (0, 135 * S / 100, vec![(0, 125 * S / 100), (1, 0)])
+    );
+    press(&mut harness, Modifiers::COMMAND, Key::Z);
+    assert_eq!(layout(&harness, 0), (0, S, vec![(0, 85 * S / 100), (1, 0)]));
+}
+
+#[test]
+fn a_stretch_stops_at_the_next_element() {
+    // Element 1 from 1.2 s. 30 px takes the kick to 1.15-1.25 s: its start still in its own
+    // element (dropping its start onto element 1 would move it there instead), its end not.
+    let mut harness = drag_app(&[move_element(1, 12 * S / 10, S), place_clip(0, 85 * S / 100)]);
+    let from = timeline_pos(&harness, 0.9, KICK_LANE);
+    drag(&mut harness, from, 30.0, |_| {});
+    // The edge stops at element 1 (1.2 s); the clip ends there.
+    assert_eq!(
+        layout(&harness, 0),
+        (0, 12 * S / 10, vec![(0, 11 * S / 10), (1, 0)])
+    );
+}
+
+#[test]
+fn stretching_the_left_edge_keeps_the_other_clips_in_place() {
+    // Element 0 from 1 s to 2 s; drag the snare 0.3 s before its start.
+    let mut harness = drag_app(&[move_element(1, 3 * S, S), move_element(0, S, S)]);
+    let from = timeline_pos(&harness, 1.05, SNARE_LANE);
+    drag(&mut harness, from, -30.0, |_| {});
+    // The element now starts at 0.7 s; the kick moved 0.3 s later in it, so it is still at 1 s.
+    assert_eq!(
+        layout(&harness, 0),
+        (7 * S / 10, 13 * S / 10, vec![(0, 3 * S / 10), (1, 0)])
+    );
+}
+
+#[test]
+fn a_clip_dropped_on_another_element_moves_into_it() {
+    let mut harness = drag_app(&[]);
+    let from = timeline_pos(&harness, 0.05, KICK_LANE);
+    drag(&mut harness, from, 150.0, |_| {});
+    // 1.5 s is half a second into element 1.
+    assert_eq!(layout(&harness, 0).2, vec![(1, 0)]);
+    assert_eq!(layout(&harness, 1).2, vec![(0, S / 2)]);
+}
+
+#[test]
+fn a_dragged_element_moves_exactly_as_far_as_the_pointer() {
+    // Element 1 (no clips) spans 1 s to 2 s; it moves when selected.
+    let mut harness = drag_app(&[]);
+    harness.state_mut().state.select_element(1);
+    harness.run_steps(1);
+    let from = timeline_pos(&harness, 1.5, 40.0);
+    drag(&mut harness, from, 50.0, |_| {});
+    assert_eq!(layout(&harness, 1).0, 15 * S / 10);
+}

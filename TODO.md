@@ -6,16 +6,6 @@ engine features are in [ISSUES.md](ISSUES.md). Remove an entry when it is done.
 Terms: a *cue* has *layers* (tracks); a layer holds *elements* (spans of the timeline with
 a behavior); an element holds *clips* (placed audio).
 
-## First
-
-- [ ] **A dragged clip stretches its element.** Dragging a clip moves it inside its
-      element as now. Once the clip is pulled past the element's edge by more than a
-      "magnet" distance, that edge of the element extends to keep the clip inside. Below
-      that distance the clip stops at the edge. The element's other clips stay where they
-      are on the timeline (extending the left edge means shifting their offsets to
-      compensate). The whole drag is one undo step. Undecided: extending versus moving the
-      whole element; extending is the current preference.
-
 ## Next
 
 - [ ] **Relink missing audio.** Keep clips whose file is missing as placeholders and offer

@@ -11,6 +11,9 @@ pub struct DawConfig {
     // Visual constants
     pub clip_padding: f32,
     pub element_padding: f32,
+    /// How far (in pixels) a dragged clip must be pulled past its element's edge before the
+    /// edge follows it; below that the clip stops at the edge.
+    pub clip_magnet_px: f32,
     pub timeline_padding: f32,
 
     // Interaction constants
@@ -31,6 +34,7 @@ impl Default for DawConfig {
             max_zoom: 1000.0,
             clip_padding: 5.0,
             element_padding: 5.0,
+            clip_magnet_px: 12.0,
             timeline_padding: 10.0,
             double_click_time_ms: 300,
             drag_threshold: 3.0,

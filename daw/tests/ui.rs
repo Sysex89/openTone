@@ -20,6 +20,8 @@ const SR: u32 = 48_000;
 struct App {
     state: DawState,
     engine: AudioEngineHandle,
+    /// The audio side, rendered by hand where a test needs playback (see `render`).
+    audio: runtime::AudioEngine,
 }
 
 fn clip(name: &str) -> Clip {
@@ -30,7 +32,7 @@ fn clip(name: &str) -> Clip {
 /// The default session with one layer holding a Conditional element (id 0, clips "kick.wav"
 /// and "snare.wav", ids 0 and 1) and a Crossfade element (id 1).
 fn app() -> App {
-    let (mut engine, _audio_thread) = create_engine(SR, 2);
+    let (mut engine, audio) = create_engine(SR, 2);
     engine.send(EngineMessage::AddLayerToCue {
         bank_id: 0,
         cue_id: 0,
@@ -57,6 +59,7 @@ fn app() -> App {
     App {
         state: DawState::new(SR),
         engine,
+        audio,
     }
 }
 
@@ -1575,4 +1578,69 @@ fn a_dragged_element_moves_exactly_as_far_as_the_pointer() {
     let from = timeline_pos(&harness, 1.5, 40.0);
     drag(&mut harness, from, 50.0, |_| {});
     assert_eq!(layout(&harness, 1).0, 15 * S / 10);
+}
+
+// ---------- What behaviors choose ----------
+
+/// Render `frames` of audio (in engine-sized blocks), then draw a frame.
+fn render(harness: &mut Harness<'_, App>, frames: usize) {
+    let mut buf = vec![0.0f32; 512 * 2];
+    let mut left = frames;
+    while left > 0 {
+        let n = left.min(512);
+        let app = harness.state_mut();
+        app.engine.poll_events().for_each(drop);
+        app.audio.process_block(&mut buf[..n * 2]);
+        left -= n;
+    }
+    harness.run_steps(2);
+}
+
+fn outlined_clips(harness: &Harness<'_, App>) -> usize {
+    let color = harness.state().state.theme.clip_playing_stroke;
+    harness
+        .output()
+        .shapes
+        .iter()
+        .filter(|c| matches!(&c.shape, egui::Shape::Rect(r) if r.stroke.color == color))
+        .count()
+}
+
+#[test]
+fn the_editor_shows_what_each_element_chose_and_steps_through_passes() {
+    // Element 0 as Round Robin over its two clips (kick, snare), looping on itself.
+    let mut harness = harness(app());
+    let engine = &mut harness.state_mut().engine;
+    engine.send(EngineMessage::SetElementTypeInCue {
+        bank_id: 0,
+        cue_id: 0,
+        element_id: 0,
+        element_type: ElementType::RoundRobin,
+    });
+    engine.send(EngineMessage::SetLoopEnabled { enabled: true });
+    engine.send(EngineMessage::SetLoopRange {
+        start: 0,
+        end: SR as u64,
+    });
+    harness.state_mut().state.select_element(0);
+    render(&mut harness, 0); // let the engine take the edits
+    harness.get_by_label("Not played yet");
+    assert_eq!(outlined_clips(&harness), 0);
+
+    click(&mut harness, "Play");
+    render(&mut harness, 1024);
+    harness.get_by_label("Pass 1: playing kick.wav");
+    assert_eq!(outlined_clips(&harness), 1);
+    // Round the loop: the next pass plays the other clip.
+    render(&mut harness, SR as usize);
+    harness.get_by_label("Pass 2: playing snare.wav");
+
+    click(&mut harness, "Next Pass");
+    render(&mut harness, 512);
+    harness.get_by_label("Pass 3: playing kick.wav");
+
+    click(&mut harness, "Stop");
+    render(&mut harness, 512);
+    harness.get_by_label("Not played yet");
+    assert_eq!(outlined_clips(&harness), 0);
 }

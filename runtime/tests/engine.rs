@@ -1354,3 +1354,159 @@ fn a_missing_file_is_reported_and_not_auditioned() {
     assert!(failed);
     assert_eq!(rig.handle.previewing(), None);
 }
+
+// ---------- What behaviors choose, as reported to the editor ----------
+
+impl Rig {
+    /// (pass, clip bits) of element `id` of cue 0/0, after the handle took in the reports.
+    fn activity(&mut self, id: u64) -> (u32, u64) {
+        self.events.extend(self.handle.poll_events());
+        let a = self.handle.element_activity(0, 0, id);
+        (a.pass, a.clips)
+    }
+}
+
+#[test]
+fn each_pass_reports_the_clip_it_plays() {
+    // Round Robin of three clips (levels 0.1, 0.2, 0.3) looping on itself.
+    let mut rig = Rig::new().with_element(ElementType::RoundRobin, 0, 1000);
+    for level in [0.1, 0.2, 0.3] {
+        rig.add_clip(0, dc_clip(1, 1000, level));
+    }
+    rig.set_loop(0, 1000);
+    assert_eq!(rig.activity(0), (0, 0), "nothing before it plays");
+    rig.send(EngineMessage::Play);
+    let mut seen = Vec::new();
+    for _ in 0..4 {
+        let out = left(&rig.render(1000));
+        seen.push((rig.activity(0), out[500]));
+    }
+    // The report matches what is heard: clip k plays at level 0.1 * (k + 1).
+    assert_eq!(
+        seen,
+        [
+            ((1, 0b001), 0.1),
+            ((2, 0b010), 0.2),
+            ((3, 0b100), 0.3),
+            ((4, 0b001), 0.1)
+        ]
+    );
+
+    rig.send(EngineMessage::Pause);
+    rig.block();
+    assert_eq!(rig.activity(0), (4, 0b001), "kept while paused");
+    rig.send(EngineMessage::Stop);
+    rig.block();
+    assert_eq!(rig.activity(0), (0, 0), "cleared by stop");
+}
+
+#[test]
+fn leaving_an_element_keeps_its_pass_but_not_its_clip() {
+    let mut rig = Rig::new().with_element(ElementType::Sequential, 0, 1000);
+    rig.add_clip(0, dc_clip(1, 1000, 0.5));
+    rig.send(EngineMessage::Play);
+    rig.render(500);
+    assert_eq!(rig.activity(0), (1, 1));
+    // Choices are made per block, at its start: the block after leaving sees it.
+    rig.render(1000);
+    rig.block();
+    assert_eq!(rig.activity(0), (1, 0));
+}
+
+#[test]
+fn conditional_and_crossfade_report_every_clip_they_mix() {
+    let mut rig = Rig::new().with_element(ElementType::Conditional, 0, 1000);
+    rig.add_element(0, ElementType::Crossfade, 2000, 3000);
+    for element in [0, 1] {
+        for level in [0.1, 0.2, 0.3] {
+            rig.add_clip(element, dc_clip(1, 4000, level));
+        }
+    }
+    rig.send(EngineMessage::SetElementBehaviorParams {
+        bank_id: 0,
+        cue_id: 0,
+        element_id: 0,
+        params: Some(serde_json::json!({
+            "strategy": "AllPass",
+            "rules": [
+                {"target_clip": 0, "predicate": {"kind": "Always"}},
+                {"target_clip": 2, "predicate": {"kind": "Always"}}
+            ]
+        })),
+    });
+    // Ten edits are more graphs than may be in flight: let the engine take them first.
+    rig.render(0);
+    rig.send(EngineMessage::Play);
+    rig.render(500);
+    assert_eq!(rig.activity(0), (1, 0b101), "both rules' clips");
+    // A three-clip crossfade from 2000 to 5000; each block is judged at its first frame.
+    // A sixth of the way in (2500), clips 0 and 1 share the output...
+    rig.render(2000);
+    rig.render(10);
+    assert_eq!(rig.activity(1).1, 0b011);
+    // ...and a third of the way in (3000), clip 1 has it alone.
+    rig.render(490);
+    rig.render(10);
+    assert_eq!(rig.activity(1).1, 0b010);
+}
+
+#[test]
+fn next_pass_moves_to_the_next_choice_at_once_even_when_stopped() {
+    let mut rig = Rig::new().with_element(ElementType::Sequential, 0, 1000);
+    for level in [0.1, 0.2] {
+        rig.add_clip(0, dc_clip(1, 1000, level));
+    }
+    // Seeking into the element shows its current choice: the first pass, first clip.
+    rig.send(EngineMessage::Seek(500));
+    rig.block();
+    assert_eq!(rig.activity(0), (1, 0b01));
+    rig.send(EngineMessage::NextPass);
+    rig.block();
+    assert_eq!(rig.activity(0), (2, 0b10), "the next choice, while stopped");
+    rig.send(EngineMessage::NextPass);
+    rig.block();
+    assert_eq!(rig.activity(0), (3, 0b10), "Sequential holds its last clip");
+    rig.send(EngineMessage::Play);
+    let out = left(&rig.block());
+    assert!((out[0] - 0.2).abs() < 1e-6, "and that is what plays");
+    assert_eq!(rig.activity(0), (3, 0b10));
+}
+
+#[test]
+fn activity_belongs_to_its_cue_and_goes_with_its_element() {
+    let mut rig = Rig::new().with_element(ElementType::Sequential, 0, 1000);
+    rig.add_clip(0, dc_clip(1, 1000, 0.5));
+    rig.send(EngineMessage::Play);
+    rig.block();
+    assert_eq!(rig.activity(0), (1, 1));
+    // Another cue has an element 0 too; it is not this one.
+    rig.send(EngineMessage::CreateCue {
+        bank_id: 0,
+        name: "other".into(),
+    });
+    rig.send(EngineMessage::SelectCue {
+        bank_id: 0,
+        cue_id: 1,
+    });
+    rig.block();
+    assert_eq!(
+        rig.activity(0),
+        (0, 0),
+        "switching cue clears the old one's"
+    );
+    assert_eq!(rig.handle.element_activity(0, 1, 0), Default::default());
+
+    rig.send(EngineMessage::SelectCue {
+        bank_id: 0,
+        cue_id: 0,
+    });
+    rig.send(EngineMessage::Play);
+    rig.block();
+    assert_eq!(rig.activity(0), (1, 1));
+    rig.send(EngineMessage::DeleteElementInCue {
+        bank_id: 0,
+        cue_id: 0,
+        element_id: 0,
+    });
+    assert_eq!(rig.activity(0), (0, 0), "a deleted element has none");
+}

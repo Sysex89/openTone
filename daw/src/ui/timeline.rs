@@ -366,13 +366,25 @@ impl Timeline {
             } else {
                 state.theme.element_name_text
             };
-            ui.painter().text(
+            let name_rect = ui.painter().text(
                 egui::pos2(element_rect.min.x + 5.0, element_rect.min.y + 2.0),
                 egui::Align2::LEFT_TOP,
                 &element.name,
                 egui::FontId::proportional(9.0),
                 name_color,
             );
+            // Which pass through the element playback is on.
+            if let Some(activity) = state.element_activity.get(&element.id)
+                && activity.pass > 0
+            {
+                ui.painter().text(
+                    egui::pos2(name_rect.max.x + 6.0, element_rect.min.y + 2.0),
+                    egui::Align2::LEFT_TOP,
+                    format!("pass {}", activity.pass),
+                    egui::FontId::proportional(9.0),
+                    state.theme.pass_text,
+                );
+            }
 
             // Draw element type indicator
             let type_str = element.element_type.abbreviation();
@@ -444,7 +456,12 @@ impl Timeline {
             }
         }
 
-        for clip in &element.clips {
+        let chosen = state
+            .element_activity
+            .get(&element.id)
+            .map_or(0, |a| a.clips);
+        for (index, clip) in element.clips.iter().enumerate() {
+            let is_chosen = index < 64 && chosen & (1 << index) != 0;
             let lane = clip_lanes.get(&clip.id).copied().unwrap_or(0);
             let lane_offset = lane as f32 * lane_height;
             // Calculate absolute clip position: element start + clip offset
@@ -513,10 +530,13 @@ impl Timeline {
                 fill_color.gamma_multiply(0.4)
             };
 
-            let stroke_color = if is_being_dragged {
-                state.theme.clip_dragging_stroke
+            let (stroke_width, stroke_color) = if is_being_dragged {
+                (1.0, state.theme.clip_dragging_stroke)
+            } else if is_chosen {
+                // The clip its element is playing (or would play here) on this pass.
+                (2.5, state.theme.clip_playing_stroke)
             } else {
-                state.theme.clip_stroke
+                (1.0, state.theme.clip_stroke)
             };
 
             ui.painter().rect_filled(clip_rect, 5.0, fill_color);
@@ -526,7 +546,7 @@ impl Timeline {
             ui.painter().rect_stroke(
                 clip_rect,
                 5.0,
-                egui::Stroke::new(1.0_f32, stroke_color),
+                egui::Stroke::new(stroke_width, stroke_color),
                 egui::StrokeKind::Middle,
             );
 

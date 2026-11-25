@@ -66,6 +66,16 @@ impl TransportControls {
             if ui.add(stop_btn).clicked() {
                 engine_handle.send(EngineMessage::Stop);
             }
+            if ui
+                .button("Next Pass")
+                .on_hover_text(
+                    "Start a new pass of every element now, as if the loop had wrapped: \
+                     hear the next Sequential, Round Robin or Random choice",
+                )
+                .clicked()
+            {
+                engine_handle.send(EngineMessage::NextPass);
+            }
 
             ui.separator();
 

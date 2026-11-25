@@ -22,6 +22,19 @@ pub const MAX_ACTIVE_CLIPS: usize = 4;
 /// glide over a few milliseconds instead of stepping, which would click.
 const GAIN_SMOOTHING_SECONDS: f32 = 0.005;
 
+/// What an element is doing, as reported to the editor.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ElementActivity {
+    /// Which pass through the element this is: 1 the first time, 0 before it has played.
+    pub pass: u32,
+    /// The clips it chooses now: bit `i` for its clip `i` (the first 64). 0 while the
+    /// playhead is outside it.
+    pub clips: u64,
+}
+
+/// Receives `(element id, activity)` whenever an element's activity changes.
+pub(crate) type ActivityReport<'a> = &'a mut dyn FnMut(u64, ElementActivity);
+
 pub struct CueGraph {
     pub(crate) key: (BankId, CueId),
     /// `(start, end)` when looping is on and the range is non-empty.
@@ -188,10 +201,49 @@ impl CueGraph {
         }
     }
 
-    /// The playhead jumped to `position` (seek).
-    pub(crate) fn seek(&mut self, position: u64) {
+    /// Report every element as idle, and forget what was reported: the graph's playback
+    /// state is about to be thrown away (stop, another cue, no cue).
+    pub(crate) fn forget_activity(&mut self, report: ActivityReport) {
         for (state, node) in self.element_states.iter_mut().zip(self.elements.iter()) {
+            if state.shown != ElementActivity::default() {
+                state.shown = ElementActivity::default();
+                report(node.id, state.shown);
+            }
+        }
+    }
+
+    /// Start a new pass of every element now, as if the loop had wrapped at `playhead`:
+    /// elements under the playhead choose again at once (and report it), the others when
+    /// next entered.
+    pub(crate) fn next_pass(&mut self, playhead: u64, report: ActivityReport) {
+        let Self {
+            elements,
+            element_states,
+            params,
+            ..
+        } = self;
+        for (state, node) in element_states.iter_mut().zip(elements.iter()) {
+            state.pass_active = false;
+            if node.contains(playhead) {
+                let selection = state.select(node, playhead, params);
+                state.show(node, &selection, playhead, report);
+            }
+        }
+    }
+
+    /// The playhead jumped to `position` (seek). Reports what each element now chooses, so
+    /// the editor shows it even while stopped.
+    pub(crate) fn seek(&mut self, position: u64, report: ActivityReport) {
+        let Self {
+            elements,
+            element_states,
+            params,
+            ..
+        } = self;
+        for (state, node) in element_states.iter_mut().zip(elements.iter()) {
             state.reset_to_position(node, position);
+            let selection = state.select(node, position, params);
+            state.show(node, &selection, position, report);
         }
     }
 
@@ -206,12 +258,14 @@ impl CueGraph {
     /// Mix `out.len() / 2` frames starting at timeline position `start` into `out`
     /// (interleaved stereo). `bus` is scratch space at least as long as `out`. `sample_rate`
     /// sets the gain smoothing speed.
+    /// Elements whose activity changes are reported through `report`.
     pub(crate) fn render(
         &mut self,
         start: u64,
         out: &mut [f32],
         bus: &mut [f32],
         sample_rate: u32,
+        report: ActivityReport,
     ) {
         let frames = out.len() / 2;
         let end = start + frames as u64;
@@ -243,6 +297,7 @@ impl CueGraph {
                     start.max(node.start)
                 };
                 let selection = element_states[i].select(node, eval_at, params);
+                element_states[i].show(node, &selection, eval_at, report);
                 if silent {
                     continue;
                 }
@@ -457,6 +512,8 @@ pub(crate) struct ElementState {
     pass_active: bool,
     /// True once the element has played since the last reset.
     has_played: bool,
+    /// The activity last reported for the element.
+    shown: ElementActivity,
     /// Seed of the element's random choices (Random elements, RandomChance rules). Each
     /// choice is a hash of this, the pass number and what is being chosen, so it holds for a
     /// whole pass. Changes on every reset, so no two plays make the same choices.
@@ -480,6 +537,7 @@ impl ElementState {
             loop_count: 0,
             pass_active: false,
             has_played: false,
+            shown: ElementActivity { pass: 0, clips: 0 },
             rng: seed,
         }
     }
@@ -543,6 +601,42 @@ impl ElementState {
                 self.current_index = (self.current_index + step) % n;
             }
             ElementType::Conditional | ElementType::Crossfade => {}
+        }
+    }
+
+    /// Report the element's activity if it changed, given what it chose at `position`.
+    fn show(
+        &mut self,
+        node: &ElementNode,
+        selection: &Selection,
+        position: u64,
+        report: ActivityReport,
+    ) {
+        let bit = |index: usize| if index < 64 { 1u64 << index } else { 0 };
+        let clips = match selection {
+            Selection::Silent => 0,
+            Selection::Clips(mix) => mix.entries[..mix.len]
+                .iter()
+                .filter(|(_, weight)| *weight > 0.0)
+                .fold(0, |bits, &(index, _)| bits | bit(index)),
+            Selection::Crossfade => {
+                let n = node.clips.len;
+                (0..n)
+                    .filter(|&k| node.crossfade_weight(k, n, position) > 1e-3)
+                    .fold(0, |bits, k| bits | bit(k))
+            }
+        };
+        let now = ElementActivity {
+            pass: if self.has_played {
+                self.loop_count.wrapping_add(1)
+            } else {
+                0
+            },
+            clips,
+        };
+        if now != self.shown {
+            self.shown = now;
+            report(node.id, now);
         }
     }
 

@@ -109,6 +109,27 @@ fn element_section(
     element: &ElementInfo,
 ) {
     ui.strong(format!("Element: {}", element.name));
+    // What playback is doing with it: the pass and the clips chosen.
+    match state.element_activity.get(&element.id) {
+        Some(activity) => {
+            let chosen: Vec<&str> = element
+                .clips
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| *i < 64 && activity.clips & (1 << i) != 0)
+                .map(|(_, c)| c.name.as_str())
+                .collect();
+            let playing = if chosen.is_empty() {
+                "playhead outside it".to_string()
+            } else {
+                format!("playing {}", chosen.join(", "))
+            };
+            ui.label(format!("Pass {}: {playing}", activity.pass));
+        }
+        None => {
+            ui.weak("Not played yet");
+        }
+    }
     ui.horizontal(|ui| {
         let label = ui.label("Name");
         let id = egui::Id::unique(("element_name", bank_id, cue_id, element.id));

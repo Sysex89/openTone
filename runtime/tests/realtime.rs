@@ -334,11 +334,17 @@ fn the_audio_thread_never_allocates() {
     }
     rig.render(20, 256);
 
-    // Transport.
+    // Transport, and stepping through passes while playing and while paused.
     rig.send(EngineMessage::Seek(2_000));
     rig.render(5, 512);
+    for _ in 0..3 {
+        rig.send(EngineMessage::NextPass);
+        rig.render(2, 512);
+    }
     rig.send(EngineMessage::Pause);
     rig.render(3, 512);
+    rig.send(EngineMessage::NextPass);
+    rig.render(2, 512);
     rig.send(EngineMessage::Play);
     rig.render(3, 512);
     rig.send(EngineMessage::SetLoopEnabled { enabled: false });

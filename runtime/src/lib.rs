@@ -21,6 +21,7 @@ pub use cue::{Cue, CueId, CueInfo, TriggerParameters};
 pub use element::{Clip, ClipInfo, CrossfadeCurve, Element, ElementInfo, ElementType};
 pub use engine::AudioEngine;
 pub use export::{LoadedExport, load_export, session_from_export};
+pub use graph::ElementActivity;
 pub use handle::{AudioEngineHandle, EngineMessage, UIEvent};
 pub use layer::{Layer, LayerId, LayerInfo};
 pub use session::{GlobalSettings, Session, SessionId, SessionInfo};

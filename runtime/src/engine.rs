@@ -13,7 +13,8 @@ use ringbuf::{HeapCons, HeapProd};
 use std::sync::Arc;
 
 use crate::assets::AudioData;
-use crate::graph::CueGraph;
+use crate::graph::{CueGraph, ElementActivity};
+use crate::{BankId, CueId};
 
 /// Frames rendered per internal step. Larger device buffers are rendered in several steps,
 /// so the mix buffers never need to grow.
@@ -49,6 +50,8 @@ pub(crate) enum Command {
         audio: Arc<AudioData>,
     },
     StopPreview,
+    /// Start a new pass of every element now, as if the loop had wrapped here.
+    NextPass,
 }
 
 /// What the audio thread is done with, sent back to be freed by the handle.
@@ -70,6 +73,12 @@ pub(crate) enum EngineEvent {
     Playhead(u64),
     /// The preview with this ID stopped: it ended, was stopped or was replaced.
     PreviewEnded(u64),
+    /// An element of a cue changed what it is doing (see [`ElementActivity`]).
+    Activity {
+        cue: (BankId, CueId),
+        element: u64,
+        activity: ElementActivity,
+    },
     /// Sent once, from `run`, if no audio output could be opened.
     OutputUnavailable(String),
 }
@@ -252,6 +261,7 @@ impl AudioEngine {
                 Command::SetGraph { mut graph, reset } => {
                     let same_cue = self.graph.as_ref().is_some_and(|g| g.key == graph.key);
                     if reset || !same_cue {
+                        self.forget_activity();
                         self.playing = false;
                         self.playhead = 0;
                         graph.reset();
@@ -267,6 +277,7 @@ impl AudioEngine {
                     }
                 }
                 Command::ClearGraph => {
+                    self.forget_activity();
                     self.playing = false;
                     self.playhead = 0;
                     moved = true;
@@ -285,6 +296,7 @@ impl AudioEngine {
                 }
                 Command::Pause => self.playing = false,
                 Command::Stop => {
+                    self.forget_activity();
                     self.playing = false;
                     self.playhead = 0;
                     if let Some(graph) = &mut self.graph {
@@ -295,7 +307,11 @@ impl AudioEngine {
                 Command::Seek(position) => {
                     self.playhead = position;
                     if let Some(graph) = &mut self.graph {
-                        graph.seek(position);
+                        let key = graph.key;
+                        let events = &mut self.events;
+                        graph.seek(position, &mut |element, activity| {
+                            report_activity(events, key, element, activity)
+                        });
                     }
                     moved = true;
                 }
@@ -313,6 +329,15 @@ impl AudioEngine {
                     });
                 }
                 Command::StopPreview => self.end_preview(),
+                Command::NextPass => {
+                    if let Some(graph) = &mut self.graph {
+                        let key = graph.key;
+                        let events = &mut self.events;
+                        graph.next_pass(self.playhead, &mut |element, activity| {
+                            report_activity(events, key, element, activity)
+                        });
+                    }
+                }
             }
         }
         moved
@@ -358,6 +383,17 @@ impl AudioEngine {
         }
     }
 
+    /// Report the current graph's elements as idle: its playback state is being thrown away.
+    fn forget_activity(&mut self) {
+        if let Some(graph) = &mut self.graph {
+            let key = graph.key;
+            let events = &mut self.events;
+            graph.forget_activity(&mut |element, activity| {
+                report_activity(events, key, element, activity)
+            });
+        }
+    }
+
     /// Stop the preview, report it, and send its sound back to be freed off this thread.
     fn end_preview(&mut self) {
         if let Some(voice) = self.preview.take() {
@@ -375,6 +411,9 @@ impl AudioEngine {
         let Some(graph) = self.graph.as_mut().filter(|_| self.playing) else {
             return false;
         };
+        let key = graph.key;
+        let events = &mut self.events;
+        let mut report = |element, activity| report_activity(events, key, element, activity);
         let mut done = 0;
         while done < frames {
             let mut n = frames - done;
@@ -391,6 +430,7 @@ impl AudioEngine {
                 &mut mix[done * 2..(done + n) * 2],
                 &mut self.bus,
                 self.sample_rate,
+                &mut report,
             );
             self.playhead += n as u64;
             done += n;
@@ -430,4 +470,19 @@ where
         |err| eprintln!("an error occurred on stream: {}", err),
         None,
     )
+}
+
+/// Tell the handle an element's activity changed. A full queue drops the report: the editor
+/// then shows the element's previous state until it next changes.
+fn report_activity(
+    events: &mut HeapProd<EngineEvent>,
+    cue: (BankId, CueId),
+    element: u64,
+    activity: ElementActivity,
+) {
+    let _ = events.try_push(EngineEvent::Activity {
+        cue,
+        element,
+        activity,
+    });
 }

@@ -13,6 +13,7 @@ use crate::assets::{AssetLoader, AudioData, LoadQueue};
 use crate::element::{Clip, Element, ElementType};
 use crate::engine::{Command, EngineEvent, Garbage};
 use crate::graph::CueGraph;
+use crate::graph::ElementActivity;
 use crate::layer::Layer;
 use crate::{Bank, BankId, Cue, CueId, LoadPriority, Session, SessionInfo};
 
@@ -126,6 +127,10 @@ pub enum EngineMessage {
         gain_db: f32,
     },
     Seek(u64),
+    /// Start a new pass of every element now, as if the loop had wrapped at the playhead:
+    /// elements under it choose their next clip at once. For auditioning Sequential, Round
+    /// Robin and Random choices.
+    NextPass,
     DeleteClip(u64),
     DeleteElementInCue {
         bank_id: BankId,
@@ -313,6 +318,9 @@ pub struct AudioEngineHandle {
     next_preview_id: u64,
     /// The last auditioned sound, kept so auditioning it again starts at once.
     last_preview: Option<Arc<AudioData>>,
+    /// What each element is doing, as last reported by the audio thread, by cue and element.
+    /// Idle elements are left out.
+    activity: HashMap<(BankId, CueId, u64), ElementActivity>,
     session: Session,
     active_cue: Option<(BankId, CueId)>,
     ui_events: VecDeque<UIEvent>,
@@ -356,6 +364,7 @@ impl AudioEngineHandle {
             previewing: None,
             next_preview_id: 0,
             last_preview: None,
+            activity: HashMap::new(),
             session: default_session("Default Session".to_string(), sample_rate),
             active_cue: Some((0, 0)),
             ui_events: VecDeque::new(),
@@ -398,6 +407,7 @@ impl AudioEngineHandle {
                 self.outbox.push_back(Command::Stop);
             }
             EngineMessage::Seek(position) => self.outbox.push_back(Command::Seek(position)),
+            EngineMessage::NextPass => self.outbox.push_back(Command::NextPass),
             EngineMessage::SetParameter { name, value } => {
                 let id = self.param_entry(&name).0;
                 self.params.insert(name, (id, value));
@@ -676,6 +686,20 @@ impl AudioEngineHandle {
         }
     }
 
+    /// What an element is doing in playback: its pass number and the clips it chooses now.
+    /// Kept while paused; idle (the default) before it plays and after a stop.
+    pub fn element_activity(
+        &self,
+        bank_id: BankId,
+        cue_id: CueId,
+        element_id: u64,
+    ) -> ElementActivity {
+        self.activity
+            .get(&(bank_id, cue_id, element_id))
+            .copied()
+            .unwrap_or_default()
+    }
+
     /// Stop auditioning.
     pub fn stop_preview(&mut self) {
         if self.previewing.take().is_some() {
@@ -769,6 +793,18 @@ impl AudioEngineHandle {
                 EngineEvent::Playhead(p) => playhead = Some(p),
                 EngineEvent::OutputUnavailable(reason) => {
                     self.ui_events.push_back(UIEvent::OutputUnavailable(reason))
+                }
+                EngineEvent::Activity {
+                    cue: (bank_id, cue_id),
+                    element,
+                    activity,
+                } => {
+                    let key = (bank_id, cue_id, element);
+                    if activity == ElementActivity::default() {
+                        self.activity.remove(&key);
+                    } else {
+                        self.activity.insert(key, activity);
+                    }
                 }
                 EngineEvent::PreviewEnded(id) => {
                     if self.previewing.as_ref().is_some_and(|p| p.0 == id) {
@@ -1233,6 +1269,7 @@ impl AudioEngineHandle {
             | EngineMessage::Pause
             | EngineMessage::Stop
             | EngineMessage::Seek(_)
+            | EngineMessage::NextPass
             | EngineMessage::SetLoopEnabled { .. }
             | EngineMessage::SetLoopRange { .. }
             | EngineMessage::SetParameter { .. }
@@ -1286,6 +1323,18 @@ impl AudioEngineHandle {
     /// waiting in the outbox it is replaced in place (only the latest matters), keeping its
     /// position relative to transport commands.
     fn publish(&mut self, reset: bool) {
+        // Forget the activity of elements that are gone (their IDs may come back after undo).
+        let session = &self.session;
+        self.activity.retain(|&(bank_id, cue_id, element_id), _| {
+            session
+                .get_bank(bank_id)
+                .and_then(|b| b.get_cue(cue_id))
+                .is_some_and(|cue| {
+                    cue.layers
+                        .iter()
+                        .any(|l| l.elements.iter().any(|e| e.id == element_id))
+                })
+        });
         // Each graph gets its own seed (an LCG step), so a cue never repeats its choices.
         self.seed = self
             .seed

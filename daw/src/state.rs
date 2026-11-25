@@ -53,6 +53,9 @@ pub struct DawState {
     pub pending_project: Option<PendingProjectLoad>,
     /// Waveform overviews of the clips' audio, by file.
     pub waveforms: crate::waveform::Waveforms,
+    /// What the current cue's elements are doing in playback, by element (idle ones left
+    /// out). Copied from the engine every frame.
+    pub element_activity: std::collections::HashMap<u64, runtime::ElementActivity>,
     /// An action waiting for an answer to "save changes?".
     pub unsaved_prompt: Option<crate::ui::unsaved_prompt::GuardedAction>,
     /// The user chose to close the window without saving; let the close through.
@@ -224,6 +227,7 @@ impl DawState {
             audio_output_error: None,
             pending_project: None,
             waveforms: Default::default(),
+            element_activity: Default::default(),
             unsaved_prompt: None,
             close_confirmed: false,
             window_title: String::new(),

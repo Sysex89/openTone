@@ -21,10 +21,6 @@ a behavior); an element holds *clips* (placed audio).
 
 ## Adaptive behaviors
 
-- [ ] **Show what a behavior chose.** Highlight the clip an element is playing on this
-      pass and show its pass count.
-- [ ] **Step through passes.** A "next pass" button to audition Sequential, Round Robin
-      and Random choices without waiting for the loop to wrap.
 - [ ] **Rule feedback in the inspector.** Mark the conditional rules that currently hold
       for the test parameter values.
 - [ ] **Parameter sliders with a range.** Test values are bare number fields. Depends on

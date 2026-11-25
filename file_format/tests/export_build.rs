@@ -11,7 +11,7 @@ fn demo_project() -> Project {
                             ProjectClip { name: "ClipA".into(), asset_path: "assets/a.wav".into(), element_offset_samples: 0, length_samples: 24000, gain_db: Some(-3.0) },
                             ProjectClip { name: "ClipB".into(), asset_path: "assets/b.wav".into(), element_offset_samples: 24000, length_samples: 30000, gain_db: None },
                         ]}
-                    ]}
+                    ], ..Default::default() }
                 ], loop_enabled: None, loop_start: None, loop_end: None }
             ] }
         ]},

@@ -30,6 +30,7 @@ fn export_conditional_element_json_structure() {
                                 ProjectClip { name: "B".into(), asset_path: "b.wav".into(), element_offset_samples: 1000, length_samples: 1000, gain_db: None },
                             ],
                         }],
+                        ..Default::default()
                     }],
                     loop_enabled: None,
                     loop_start: None,

@@ -31,12 +31,14 @@ fn run_migrations(_from: ProjectFileVersion, json: &mut Value) -> Result<()> {
                                 if let Some(elements) = layer.get_mut("elements").and_then(|e| e.as_array_mut()) {
                                     for element in elements {
                                         if let Some(behavior_val) = element.get_mut("behavior") {
-                                            // If it is a string not matching known variants, replace with "Unknown"
+                                            // Older files stored parameterless behaviors as bare strings;
+                                            // the model uses the tagged form {"type": ...}.
                                             if let Some(s) = behavior_val.as_str() {
-                                                match s {
-                                                    "Sequential" | "RoundRobin" | "Random" => {},
-                                                    _ => { *behavior_val = Value::String("Unknown".to_string()); }
-                                                }
+                                                let kind = match s {
+                                                    "Sequential" | "RoundRobin" | "Random" => s,
+                                                    _ => "Unknown",
+                                                };
+                                                *behavior_val = serde_json::json!({ "type": kind });
                                             }
                                         }
                                     }

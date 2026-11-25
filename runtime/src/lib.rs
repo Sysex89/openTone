@@ -29,17 +29,24 @@ pub use layer::{Layer, LayerId, LayerInfo};
 pub use element::{ElementType, ElementInfo, ClipInfo};
 pub use clip::{Clip, ClipId};
 
+/// Sample rate used when no audio output device is available.
+pub const DEFAULT_SAMPLE_RATE: u32 = 48_000;
+
 /// Starts the audio engine on a new thread and returns a handle to it.
+///
+/// Never fails: if no audio output can be opened the engine runs without one and sends
+/// `UIEvent::OutputUnavailable`.
 pub fn start_audio_engine() -> AudioEngineHandle {
     let (tx, rx) = HeapRb::<EngineMessage>::new(1024).split();
     let (ui_tx, ui_rx) = HeapRb::<UIEvent>::new(4096).split();
     let (garbage_tx, garbage_rx) = HeapRb::<Garbage>::new(16).split();
 
+    // Without a usable device the engine runs silently (see `AudioEngine::run`), so fall
+    // back to a common rate/layout instead of failing.
     let host = cpal::default_host();
-    let device = host.default_output_device().expect("no output device available");
-    let config = device.default_output_config().expect("no default output config");
-    let sample_rate = config.sample_rate().0;
-    let channels = config.channels() as usize;
+    let config = host.default_output_device().and_then(|d| d.default_output_config().ok());
+    let sample_rate = config.as_ref().map_or(DEFAULT_SAMPLE_RATE, |c| c.sample_rate().0);
+    let channels = config.as_ref().map_or(2, |c| c.channels() as usize);
 
     std::thread::spawn(move || {
         let engine = AudioEngine::new(rx, ui_tx, garbage_tx, sample_rate, channels);

@@ -1,8 +1,8 @@
-use std::collections::{HashMap, HashSet};
-use eframe::egui;
-use runtime::{SessionInfo, BankInfo, CueInfo, BankId, CueId};
 use crate::config::{DawConfig, Theme};
 use crate::ui::bank_browser::BankBrowserState;
+use eframe::egui;
+use runtime::{BankId, BankInfo, CueId, CueInfo, SessionInfo};
+use std::collections::{HashMap, HashSet};
 
 /// Main application state
 #[derive(Debug)]
@@ -22,19 +22,19 @@ pub struct DawState {
     pub loop_enabled: bool,
     pub loop_start: u64,
     pub loop_end: u64,
-    
+
     // View state
     pub viewport: ViewportState,
-    
+
     // Selection state
     pub selection: SelectionState,
-    
+
     // Interaction state
     pub interaction: InteractionState,
-    
+
     // Audio feedback
     pub clip_volumes: HashMap<u64, f32>,
-    
+
     // Configuration
     pub config: DawConfig,
     pub theme: Theme,
@@ -72,7 +72,10 @@ pub enum PendingDropStage {
     /// Waiting for a new layer (any layer ID not in `known_layers`).
     AwaitLayer { known_layers: Vec<u64> },
     /// Waiting for a new element on `layer_id` (any element ID not in `known_elements`).
-    AwaitElement { layer_id: u64, known_elements: Vec<u64> },
+    AwaitElement {
+        layer_id: u64,
+        known_elements: Vec<u64>,
+    },
 }
 
 /// Viewport and zoom state
@@ -198,7 +201,9 @@ impl DawState {
 
     /// Mirror the selected cue's loop settings (each cue has its own).
     pub fn sync_loop_from_current_cue(&mut self) {
-        let loop_state = self.current_cue().map(|c| (c.loop_enabled, c.loop_start, c.loop_end));
+        let loop_state = self
+            .current_cue()
+            .map(|c| (c.loop_enabled, c.loop_start, c.loop_end));
         let (enabled, start, end) = loop_state.unwrap_or((false, 0, 0));
         self.loop_enabled = enabled;
         self.loop_start = start;
@@ -230,7 +235,8 @@ impl DawState {
 
     /// Get the current bank
     pub fn current_bank(&self) -> Option<&BankInfo> {
-        self.current_bank_id.and_then(|id| self.banks.iter().find(|b| b.id == id))
+        self.current_bank_id
+            .and_then(|id| self.banks.iter().find(|b| b.id == id))
     }
 
     /// Get the current cue from the current bank
@@ -251,9 +257,9 @@ impl DawState {
         self.banks
             .iter()
             .flat_map(|bank| {
-                bank.cue_infos.iter().map(move |cue| {
-                    (bank.id, cue.id, bank.name.clone(), cue.name.clone())
-                })
+                bank.cue_infos
+                    .iter()
+                    .map(move |cue| (bank.id, cue.id, bank.name.clone(), cue.name.clone()))
             })
             .collect()
     }
@@ -263,7 +269,7 @@ impl DawState {
         if let Some(asset_id) = &self.selection.selected_asset_id {
             return asset_id.clone();
         }
-        
+
         if let Some(clip_id) = self.selection.selected_clip_id {
             // Look for the clip in the current cue
             if let Some(current_cue) = self.current_cue() {
@@ -276,31 +282,31 @@ impl DawState {
                 }
             }
         }
-        
+
         "No clip selected".to_string()
     }
-    
+
     /// Clear all selections
     pub fn clear_selection(&mut self) {
         self.selection.selected_clip_id = None;
         self.selection.selected_element_id = None;
         self.selection.selected_asset_id = None;
     }
-    
+
     /// Select a clip and clear other selections
     pub fn select_clip(&mut self, clip_id: u64) {
         self.selection.selected_clip_id = Some(clip_id);
         self.selection.selected_element_id = None;
         self.selection.selected_asset_id = None;
     }
-    
+
     /// Select an element and clear other selections
     pub fn select_element(&mut self, element_id: u64) {
         self.selection.selected_element_id = Some(element_id);
         self.selection.selected_clip_id = None;
         self.selection.selected_asset_id = None;
     }
-    
+
     /// Select an asset and clear other selections
     pub fn select_asset(&mut self, asset_id: String) {
         self.selection.selected_asset_id = Some(asset_id);
@@ -340,7 +346,10 @@ mod tests {
     fn adopts_engine_cue_when_nothing_selected() {
         let mut state = DawState::new(48_000);
         state.update_session(info(&[(0, &[0])], Some((0, 0))));
-        assert_eq!((state.current_bank_id, state.current_cue_id), (Some(0), Some(0)));
+        assert_eq!(
+            (state.current_bank_id, state.current_cue_id),
+            (Some(0), Some(0))
+        );
     }
 
     #[test]
@@ -349,9 +358,17 @@ mod tests {
         state.update_session(info(&[(0, &[0, 1])], Some((0, 0))));
         state.select_cue(0, 1);
         state.update_session(info(&[(0, &[0, 1])], Some((0, 0))));
-        assert_eq!(state.current_cue_id, Some(1), "a valid UI selection is kept");
+        assert_eq!(
+            state.current_cue_id,
+            Some(1),
+            "a valid UI selection is kept"
+        );
         state.update_session(info(&[(0, &[0])], Some((0, 0))));
-        assert_eq!(state.current_cue_id, Some(0), "deleted cue falls back to the engine's cue");
+        assert_eq!(
+            state.current_cue_id,
+            Some(0),
+            "deleted cue falls back to the engine's cue"
+        );
     }
 
     #[test]
@@ -362,6 +379,9 @@ mod tests {
         assert_eq!((state.loop_start, state.loop_end), (10, 100));
         state.select_cue(0, 0);
         state.sync_loop_from_current_cue();
-        assert!(!state.loop_enabled, "switching to a cue without a loop turns the loop off");
+        assert!(
+            !state.loop_enabled,
+            "switching to a cue without a loop turns the loop off"
+        );
     }
 }

@@ -1,18 +1,14 @@
-use eframe::egui;
 use crate::{
-    AudioEngineHandle, 
-    handlers::engine_events::handle_engine_events, 
-    state::DawState, 
+    AudioEngineHandle,
+    handlers::engine_events::handle_engine_events,
+    state::DawState,
     ui::{
-        asset_browser::AssetBrowser,
-        bank_browser::BankBrowser,
-        layer_mixer::LayerMixer,
-        context_menu::ContextMenu,
-        status_panel::StatusPanel,
-        timeline::Timeline,
-        transport_controls::TransportControls
-    }
+        asset_browser::AssetBrowser, bank_browser::BankBrowser, context_menu::ContextMenu,
+        layer_mixer::LayerMixer, status_panel::StatusPanel, timeline::Timeline,
+        transport_controls::TransportControls,
+    },
 };
+use eframe::egui;
 
 /// Main DAW application
 pub struct DawApp {
@@ -28,7 +24,10 @@ impl DawApp {
         // Apply Windows 95 style visuals once at startup
         apply_windows95_style(&cc.egui_ctx, &state.theme);
 
-        Self { engine_handle, state }
+        Self {
+            engine_handle,
+            state,
+        }
     }
 }
 
@@ -38,7 +37,7 @@ impl eframe::App for DawApp {
         handle_engine_events(&mut self.state, &mut self.engine_handle);
 
         // Show UI components
-    StatusPanel::show(&mut self.state, &mut self.engine_handle, ctx);
+        StatusPanel::show(&mut self.state, &mut self.engine_handle, ctx);
         BankBrowser::show(&mut self.state, &mut self.engine_handle, ctx);
         AssetBrowser::show(&mut self.state, ctx);
         ContextMenu::show(&mut self.state, &mut self.engine_handle, ctx);
@@ -61,7 +60,7 @@ impl eframe::App for DawApp {
 
 /// Apply a Windows95 inspired egui style (three-tone greys, inset/outset look)
 fn apply_windows95_style(ctx: &egui::Context, theme: &crate::config::Theme) {
-    use egui::{Visuals, Stroke, style::Selection};
+    use egui::{Stroke, Visuals, style::Selection};
     let mut style = (*ctx.style()).clone();
 
     // Base greys

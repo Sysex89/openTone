@@ -26,12 +26,19 @@ pub struct SoundSource {
 }
 
 impl SoundSource {
-    pub fn new(name: String, format: SoundFormat, _loaded: bool, path: String, length_samples: u64, tags: Vec<(String, String)>) -> Self {
+    pub fn new(
+        name: String,
+        format: SoundFormat,
+        _loaded: bool,
+        path: String,
+        length_samples: u64,
+        tags: Vec<(String, String)>,
+    ) -> Self {
         Self {
             name,
             format,
             path,
-            samples : None,
+            samples: None,
             length_samples,
             tags,
         }
@@ -41,7 +48,13 @@ impl SoundSource {
         let reader = WavReader::open(path.as_ref())?;
         let spec = reader.spec();
         let path_str = path.as_ref().to_str().unwrap_or_default().to_string();
-        let name = path.as_ref().file_name().unwrap().to_str().unwrap().to_string();
+        let name = path
+            .as_ref()
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string();
 
         Ok(Self {
             name,
@@ -69,7 +82,10 @@ impl SoundSource {
         }
 
         let mut reader = hound::WavReader::open(&self.path).map_err(|e| e.to_string())?;
-        let samples = reader.samples::<i16>().collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?;
+        let samples = reader
+            .samples::<i16>()
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
         self.samples = Some(samples);
         Ok(())
     }

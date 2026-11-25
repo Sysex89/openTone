@@ -24,7 +24,6 @@ pub fn samples_to_pixels(samples: i64, zoom: f32, sample_rate: u32) -> f32 {
     samples as f32 * (zoom / sample_rate as f32)
 }
 
-
 /// Convert seconds to pixels using zoom level
 pub fn seconds_to_pixels(seconds: f64, zoom: f32) -> f32 {
     (seconds * zoom as f64) as f32

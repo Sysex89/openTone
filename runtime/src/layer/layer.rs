@@ -8,13 +8,12 @@ pub struct Layer {
     pub id: LayerId,
     pub name: String,
     pub elements: Vec<Element>,
-    
+
     // Audio properties
     pub volume: f32,
-    pub pan: f32,        // -1.0 (left) to 1.0 (right)
+    pub pan: f32, // -1.0 (left) to 1.0 (right)
     pub mute: bool,
     pub solo: bool,
-    
     // Effects chain (future expansion)
     // pub effects: Vec<Box<dyn Effect>>,
 }
@@ -95,19 +94,18 @@ impl Layer {
     pub fn apply_pan(&self, left: f32, right: f32) -> (f32, f32) {
         // Simple linear pan law
         // TODO: Implement constant power pan law for better results
-        let left_gain = if self.pan <= 0.0 {
-            1.0
-        } else {
-            1.0 - self.pan
-        };
-        
+        let left_gain = if self.pan <= 0.0 { 1.0 } else { 1.0 - self.pan };
+
         let right_gain = if self.pan >= 0.0 {
             1.0
         } else {
-            1.0 + self.pan  // pan is negative, so this reduces gain
+            1.0 + self.pan // pan is negative, so this reduces gain
         };
-        
-        (left * left_gain * self.volume, right * right_gain * self.volume)
+
+        (
+            left * left_gain * self.volume,
+            right * right_gain * self.volume,
+        )
     }
 }
 

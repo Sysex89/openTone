@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 use hound::{SampleFormat, WavReader};
 
 use crate::element::element::MAX_CLIP_CHANNELS;
@@ -62,11 +62,15 @@ pub struct WavInfo {
 
 /// Open a WAV file and check it is a format `load_wav` can decode.
 fn open_supported_wav(path: &Path) -> Result<WavReader<std::io::BufReader<std::fs::File>>> {
-    let reader = WavReader::open(path).map_err(|e| anyhow!("Not a readable WAV file ({e}): {}", path.display()))?;
+    let reader = WavReader::open(path)
+        .map_err(|e| anyhow!("Not a readable WAV file ({e}): {}", path.display()))?;
     let spec = reader.spec();
     let channels = spec.channels as usize;
     if channels == 0 || channels > MAX_CLIP_CHANNELS {
-        return Err(anyhow!("Unsupported channel count {channels} (1-{MAX_CLIP_CHANNELS}) in {}", path.display()));
+        return Err(anyhow!(
+            "Unsupported channel count {channels} (1-{MAX_CLIP_CHANNELS}) in {}",
+            path.display()
+        ));
     }
     let bits = spec.bits_per_sample;
     let supported = match spec.sample_format {
@@ -74,8 +78,15 @@ fn open_supported_wav(path: &Path) -> Result<WavReader<std::io::BufReader<std::f
         SampleFormat::Int => (1..=32).contains(&bits),
     };
     if !supported {
-        let kind = if spec.sample_format == SampleFormat::Float { "float" } else { "integer" };
-        return Err(anyhow!("Unsupported sample format ({bits}-bit {kind}) in {}", path.display()));
+        let kind = if spec.sample_format == SampleFormat::Float {
+            "float"
+        } else {
+            "integer"
+        };
+        return Err(anyhow!(
+            "Unsupported sample format ({bits}-bit {kind}) in {}",
+            path.display()
+        ));
     }
     Ok(reader)
 }
@@ -115,16 +126,27 @@ pub fn load_wav(path: &Path) -> Result<SharedClipData> {
             deinterleaved[ch].push(sample);
         }
     }
-    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_string();
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default()
+        .to_string();
     let source = SoundSource::new(
         name,
-        SoundFormat { sample_rate: spec.sample_rate, channels: spec.channels, bits_per_sample: spec.bits_per_sample },
+        SoundFormat {
+            sample_rate: spec.sample_rate,
+            channels: spec.channels,
+            bits_per_sample: spec.bits_per_sample,
+        },
         true,
         path.to_string_lossy().into_owned(),
         frames as u64,
         Vec::new(),
     );
-    Ok(SharedClipData { source, resampler_input: deinterleaved })
+    Ok(SharedClipData {
+        source,
+        resampler_input: deinterleaved,
+    })
 }
 
 #[cfg(test)]
@@ -140,7 +162,9 @@ mod tests {
                     (SampleFormat::Float, _) => w.write_sample(v as f32).unwrap(),
                     (SampleFormat::Int, 8) => w.write_sample((v * 127.0) as i8).unwrap(),
                     (SampleFormat::Int, 16) => w.write_sample((v * 32767.0) as i16).unwrap(),
-                    (SampleFormat::Int, bits) => w.write_sample((v * ((1i64 << (bits - 1)) - 1) as f64) as i32).unwrap(),
+                    (SampleFormat::Int, bits) => w
+                        .write_sample((v * ((1i64 << (bits - 1)) - 1) as f64) as i32)
+                        .unwrap(),
                 }
             }
         }
@@ -161,14 +185,23 @@ mod tests {
         ];
         for (fmt, bits, channels) in cases {
             let path = dir.join(format!("t_{bits}_{channels}_{fmt:?}.wav"));
-            let spec = WavSpec { channels, sample_rate: 44_100, bits_per_sample: bits, sample_format: fmt };
+            let spec = WavSpec {
+                channels,
+                sample_rate: 44_100,
+                bits_per_sample: bits,
+                sample_format: fmt,
+            };
             write(&path, spec, &frames);
             let data = load_wav(&path).unwrap();
             assert_eq!(data.resampler_input.len(), channels as usize);
             assert_eq!(data.resampler_input[0].len(), 3);
             assert_eq!(data.source.get_format().sample_rate, 44_100);
             let tol = if bits == 8 { 0.02 } else { 1e-3 };
-            assert!((data.resampler_input[0][0] - 0.5).abs() < tol, "{fmt:?}/{bits}: {}", data.resampler_input[0][0]);
+            assert!(
+                (data.resampler_input[0][0] - 0.5).abs() < tol,
+                "{fmt:?}/{bits}: {}",
+                data.resampler_input[0][0]
+            );
             assert!((data.resampler_input[0][1] + 0.5).abs() < tol);
             if channels == 2 {
                 assert!((data.resampler_input[1][0] + 0.25).abs() < tol);
@@ -183,11 +216,22 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
 
         let ok = dir.join("ok.wav");
-        let spec = WavSpec { channels: 2, sample_rate: 48_000, bits_per_sample: 24, sample_format: SampleFormat::Int };
+        let spec = WavSpec {
+            channels: 2,
+            sample_rate: 48_000,
+            bits_per_sample: 24,
+            sample_format: SampleFormat::Int,
+        };
         write(&ok, spec, &[[0.1, 0.2], [0.3, 0.4]]);
         assert_eq!(
             probe_wav(&ok).unwrap(),
-            WavInfo { sample_rate: 48_000, channels: 2, bits_per_sample: 24, is_float: false, frames: 2 }
+            WavInfo {
+                sample_rate: 48_000,
+                channels: 2,
+                bits_per_sample: 24,
+                is_float: false,
+                frames: 2
+            }
         );
 
         let not_wav = dir.join("song.mp3");

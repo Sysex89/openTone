@@ -1,38 +1,33 @@
+use crate::utils::coordinates::snap_samples;
+use crate::{
+    AudioEngineHandle, ElementType,
+    state::{ContextMenuState, DawState},
+};
 use eframe::egui;
 use runtime::engine::EngineMessage;
-use crate::{AudioEngineHandle, ElementType, state::{DawState, ContextMenuState}};
-use crate::utils::coordinates::snap_samples;
 
 /// Context menu for right-click operations
 pub struct ContextMenu;
 
 impl ContextMenu {
-    pub fn show(
-        state: &mut DawState,
-        engine_handle: &mut AudioEngineHandle,
-        ctx: &egui::Context,
-    ) {
+    pub fn show(state: &mut DawState, engine_handle: &mut AudioEngineHandle, ctx: &egui::Context) {
         let mut should_close = false;
-        
+
         if let Some(menu_state) = state.interaction.context_menu.clone() {
             let popup_id = egui::Id::new("context_menu");
 
             let response = egui::Area::new(popup_id)
                 .fixed_pos(menu_state.position)
-                .order(egui::Order::Foreground)  // Ensure it's on top
+                .order(egui::Order::Foreground) // Ensure it's on top
                 .interactable(true)
                 .movable(false)
                 .show(ctx, |ui| {
                     egui::Frame::popup(ui.style())
-                        .fill(egui::Color32::from_gray(50))  // Make sure it has a background
+                        .fill(egui::Color32::from_gray(50)) // Make sure it has a background
                         .show(ui, |ui| {
-                            ui.set_min_width(150.0);  // Ensure minimum width
-                            should_close = Self::show_menu_content(
-                                state, 
-                                engine_handle, 
-                                ui, 
-                                &menu_state
-                            );
+                            ui.set_min_width(150.0); // Ensure minimum width
+                            should_close =
+                                Self::show_menu_content(state, engine_handle, ui, &menu_state);
                         });
                 });
 
@@ -62,53 +57,62 @@ impl ContextMenu {
 
         if let Some(selected_element_id) = state.selection.selected_element_id {
             // Context menu for selected element
-            
+
             // Find the selected element to get its current type
             let mut current_type = ElementType::Sequential;
             if let Some(current_cue) = state.current_cue() {
                 for layer in &current_cue.layers {
-                    if let Some(element) = layer.elements.iter().find(|e| e.id == selected_element_id) {
+                    if let Some(element) =
+                        layer.elements.iter().find(|e| e.id == selected_element_id)
+                    {
                         current_type = element.element_type.clone();
                         break;
                     }
                 }
             }
-            
+
             // Element type submenu
             ui.menu_button(format!("Type: {}", current_type.name()), |ui| {
                 for element_type in ElementType::all() {
-                    if ui.selectable_label(current_type == *element_type, element_type.name()).clicked() {
-                        if let (Some(bank_id), Some(cue_id)) = (state.current_bank_id, state.current_cue_id) {
+                    if ui
+                        .selectable_label(current_type == *element_type, element_type.name())
+                        .clicked()
+                    {
+                        if let (Some(bank_id), Some(cue_id)) =
+                            (state.current_bank_id, state.current_cue_id)
+                        {
                             engine_handle.send(EngineMessage::SetElementTypeInCue {
                                 bank_id,
                                 cue_id,
                                 element_id: selected_element_id,
-                                element_type: *element_type
+                                element_type: *element_type,
                             });
                         }
                     }
                 }
             });
-            
+
             ui.separator();
-            
+
             if ui.button("Duplicate Element").clicked() {
-                if let (Some(bank_id), Some(cue_id)) = (state.current_bank_id, state.current_cue_id) {
+                if let (Some(bank_id), Some(cue_id)) = (state.current_bank_id, state.current_cue_id)
+                {
                     engine_handle.send(EngineMessage::DuplicateElementInCue {
                         bank_id,
                         cue_id,
-                        element_id: selected_element_id
+                        element_id: selected_element_id,
                     });
                 }
                 should_close = true;
             }
 
             if ui.button("Delete Element").clicked() {
-                if let (Some(bank_id), Some(cue_id)) = (state.current_bank_id, state.current_cue_id) {
+                if let (Some(bank_id), Some(cue_id)) = (state.current_bank_id, state.current_cue_id)
+                {
                     engine_handle.send(EngineMessage::DeleteElementInCue {
                         bank_id,
                         cue_id,
-                        element_id: selected_element_id
+                        element_id: selected_element_id,
                     });
                 }
                 state.selection.selected_element_id = None;
@@ -122,7 +126,8 @@ impl ContextMenu {
             // Context menu for empty track space
             if ui.button("Add Empty Element").clicked() {
                 // Check if we're working with a selected cue
-                if let (Some(bank_id), Some(cue_id)) = (state.current_bank_id, state.current_cue_id) {
+                if let (Some(bank_id), Some(cue_id)) = (state.current_bank_id, state.current_cue_id)
+                {
                     // Working with a selected cue
                     if let Some(current_cue) = state.current_cue() {
                         if menu_state.track_index < current_cue.layers.len() {
@@ -150,15 +155,21 @@ impl ContextMenu {
     }
 
     fn quantize_selection(state: &mut DawState, engine_handle: &mut AudioEngineHandle) {
-        if !state.snap_enabled || state.snap_interval_samples == 0 { return; }
+        if !state.snap_enabled || state.snap_interval_samples == 0 {
+            return;
+        }
         let interval = state.snap_interval_samples;
         // Move selected elements
         if let (Some(bank_id), Some(cue_id)) = (state.current_bank_id, state.current_cue_id) {
             if let Some(cue) = state.current_cue() {
                 for layer in &cue.layers {
                     for element in &layer.elements {
-                        if state.selection.selected_element_id == Some(element.id) || state.selection.selected_element_ids.contains(&element.id) {
-                            let snapped = snap_samples(element.start_time_samples as i64, interval, true) as u64;
+                        if state.selection.selected_element_id == Some(element.id)
+                            || state.selection.selected_element_ids.contains(&element.id)
+                        {
+                            let snapped =
+                                snap_samples(element.start_time_samples as i64, interval, true)
+                                    as u64;
                             if snapped != element.start_time_samples {
                                 engine_handle.send(EngineMessage::MoveElementInCue {
                                     bank_id,
@@ -171,15 +182,25 @@ impl ContextMenu {
                             }
                         }
                         // Quantize clips inside selected elements or selected clip itself
-                        if state.selection.selected_clip_id.is_some() || state.selection.selected_element_id == Some(element.id) || state.selection.selected_element_ids.contains(&element.id) {
+                        if state.selection.selected_clip_id.is_some()
+                            || state.selection.selected_element_id == Some(element.id)
+                            || state.selection.selected_element_ids.contains(&element.id)
+                        {
                             for clip in &element.clips {
-                                if state.selection.selected_clip_id == Some(clip.id) || state.selection.selected_element_id == Some(element.id) || state.selection.selected_element_ids.contains(&element.id) {
-                                    let new_offset = snap_samples(clip.element_offset_samples as i64, interval, true) as u64;
+                                if state.selection.selected_clip_id == Some(clip.id)
+                                    || state.selection.selected_element_id == Some(element.id)
+                                    || state.selection.selected_element_ids.contains(&element.id)
+                                {
+                                    let new_offset = snap_samples(
+                                        clip.element_offset_samples as i64,
+                                        interval,
+                                        true,
+                                    ) as u64;
                                     if new_offset != clip.element_offset_samples {
-                                        engine_handle.send(EngineMessage::MoveClip { 
-                                            clip_id: clip.id, 
-                                            new_element_offset_samples: new_offset, 
-                                            new_element_id: element.id 
+                                        engine_handle.send(EngineMessage::MoveClip {
+                                            clip_id: clip.id,
+                                            new_element_offset_samples: new_offset,
+                                            new_element_id: element.id,
                                         });
                                     }
                                 }

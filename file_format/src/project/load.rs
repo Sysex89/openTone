@@ -1,11 +1,16 @@
-use serde_json::Value;use anyhow::Result;use std::io::Read;use crate::project::model::Project;use crate::version::{ProjectFileVersion, CURRENT_PROJECT_VERSION};
+use crate::project::model::Project;
+use crate::version::{CURRENT_PROJECT_VERSION, ProjectFileVersion};
+use anyhow::Result;
+use serde_json::Value;
+use std::io::Read;
 
 pub fn load_project_from_reader<R: Read>(mut r: R) -> Result<Project> {
     let mut s = String::new();
     r.read_to_string(&mut s)?;
     let mut json: Value = serde_json::from_str(&s)?;
     // Basic version extraction (expects { "version": {"major":..,"minor":..}, ... })
-    let version = json.get("version")
+    let version = json
+        .get("version")
         .and_then(|v| serde_json::from_value::<ProjectFileVersion>(v.clone()).ok())
         .unwrap_or(CURRENT_PROJECT_VERSION);
     if version != CURRENT_PROJECT_VERSION {
@@ -28,7 +33,9 @@ fn run_migrations(_from: ProjectFileVersion, json: &mut Value) -> Result<()> {
                     for cue in cues {
                         if let Some(layers) = cue.get_mut("layers").and_then(|l| l.as_array_mut()) {
                             for layer in layers {
-                                if let Some(elements) = layer.get_mut("elements").and_then(|e| e.as_array_mut()) {
+                                if let Some(elements) =
+                                    layer.get_mut("elements").and_then(|e| e.as_array_mut())
+                                {
                                     for element in elements {
                                         if let Some(behavior_val) = element.get_mut("behavior") {
                                             // Older files stored parameterless behaviors as bare strings;

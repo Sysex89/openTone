@@ -1,9 +1,9 @@
-use std::path::PathBuf;
 use crate::{
-    session::{Session, SessionId, GlobalSettings},
     bank::{BankId, BankInfo},
     cue::CueId,
+    session::{GlobalSettings, Session, SessionId},
 };
+use std::path::PathBuf;
 
 /// Information about a session for the DAW interface
 #[derive(Debug, Clone)]

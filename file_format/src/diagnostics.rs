@@ -1,7 +1,11 @@
-use serde::{Serialize, Deserialize};
+use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub enum ExportDiagnosticLevel { Info, Warning, Error }
+pub enum ExportDiagnosticLevel {
+    Info,
+    Warning,
+    Error,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExportDiagnostic {
@@ -13,13 +17,31 @@ pub struct ExportDiagnostic {
 
 impl ExportDiagnostic {
     pub fn info(code: &'static str, message: impl Into<String>) -> Self {
-        Self { level: ExportDiagnosticLevel::Info, code, message: message.into(), context: None }
+        Self {
+            level: ExportDiagnosticLevel::Info,
+            code,
+            message: message.into(),
+            context: None,
+        }
     }
     pub fn warning(code: &'static str, message: impl Into<String>) -> Self {
-        Self { level: ExportDiagnosticLevel::Warning, code, message: message.into(), context: None }
+        Self {
+            level: ExportDiagnosticLevel::Warning,
+            code,
+            message: message.into(),
+            context: None,
+        }
     }
     pub fn error(code: &'static str, message: impl Into<String>) -> Self {
-        Self { level: ExportDiagnosticLevel::Error, code, message: message.into(), context: None }
+        Self {
+            level: ExportDiagnosticLevel::Error,
+            code,
+            message: message.into(),
+            context: None,
+        }
     }
-    pub fn with_context(mut self, ctx: impl Into<String>) -> Self { self.context = Some(ctx.into()); self }
+    pub fn with_context(mut self, ctx: impl Into<String>) -> Self {
+        self.context = Some(ctx.into());
+        self
+    }
 }

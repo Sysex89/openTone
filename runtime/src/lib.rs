@@ -2,30 +2,30 @@ use cpal::traits::{DeviceTrait, HostTrait};
 use ringbuf::{HeapConsumer, HeapProducer, HeapRb};
 
 // Core modules
+pub mod asset_manager;
 pub mod engine;
 pub mod sound;
-pub mod asset_manager;
 
 // New hierarchical modules
-pub mod session;
 pub mod bank;
 pub mod cue;
-pub mod layer;
 pub mod element;
+pub mod layer;
+pub mod session;
 
-use engine::{AudioEngine, Garbage, UIEvent};
 use asset_manager::AssetManager;
 use element::SoundClip;
+use engine::{AudioEngine, Garbage, UIEvent};
 
 // Re-export engine messages for external use
 pub use engine::EngineMessage;
 
 // Re-export types from new modules
-pub use session::{Session, SessionId, GlobalSettings, SessionInfo};
-pub use bank::{Bank, BankId, LoadPriority, BankCategory, BankInfo};
-pub use cue::{Cue, CueId, PlaybackState, TriggerParameters, CueInfo};
+pub use bank::{Bank, BankCategory, BankId, BankInfo, LoadPriority};
+pub use cue::{Cue, CueId, CueInfo, PlaybackState, TriggerParameters};
+pub use element::{ClipInfo, ElementInfo, ElementType};
 pub use layer::{Layer, LayerId, LayerInfo};
-pub use element::{ElementType, ElementInfo, ClipInfo};
+pub use session::{GlobalSettings, Session, SessionId, SessionInfo};
 
 /// Sample rate used when no audio output device is available.
 pub const DEFAULT_SAMPLE_RATE: u32 = 48_000;
@@ -42,8 +42,12 @@ pub fn start_audio_engine() -> AudioEngineHandle {
     // Without a usable device the engine runs silently (see `AudioEngine::run`), so fall
     // back to a common rate/layout instead of failing.
     let host = cpal::default_host();
-    let config = host.default_output_device().and_then(|d| d.default_output_config().ok());
-    let sample_rate = config.as_ref().map_or(DEFAULT_SAMPLE_RATE, |c| c.sample_rate().0);
+    let config = host
+        .default_output_device()
+        .and_then(|d| d.default_output_config().ok());
+    let sample_rate = config
+        .as_ref()
+        .map_or(DEFAULT_SAMPLE_RATE, |c| c.sample_rate().0);
     let channels = config.as_ref().map_or(2, |c| c.channels() as usize);
 
     std::thread::spawn(move || {
@@ -104,22 +108,48 @@ impl AudioEngineHandle {
     }
 
     /// Build a clip for `path` resampled to the engine rate. Loads (and caches) the audio.
-    pub fn build_clip(&mut self, path: &str, element_offset_samples: u64) -> anyhow::Result<SoundClip> {
+    pub fn build_clip(
+        &mut self,
+        path: &str,
+        element_offset_samples: u64,
+    ) -> anyhow::Result<SoundClip> {
         let shared = self.assets.get_or_load(path)?;
-        SoundClip::new(0, 0, path.to_string(), shared, element_offset_samples, self.sample_rate)
-            .map_err(|e| anyhow::anyhow!("Failed to build clip for {path}: {e}"))
+        SoundClip::new(
+            0,
+            0,
+            path.to_string(),
+            shared,
+            element_offset_samples,
+            self.sample_rate,
+        )
+        .map_err(|e| anyhow::anyhow!("Failed to build clip for {path}: {e}"))
     }
 
     /// Load `path` and add it as a clip to an element of the given cue.
-    pub fn load_clip(&mut self, bank_id: BankId, cue_id: CueId, element_id: u64, path: &str, element_offset_samples: u64) -> anyhow::Result<()> {
+    pub fn load_clip(
+        &mut self,
+        bank_id: BankId,
+        cue_id: CueId,
+        element_id: u64,
+        path: &str,
+        element_offset_samples: u64,
+    ) -> anyhow::Result<()> {
         let clip = self.build_clip(path, element_offset_samples)?;
-        self.send(EngineMessage::AddClip { bank_id, cue_id, element_id, clip: Box::new(clip) });
+        self.send(EngineMessage::AddClip {
+            bank_id,
+            cue_id,
+            element_id,
+            clip: Box::new(clip),
+        });
         Ok(())
     }
 
     /// Replace the engine's session with one built on this thread (e.g. a loaded project).
     pub fn replace_session(&mut self, session: Session, active_cue: Option<(BankId, CueId)>) {
-        self.send(EngineMessage::ReplaceSession { session: Box::new(session), active_cue });
+        self.send(EngineMessage::ReplaceSession {
+            session: Box::new(session),
+            active_cue,
+        });
     }
 
     /// Free objects the engine has retired. Call regularly (e.g. once per UI frame).

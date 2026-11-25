@@ -1,6 +1,6 @@
-use std::hash::{Hash, Hasher};
-use std::collections::hash_map::DefaultHasher;
 use eframe::egui;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 
 /// Generate a consistent color from a string
 pub fn color_from_string(s: &str) -> egui::Color32 {
@@ -13,9 +13,9 @@ pub fn color_from_string(s: &str) -> egui::Color32 {
     let b = hash as u8;
 
     egui::Color32::from_rgb(
-        r.saturating_add(50), 
-        g.saturating_add(50), 
-        b.saturating_add(50)
+        r.saturating_add(50),
+        g.saturating_add(50),
+        b.saturating_add(50),
     )
 }
 

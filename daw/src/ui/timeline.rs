@@ -1,15 +1,15 @@
-use std::sync::Arc;
-use std::collections::HashMap;
-use eframe::egui;
 use crate::{
     AudioEngineHandle,
+    handlers::{drag_drop::DragDropHandler, selection::SelectionHandler},
     state::DawState,
-    handlers::{selection::SelectionHandler, drag_drop::DragDropHandler},
     ui::context_menu::ContextMenu,
-    utils::time_format::*,
     utils::colors::*,
     utils::coordinates::*,
+    utils::time_format::*,
 };
+use eframe::egui;
+use std::collections::HashMap;
+use std::sync::Arc;
 
 /// Main timeline widget containing tracks, elements, and clips
 pub struct Timeline;
@@ -27,8 +27,8 @@ impl Timeline {
             0
         };
 
-        let timeline_height = (state.config.track_height * layer_count as f32)
-            .max(state.config.track_height);
+        let timeline_height =
+            (state.config.track_height * layer_count as f32).max(state.config.track_height);
 
         let (timeline_rect, _) = ui.allocate_exact_size(
             egui::Vec2::new(ui.available_width(), timeline_height),
@@ -36,10 +36,10 @@ impl Timeline {
         );
 
         let timeline_frame = egui::Frame::default().inner_margin(0.0);
-        let (response, dropped_payload) = ui.dnd_drop_zone::<Arc<String>, ()>(
-            timeline_frame,
-            |ui| { Self::draw_timeline_content(state, engine_handle, ui, timeline_rect); }
-        );
+        let (response, dropped_payload) =
+            ui.dnd_drop_zone::<Arc<String>, ()>(timeline_frame, |ui| {
+                Self::draw_timeline_content(state, engine_handle, ui, timeline_rect);
+            });
 
         // Handle dropped assets
         if let Some(asset_id_arc) = dropped_payload {
@@ -66,21 +66,23 @@ impl Timeline {
         let inner_response = ui.allocate_response(timeline_rect.size(), egui::Sense::hover());
 
         // Draw background
-    ui.painter().rect_filled(timeline_rect, 0.0, state.theme.timeline_bg);
+        ui.painter()
+            .rect_filled(timeline_rect, 0.0, state.theme.timeline_bg);
 
         // Visual cue for dropping
         if inner_response.dnd_hover_payload::<Arc<String>>().is_some() {
-            ui.painter().rect_filled(timeline_rect, 0.0, state.theme.dnd_hover_overlay);
+            ui.painter()
+                .rect_filled(timeline_rect, 0.0, state.theme.dnd_hover_overlay);
         }
 
         // Handle zoom and pan
         Self::handle_zoom_and_pan(state, ui, &inner_response, timeline_rect);
 
         // Draw time ruler
-    Self::draw_time_ruler(state, engine_handle, ui, timeline_rect);
+        Self::draw_time_ruler(state, engine_handle, ui, timeline_rect);
 
-    // Draw vertical grid lines at snap interval (beneath tracks but above background)
-    Self::draw_snap_grid(state, ui, timeline_rect);
+        // Draw vertical grid lines at snap interval (beneath tracks but above background)
+        Self::draw_snap_grid(state, ui, timeline_rect);
 
         // Draw cue indicator
         Self::draw_cue_indicator(state, ui, timeline_rect);
@@ -99,9 +101,9 @@ impl Timeline {
 
         // Draw playhead
         Self::draw_playhead(state, ui, timeline_rect);
-    // Draw loop range if enabled
-    Self::draw_loop_region(state, ui, timeline_rect);
-    Self::handle_loop_interaction(state, engine_handle, ui, timeline_rect);
+        // Draw loop range if enabled
+        Self::draw_loop_region(state, ui, timeline_rect);
+        Self::handle_loop_interaction(state, engine_handle, ui, timeline_rect);
     }
 
     fn handle_zoom_and_pan(
@@ -122,10 +124,14 @@ impl Timeline {
                 // Zoom towards cursor
                 if let Some(mouse_pos) = response.hover_pos() {
                     let mouse_x_in_widget = mouse_pos.x - timeline_rect.min.x;
-                    let samples_under_mouse = state.viewport.view_offset_samples + 
-                        pixels_to_samples(mouse_x_in_widget, old_zoom, state.sample_rate);
-                    state.viewport.view_offset_samples = samples_under_mouse - 
-                        pixels_to_samples(mouse_x_in_widget, state.viewport.zoom, state.sample_rate);
+                    let samples_under_mouse = state.viewport.view_offset_samples
+                        + pixels_to_samples(mouse_x_in_widget, old_zoom, state.sample_rate);
+                    state.viewport.view_offset_samples = samples_under_mouse
+                        - pixels_to_samples(
+                            mouse_x_in_widget,
+                            state.viewport.zoom,
+                            state.sample_rate,
+                        );
                 }
             }
         }
@@ -133,7 +139,7 @@ impl Timeline {
         // Middle mouse drag for panning
         if response.dragged_by(egui::PointerButton::Middle) {
             let samples_per_pixel = state.sample_rate as f32 / state.viewport.zoom;
-            state.viewport.view_offset_samples -= 
+            state.viewport.view_offset_samples -=
                 (response.drag_delta().x * samples_per_pixel) as i64;
         }
 
@@ -143,22 +149,37 @@ impl Timeline {
         }
     }
 
-    fn draw_time_ruler(state: &mut DawState, engine_handle: &mut AudioEngineHandle, ui: &mut egui::Ui, timeline_rect: egui::Rect) {
+    fn draw_time_ruler(
+        state: &mut DawState,
+        engine_handle: &mut AudioEngineHandle,
+        ui: &mut egui::Ui,
+        timeline_rect: egui::Rect,
+    ) {
         let ruler_rect = egui::Rect::from_min_size(
             timeline_rect.min,
             egui::vec2(timeline_rect.width(), state.config.ruler_height),
         );
 
-        let ruler_response = ui.interact(ruler_rect, ui.id().with("ruler"), egui::Sense::click_and_drag());
+        let ruler_response = ui.interact(
+            ruler_rect,
+            ui.id().with("ruler"),
+            egui::Sense::click_and_drag(),
+        );
 
         // Handle ruler clicks / drags for seeking and moving playhead (UI only; engine seek is triggered externally by caller after response)
-        if ruler_response.drag_started() || ruler_response.is_pointer_button_down_on() || ruler_response.dragged() {
+        if ruler_response.drag_started()
+            || ruler_response.is_pointer_button_down_on()
+            || ruler_response.dragged()
+        {
             if let Some(pos) = ruler_response.hover_pos() {
                 let x_in_widget = pos.x - timeline_rect.min.x;
-                let new_playhead_samples = state.viewport.view_offset_samples + pixels_to_samples(x_in_widget, state.viewport.zoom, state.sample_rate);
-                if new_playhead_samples >= 0 { 
-                    state.playhead_position = new_playhead_samples as u64; 
-                    engine_handle.send(runtime::engine::EngineMessage::Seek(state.playhead_position));
+                let new_playhead_samples = state.viewport.view_offset_samples
+                    + pixels_to_samples(x_in_widget, state.viewport.zoom, state.sample_rate);
+                if new_playhead_samples >= 0 {
+                    state.playhead_position = new_playhead_samples as u64;
+                    engine_handle.send(runtime::engine::EngineMessage::Seek(
+                        state.playhead_position,
+                    ));
                 }
             }
         }
@@ -166,17 +187,18 @@ impl Timeline {
         // Draw ruler ticks and labels
         let samples_per_second = state.sample_rate as f64;
         let view_start_seconds = state.viewport.view_offset_samples as f64 / samples_per_second;
-        let view_end_seconds = view_start_seconds + 
-            (timeline_rect.width() as f64 / state.viewport.zoom as f64);
+        let view_end_seconds =
+            view_start_seconds + (timeline_rect.width() as f64 / state.viewport.zoom as f64);
 
         let major_tick_interval = calculate_major_tick_interval(state.viewport.zoom);
         let minor_tick_interval = calculate_minor_tick_interval(major_tick_interval);
-        let first_major_tick = (view_start_seconds / major_tick_interval).ceil() * major_tick_interval;
+        let first_major_tick =
+            (view_start_seconds / major_tick_interval).ceil() * major_tick_interval;
 
         for i in 0..((view_end_seconds - first_major_tick) / minor_tick_interval) as i32 {
             let time = first_major_tick + i as f64 * minor_tick_interval;
-            let x = timeline_rect.min.x + 
-                ((time - view_start_seconds) * state.viewport.zoom as f64) as f32;
+            let x = timeline_rect.min.x
+                + ((time - view_start_seconds) * state.viewport.zoom as f64) as f32;
 
             if x > timeline_rect.max.x {
                 break;
@@ -185,7 +207,7 @@ impl Timeline {
             let is_major_tick = (i % 4) == 0;
             let tick_height = if is_major_tick { 10.0 } else { 5.0 };
             let y_start = ruler_rect.bottom() - tick_height;
-            
+
             ui.painter().line_segment(
                 [egui::pos2(x, y_start), egui::pos2(x, ruler_rect.bottom())],
                 egui::Stroke::new(1.0_f32, state.theme.ruler_lines),
@@ -211,7 +233,9 @@ impl Timeline {
     }
 
     fn draw_snap_grid(state: &DawState, ui: &mut egui::Ui, timeline_rect: egui::Rect) {
-        if !state.snap_enabled || state.snap_interval_samples == 0 { return; }
+        if !state.snap_enabled || state.snap_interval_samples == 0 {
+            return;
+        }
         // Compute visible sample range
         let samples_per_pixel = state.sample_rate as f32 / state.viewport.zoom;
         let view_start = state.viewport.view_offset_samples.max(0) as u64;
@@ -219,15 +243,23 @@ impl Timeline {
         let view_end = view_start + view_samples;
         let interval = state.snap_interval_samples;
         // Find first grid line >= view_start
-        let first = if view_start % interval == 0 { view_start } else { (view_start / interval + 1) * interval };
+        let first = if view_start % interval == 0 {
+            view_start
+        } else {
+            (view_start / interval + 1) * interval
+        };
         let samples_to_pixels = state.viewport.zoom / state.sample_rate as f32;
         let mut x_sample = first;
-        let grid_color = egui::Color32::from_rgba_unmultiplied(0,0,0,25);
+        let grid_color = egui::Color32::from_rgba_unmultiplied(0, 0, 0, 25);
         while x_sample < view_end {
-            let x = timeline_rect.min.x + (x_sample as i64 - state.viewport.view_offset_samples) as f32 * samples_to_pixels;
+            let x = timeline_rect.min.x
+                + (x_sample as i64 - state.viewport.view_offset_samples) as f32 * samples_to_pixels;
             ui.painter().line_segment(
-                [egui::pos2(x, timeline_rect.min.y + state.config.ruler_height), egui::pos2(x, timeline_rect.max.y)],
-                egui::Stroke::new(1.0_f32, grid_color)
+                [
+                    egui::pos2(x, timeline_rect.min.y + state.config.ruler_height),
+                    egui::pos2(x, timeline_rect.max.y),
+                ],
+                egui::Stroke::new(1.0_f32, grid_color),
             );
             x_sample += interval;
         }
@@ -243,9 +275,9 @@ impl Timeline {
 
         let track_count = layers.len();
         for track_idx in 0..track_count {
-            let track_top = timeline_rect.min.y +
-                state.config.ruler_height +
-                track_idx as f32 * state.config.track_height;
+            let track_top = timeline_rect.min.y
+                + state.config.ruler_height
+                + track_idx as f32 * state.config.track_height;
 
             let track_data = layers[track_idx].clone();
             let track_rect = egui::Rect::from_min_size(
@@ -329,14 +361,20 @@ impl Timeline {
                         DragDropHandler::start_element_resize(state, element.id, edge);
                     } else {
                         // Start drag operation
-                        DragDropHandler::start_element_drag(state, element.id, pointer_pos, element_rect.min);
+                        DragDropHandler::start_element_drag(
+                            state,
+                            element.id,
+                            pointer_pos,
+                            element_rect.min,
+                        );
                     }
                 }
             }
 
             if element_response.clicked_by(egui::PointerButton::Secondary) {
                 if let Some(click_pos) = element_response.interact_pointer_pos() {
-                    let track_idx = y_to_track_index(click_pos.y, timeline_rect, state.config.track_height);
+                    let track_idx =
+                        y_to_track_index(click_pos.y, timeline_rect, state.config.track_height);
                     state.selection.selected_element_id = Some(element.id);
                     ContextMenu::open_at_position(state, click_pos, track_idx);
                 }
@@ -354,9 +392,13 @@ impl Timeline {
             ui.painter().rect_filled(element_rect, 3.0, element_color);
 
             // Draw element name
-            let name_color = if state.selection.selected_element_id == Some(element.id) || state.selection.selected_element_ids.contains(&element.id) {
+            let name_color = if state.selection.selected_element_id == Some(element.id)
+                || state.selection.selected_element_ids.contains(&element.id)
+            {
                 state.theme.element_text_selected
-            } else { state.theme.element_name_text };
+            } else {
+                state.theme.element_name_text
+            };
             ui.painter().text(
                 egui::pos2(element_rect.min.x + 5.0, element_rect.min.y + 2.0),
                 egui::Align2::LEFT_TOP,
@@ -364,10 +406,10 @@ impl Timeline {
                 egui::FontId::proportional(9.0),
                 name_color,
             );
-            
+
             // Draw element type indicator
             let type_str = element.element_type.abbreviation();
-            
+
             ui.painter().text(
                 egui::pos2(element_rect.max.x - 5.0, element_rect.min.y + 2.0),
                 egui::Align2::RIGHT_TOP,
@@ -375,7 +417,7 @@ impl Timeline {
                 egui::FontId::proportional(8.0),
                 state.theme.element_type_text,
             );
-            
+
             // Draw overlap indicator if clips are stacked
             let clip_lanes = Self::calculate_clip_lanes(element);
             let num_lanes = clip_lanes.values().max().copied().unwrap_or(0) + 1;
@@ -410,7 +452,7 @@ impl Timeline {
         } else {
             state.config.track_height
         };
-        
+
         // Draw lane dividers if there are multiple lanes
         if num_lanes > 1 {
             for i in 1..num_lanes {
@@ -426,7 +468,7 @@ impl Timeline {
                     timeline_rect,
                     state.config.element_padding,
                 );
-                
+
                 // Draw a subtle line to separate lanes
                 ui.painter().line_segment(
                     [
@@ -437,13 +479,13 @@ impl Timeline {
                 );
             }
         }
-        
+
         for clip in &element.clips {
             let lane = clip_lanes.get(&clip.id).copied().unwrap_or(0);
             let lane_offset = lane as f32 * lane_height;
             // Calculate absolute clip position: element start + clip offset
             let clip_absolute_start = element.start_time_samples + clip.element_offset_samples;
-            
+
             let clip_rect = calculate_clip_rect(
                 clip_absolute_start,
                 clip.length_samples,
@@ -475,16 +517,18 @@ impl Timeline {
                 let pointer_pos = ui.input(|i| i.pointer.interact_pos()).unwrap_or_default();
                 // Store lane info in drag state for proper preview rendering
                 DragDropHandler::start_clip_drag_with_lane(
-                    state, 
-                    clip.id, 
-                    pointer_pos, 
+                    state,
+                    clip.id,
+                    pointer_pos,
                     clip_rect.min,
                     lane,
                     num_lanes,
                 );
             }
 
-            let is_being_dragged = state.interaction.dragging_clip
+            let is_being_dragged = state
+                .interaction
+                .dragging_clip
                 .as_ref()
                 .map_or(false, |drag_state| drag_state.clip_id == clip.id);
 
@@ -531,11 +575,26 @@ impl Timeline {
             // Complete drag or resize on mouse release
             if ui.input(|i| i.pointer.any_released()) {
                 if state.interaction.dragging_clip.is_some() {
-                    DragDropHandler::complete_clip_drag(state, engine_handle, pointer_pos, timeline_rect);
+                    DragDropHandler::complete_clip_drag(
+                        state,
+                        engine_handle,
+                        pointer_pos,
+                        timeline_rect,
+                    );
                 } else if state.interaction.dragging_element.is_some() {
-                    DragDropHandler::complete_element_drag(state, engine_handle, pointer_pos, timeline_rect);
+                    DragDropHandler::complete_element_drag(
+                        state,
+                        engine_handle,
+                        pointer_pos,
+                        timeline_rect,
+                    );
                 } else if state.interaction.resizing_element.is_some() {
-                    DragDropHandler::complete_element_resize(state, engine_handle, pointer_pos, timeline_rect);
+                    DragDropHandler::complete_element_resize(
+                        state,
+                        engine_handle,
+                        pointer_pos,
+                        timeline_rect,
+                    );
                 }
             }
         }
@@ -545,15 +604,15 @@ impl Timeline {
     fn calculate_clip_lanes(element: &runtime::ElementInfo) -> HashMap<u64, usize> {
         let mut lanes = HashMap::new();
         let mut lane_ends: Vec<u64> = Vec::new(); // Track when each lane becomes available
-        
+
         // Sort clips by start time
         let mut sorted_clips: Vec<_> = element.clips.iter().collect();
         sorted_clips.sort_by_key(|clip| clip.element_offset_samples);
-        
+
         for clip in sorted_clips {
             let clip_start = clip.element_offset_samples;
             let clip_end = clip_start + clip.length_samples;
-            
+
             // Find the first available lane
             let mut assigned_lane = None;
             for (lane_idx, &lane_end) in lane_ends.iter().enumerate() {
@@ -564,7 +623,7 @@ impl Timeline {
                     break;
                 }
             }
-            
+
             // If no lane available, create a new one
             let lane = if let Some(lane) = assigned_lane {
                 lane
@@ -572,17 +631,18 @@ impl Timeline {
                 lane_ends.push(clip_end);
                 lane_ends.len() - 1
             };
-            
+
             lanes.insert(clip.id, lane);
         }
-        
+
         lanes
     }
-    
+
     fn draw_playhead(state: &DawState, ui: &mut egui::Ui, timeline_rect: egui::Rect) {
         let samples_to_pixels = state.viewport.zoom / state.sample_rate as f32;
-        let playhead_x = timeline_rect.min.x +
-            (state.playhead_position as i64 - state.viewport.view_offset_samples) as f32 * samples_to_pixels;
+        let playhead_x = timeline_rect.min.x
+            + (state.playhead_position as i64 - state.viewport.view_offset_samples) as f32
+                * samples_to_pixels;
 
         ui.painter().line_segment(
             [
@@ -594,113 +654,196 @@ impl Timeline {
     }
 
     fn draw_loop_region(state: &DawState, ui: &mut egui::Ui, timeline_rect: egui::Rect) {
-        if !state.loop_enabled || state.loop_end <= state.loop_start { return; }
+        if !state.loop_enabled || state.loop_end <= state.loop_start {
+            return;
+        }
         let samples_to_pixels = state.viewport.zoom / state.sample_rate as f32;
-        let start_x = timeline_rect.min.x + (state.loop_start as i64 - state.viewport.view_offset_samples) as f32 * samples_to_pixels;
-        let end_x = timeline_rect.min.x + (state.loop_end as i64 - state.viewport.view_offset_samples) as f32 * samples_to_pixels;
+        let start_x = timeline_rect.min.x
+            + (state.loop_start as i64 - state.viewport.view_offset_samples) as f32
+                * samples_to_pixels;
+        let end_x = timeline_rect.min.x
+            + (state.loop_end as i64 - state.viewport.view_offset_samples) as f32
+                * samples_to_pixels;
         let clamped_start = start_x.max(timeline_rect.min.x);
         let clamped_end = end_x.min(timeline_rect.max.x);
-        if clamped_end <= clamped_start { return; }
+        if clamped_end <= clamped_start {
+            return;
+        }
         let rect = egui::Rect::from_min_max(
             egui::pos2(clamped_start, timeline_rect.top()),
             egui::pos2(clamped_end, timeline_rect.bottom()),
         );
-        ui.painter().rect_filled(rect, 0.0, egui::Color32::from_rgba_unmultiplied(50, 50, 150, 40));
+        ui.painter().rect_filled(
+            rect,
+            0.0,
+            egui::Color32::from_rgba_unmultiplied(50, 50, 150, 40),
+        );
         // Draw handles
         let handle_color = egui::Color32::from_rgb(20, 20, 120);
         let handle_w = 4.0;
         ui.painter().rect_filled(
             egui::Rect::from_min_max(
-                egui::pos2(start_x - handle_w*0.5, timeline_rect.top()),
-                egui::pos2(start_x + handle_w*0.5, timeline_rect.bottom()),
-            ), 0.0, handle_color
+                egui::pos2(start_x - handle_w * 0.5, timeline_rect.top()),
+                egui::pos2(start_x + handle_w * 0.5, timeline_rect.bottom()),
+            ),
+            0.0,
+            handle_color,
         );
         ui.painter().rect_filled(
             egui::Rect::from_min_max(
-                egui::pos2(end_x - handle_w*0.5, timeline_rect.top()),
-                egui::pos2(end_x + handle_w*0.5, timeline_rect.bottom()),
-            ), 0.0, handle_color
+                egui::pos2(end_x - handle_w * 0.5, timeline_rect.top()),
+                egui::pos2(end_x + handle_w * 0.5, timeline_rect.bottom()),
+            ),
+            0.0,
+            handle_color,
         );
         // Length label (center)
         let loop_len_samples = state.loop_end - state.loop_start;
         let seconds = loop_len_samples as f64 / state.sample_rate as f64;
         let label = format!("Loop {:.3}s", seconds);
         ui.painter().text(
-            egui::pos2((clamped_start+clamped_end)/2.0, timeline_rect.top()+2.0),
+            egui::pos2(
+                (clamped_start + clamped_end) / 2.0,
+                timeline_rect.top() + 2.0,
+            ),
             egui::Align2::CENTER_TOP,
             label,
             egui::FontId::proportional(10.0),
-            egui::Color32::from_rgb(10,10,80)
+            egui::Color32::from_rgb(10, 10, 80),
         );
     }
 
-    fn handle_loop_interaction(state: &mut DawState, engine_handle: &mut AudioEngineHandle, ui: &mut egui::Ui, timeline_rect: egui::Rect) {
-        if !state.loop_enabled { return; }
+    fn handle_loop_interaction(
+        state: &mut DawState,
+        engine_handle: &mut AudioEngineHandle,
+        ui: &mut egui::Ui,
+        timeline_rect: egui::Rect,
+    ) {
+        if !state.loop_enabled {
+            return;
+        }
         let samples_to_pixels = state.viewport.zoom / state.sample_rate as f32;
         if let Some(pos) = ui.input(|i| i.pointer.hover_pos()) {
-            let start_x = timeline_rect.min.x + (state.loop_start as i64 - state.viewport.view_offset_samples) as f32 * samples_to_pixels;
-            let end_x = timeline_rect.min.x + (state.loop_end as i64 - state.viewport.view_offset_samples) as f32 * samples_to_pixels;
+            let start_x = timeline_rect.min.x
+                + (state.loop_start as i64 - state.viewport.view_offset_samples) as f32
+                    * samples_to_pixels;
+            let end_x = timeline_rect.min.x
+                + (state.loop_end as i64 - state.viewport.view_offset_samples) as f32
+                    * samples_to_pixels;
             let handle_w = 6.0;
             let start_handle = egui::Rect::from_min_max(
                 egui::pos2(start_x - handle_w, timeline_rect.top()),
-                egui::pos2(start_x + handle_w, timeline_rect.bottom())
+                egui::pos2(start_x + handle_w, timeline_rect.bottom()),
             );
             let end_handle = egui::Rect::from_min_max(
                 egui::pos2(end_x - handle_w, timeline_rect.top()),
-                egui::pos2(end_x + handle_w, timeline_rect.bottom())
+                egui::pos2(end_x + handle_w, timeline_rect.bottom()),
             );
             let pointer = ui.input(|i| i.pointer.clone());
             let mut changed = false;
             if pointer.any_pressed() {
-                if start_handle.contains(pos) { ui.memory_mut(|m| m.data.insert_temp::<bool>(ui.id().with("loop_drag_start"), true)); }
-                if end_handle.contains(pos) { ui.memory_mut(|m| m.data.insert_temp::<bool>(ui.id().with("loop_drag_end"), true)); }
+                if start_handle.contains(pos) {
+                    ui.memory_mut(|m| {
+                        m.data
+                            .insert_temp::<bool>(ui.id().with("loop_drag_start"), true)
+                    });
+                }
+                if end_handle.contains(pos) {
+                    ui.memory_mut(|m| {
+                        m.data
+                            .insert_temp::<bool>(ui.id().with("loop_drag_end"), true)
+                    });
+                }
             }
             if pointer.any_released() {
-                ui.memory_mut(|m| { m.data.remove::<bool>(ui.id().with("loop_drag_start")); m.data.remove::<bool>(ui.id().with("loop_drag_end")); });
+                ui.memory_mut(|m| {
+                    m.data.remove::<bool>(ui.id().with("loop_drag_start"));
+                    m.data.remove::<bool>(ui.id().with("loop_drag_end"));
+                });
             }
-            let dragging_start = ui.memory(|m| m.data.get_temp::<bool>(ui.id().with("loop_drag_start"))).unwrap_or(false);
-            let dragging_end = ui.memory(|m| m.data.get_temp::<bool>(ui.id().with("loop_drag_end"))).unwrap_or(false);
+            let dragging_start = ui
+                .memory(|m| m.data.get_temp::<bool>(ui.id().with("loop_drag_start")))
+                .unwrap_or(false);
+            let dragging_end = ui
+                .memory(|m| m.data.get_temp::<bool>(ui.id().with("loop_drag_end")))
+                .unwrap_or(false);
             if dragging_start || dragging_end {
                 // Track last pointer x in memory to compute delta manually
                 let last_x_id = ui.id().with("loop_last_pointer_x");
                 let current_x = pos.x;
                 let last_x_opt = ui.memory(|m| m.data.get_temp::<f32>(last_x_id));
-                if let Some(last_x) = last_x_opt { if (current_x - last_x).abs() > f32::EPSILON {
-                    let delta_x = current_x - last_x;
-                    let delta_samples = (delta_x * (state.sample_rate as f32 / state.viewport.zoom)) as i64;
-                    if delta_samples != 0 {
-                        if dragging_start {
-                            let raw = (state.loop_start as i64 + delta_samples).max(0);
-                            let snapped = snap_samples(raw, state.snap_interval_samples, state.snap_enabled) as u64;
-                            let new_start = snapped.min(state.loop_end.saturating_sub(1));
-                            if new_start < state.loop_end { state.loop_start = new_start; changed = true; }
-                        }
-                        if dragging_end {
-                            let raw = (state.loop_end as i64 + delta_samples).max((state.loop_start + 1) as i64);
-                            let snapped = snap_samples(raw, state.snap_interval_samples, state.snap_enabled) as u64;
-                            let new_end = snapped.max(state.loop_start+1);
-                            if new_end > state.loop_start { state.loop_end = new_end; changed = true; }
+                if let Some(last_x) = last_x_opt {
+                    if (current_x - last_x).abs() > f32::EPSILON {
+                        let delta_x = current_x - last_x;
+                        let delta_samples =
+                            (delta_x * (state.sample_rate as f32 / state.viewport.zoom)) as i64;
+                        if delta_samples != 0 {
+                            if dragging_start {
+                                let raw = (state.loop_start as i64 + delta_samples).max(0);
+                                let snapped = snap_samples(
+                                    raw,
+                                    state.snap_interval_samples,
+                                    state.snap_enabled,
+                                ) as u64;
+                                let new_start = snapped.min(state.loop_end.saturating_sub(1));
+                                if new_start < state.loop_end {
+                                    state.loop_start = new_start;
+                                    changed = true;
+                                }
+                            }
+                            if dragging_end {
+                                let raw = (state.loop_end as i64 + delta_samples)
+                                    .max((state.loop_start + 1) as i64);
+                                let snapped = snap_samples(
+                                    raw,
+                                    state.snap_interval_samples,
+                                    state.snap_enabled,
+                                ) as u64;
+                                let new_end = snapped.max(state.loop_start + 1);
+                                if new_end > state.loop_start {
+                                    state.loop_end = new_end;
+                                    changed = true;
+                                }
+                            }
                         }
                     }
-                }}
+                }
                 ui.memory_mut(|m| m.data.insert_temp(last_x_id, current_x));
             } else {
                 // Clear last pointer when not dragging
-                ui.memory_mut(|m| { m.data.remove::<f32>(ui.id().with("loop_last_pointer_x")); });
+                ui.memory_mut(|m| {
+                    m.data.remove::<f32>(ui.id().with("loop_last_pointer_x"));
+                });
             }
             // Alt click fallback
-            if pointer.any_pressed() && ui.input(|i| i.modifiers.alt) && pos.y >= timeline_rect.top() && pos.y <= timeline_rect.top() + state.config.ruler_height {
-                let clicked_samples = state.viewport.view_offset_samples + ((pos.x - timeline_rect.min.x) / samples_to_pixels) as i64;
+            if pointer.any_pressed()
+                && ui.input(|i| i.modifiers.alt)
+                && pos.y >= timeline_rect.top()
+                && pos.y <= timeline_rect.top() + state.config.ruler_height
+            {
+                let clicked_samples = state.viewport.view_offset_samples
+                    + ((pos.x - timeline_rect.min.x) / samples_to_pixels) as i64;
                 if clicked_samples >= 0 {
                     let cs = clicked_samples as u64;
                     let dist_start = (cs as i64 - state.loop_start as i64).abs();
                     let dist_end = (cs as i64 - state.loop_end as i64).abs();
-                    let snapped_cs = snap_samples(cs as i64, state.snap_interval_samples, state.snap_enabled) as u64;
-                    if dist_start <= dist_end { state.loop_start = snapped_cs.min(state.loop_end.saturating_sub(1)); } else { state.loop_end = snapped_cs.max(state.loop_start+1); }
+                    let snapped_cs =
+                        snap_samples(cs as i64, state.snap_interval_samples, state.snap_enabled)
+                            as u64;
+                    if dist_start <= dist_end {
+                        state.loop_start = snapped_cs.min(state.loop_end.saturating_sub(1));
+                    } else {
+                        state.loop_end = snapped_cs.max(state.loop_start + 1);
+                    }
                     changed = true;
                 }
             }
-            if changed { engine_handle.send(runtime::engine::EngineMessage::SetLoopRange { start: state.loop_start, end: state.loop_end }); }
+            if changed {
+                engine_handle.send(runtime::engine::EngineMessage::SetLoopRange {
+                    start: state.loop_start,
+                    end: state.loop_end,
+                });
+            }
         }
     }
 
@@ -716,10 +859,7 @@ impl Timeline {
         };
 
         // Draw indicator in the top-right of the ruler area
-        let indicator_pos = egui::pos2(
-            timeline_rect.max.x - 10.0,
-            timeline_rect.min.y + 5.0,
-        );
+        let indicator_pos = egui::pos2(timeline_rect.max.x - 10.0, timeline_rect.min.y + 5.0);
 
         ui.painter().text(
             indicator_pos,
@@ -733,16 +873,24 @@ impl Timeline {
     fn draw_no_cue_message(state: &DawState, ui: &mut egui::Ui, timeline_rect: egui::Rect) {
         let message_rect = egui::Rect::from_min_size(
             timeline_rect.min + egui::vec2(0.0, state.config.ruler_height),
-            egui::vec2(timeline_rect.width(), timeline_rect.height() - state.config.ruler_height),
+            egui::vec2(
+                timeline_rect.width(),
+                timeline_rect.height() - state.config.ruler_height,
+            ),
         );
 
         // Draw subtle background
-    ui.painter().rect_filled(message_rect, 0.0, state.theme.empty_cue_bg);
+        ui.painter()
+            .rect_filled(message_rect, 0.0, state.theme.empty_cue_bg);
 
         // Draw message text in the center
-    let text = if state.current_cue().is_none() { "Select a cue from the Bank Browser to view its timeline" } else { "Drag an audio file here to create the first track" };
+        let text = if state.current_cue().is_none() {
+            "Select a cue from the Bank Browser to view its timeline"
+        } else {
+            "Drag an audio file here to create the first track"
+        };
         let font_id = egui::FontId::proportional(14.0);
-    let text_color = state.theme.empty_cue_text;
+        let text_color = state.theme.empty_cue_text;
 
         ui.painter().text(
             message_rect.center(),

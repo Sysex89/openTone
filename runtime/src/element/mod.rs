@@ -1,3 +1,3 @@
 pub mod element;
 
-pub use element::{Element, ElementType, ElementInfo, ClipInfo, SoundClip};
+pub use element::{ClipInfo, Element, ElementInfo, ElementType, SoundClip};

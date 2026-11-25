@@ -19,17 +19,46 @@ fn all_behaviors() -> Vec<ElementPlaybackMode> {
         ElementPlaybackMode::Sequential,
         ElementPlaybackMode::RoundRobin,
         ElementPlaybackMode::Random,
-        ElementPlaybackMode::Crossfade(CrossfadeSpec { curve: Some("EqualPower".into()) }),
+        ElementPlaybackMode::Crossfade(CrossfadeSpec {
+            curve: Some("EqualPower".into()),
+        }),
         ElementPlaybackMode::Conditional(ConditionalSpec {
             strategy: ConditionStrategy::Weighted,
             default_clip: Some(2),
             rules: vec![
-                ConditionRule { predicate: ConditionPredicate::Always, target_clip: 0, weight: Some(0.25), priority: Some(3) },
-                ConditionRule { predicate: ConditionPredicate::PlayheadRange { start: 10, end: 20 }, target_clip: 1, weight: None, priority: None },
-                ConditionRule { predicate: ConditionPredicate::LoopCountModulo { modulo: 4, equals: 1 }, target_clip: 2, weight: None, priority: None },
-                ConditionRule { predicate: ConditionPredicate::RandomChance { probability: 0.5 }, target_clip: 0, weight: None, priority: None },
                 ConditionRule {
-                    predicate: ConditionPredicate::ExternalParamCmp { key: "health".into(), op: CmpOp::Le, value: 0.25 },
+                    predicate: ConditionPredicate::Always,
+                    target_clip: 0,
+                    weight: Some(0.25),
+                    priority: Some(3),
+                },
+                ConditionRule {
+                    predicate: ConditionPredicate::PlayheadRange { start: 10, end: 20 },
+                    target_clip: 1,
+                    weight: None,
+                    priority: None,
+                },
+                ConditionRule {
+                    predicate: ConditionPredicate::LoopCountModulo {
+                        modulo: 4,
+                        equals: 1,
+                    },
+                    target_clip: 2,
+                    weight: None,
+                    priority: None,
+                },
+                ConditionRule {
+                    predicate: ConditionPredicate::RandomChance { probability: 0.5 },
+                    target_clip: 0,
+                    weight: None,
+                    priority: None,
+                },
+                ConditionRule {
+                    predicate: ConditionPredicate::ExternalParamCmp {
+                        key: "health".into(),
+                        op: CmpOp::Le,
+                        value: 0.25,
+                    },
                     target_clip: 1,
                     weight: None,
                     priority: None,
@@ -58,7 +87,13 @@ fn sample_project() -> Project {
             behavior,
             start_time_samples: i as u64 * 1000,
             duration_samples: 1000,
-            clips: vec![ProjectClip { name: "a".into(), asset_path: "a.wav".into(), element_offset_samples: 5, length_samples: 900, gain_db: Some(-6.0) }],
+            clips: vec![ProjectClip {
+                name: "a".into(),
+                asset_path: "a.wav".into(),
+                element_offset_samples: 5,
+                length_samples: 900,
+                gain_db: Some(-6.0),
+            }],
         })
         .collect();
     Project {
@@ -69,16 +104,30 @@ fn sample_project() -> Project {
                 name: "B".into(),
                 cues: vec![ProjectCue {
                     name: "C".into(),
-                    layers: vec![ProjectLayer { name: Some("Drums".into()), elements, volume: Some(0.5), pan: Some(-0.25), mute: Some(true), solo: Some(false) }],
+                    layers: vec![ProjectLayer {
+                        name: Some("Drums".into()),
+                        elements,
+                        volume: Some(0.5),
+                        pan: Some(-0.25),
+                        mute: Some(true),
+                        solo: Some(false),
+                    }],
                     loop_enabled: Some(true),
                     loop_start: Some(100),
                     loop_end: Some(900),
                 }],
             }],
         },
-        ui_state: Some(UiState { last_selected_cue: Some("C".into()), zoom: Some(150.0), snap_enabled: Some(false), snap_interval_samples: Some(441) }),
+        ui_state: Some(UiState {
+            last_selected_cue: Some("C".into()),
+            zoom: Some(150.0),
+            snap_enabled: Some(false),
+            snap_interval_samples: Some(441),
+        }),
         metadata: None,
-        assets: vec![ProjectAsset { path: "a.wav".into() }],
+        assets: vec![ProjectAsset {
+            path: "a.wav".into(),
+        }],
         extras: None,
     }
 }
@@ -105,6 +154,12 @@ fn legacy_string_behaviors_are_migrated() {
     let project = load_project_from_reader(json.as_bytes()).unwrap();
     let layer = &project.session.banks[0].cues[0].layers[0];
     assert!(layer.name.is_none(), "files without layer names still load");
-    assert!(matches!(layer.elements[0].behavior, ElementPlaybackMode::RoundRobin));
-    assert!(matches!(layer.elements[1].behavior, ElementPlaybackMode::Unknown));
+    assert!(matches!(
+        layer.elements[0].behavior,
+        ElementPlaybackMode::RoundRobin
+    ));
+    assert!(matches!(
+        layer.elements[1].behavior,
+        ElementPlaybackMode::Unknown
+    ));
 }

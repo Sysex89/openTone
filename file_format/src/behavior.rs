@@ -1,10 +1,11 @@
 //! Conversion between project-level element behaviors and the parameter JSON used by the
 //! export format and the runtime (`RuntimeElement::params` / `Element::behavior_params`).
 
-use serde_json::{json, Map, Number, Value};
+use serde_json::{Map, Number, Value, json};
 
 use crate::project::model::{
-    CmpOp, ConditionPredicate, ConditionRule, ConditionStrategy, ConditionalSpec, CrossfadeSpec, ElementPlaybackMode,
+    CmpOp, ConditionPredicate, ConditionRule, ConditionStrategy, ConditionalSpec, CrossfadeSpec,
+    ElementPlaybackMode,
 };
 
 /// Parameter JSON for a behavior, or `None` for behaviors without parameters.
@@ -19,11 +20,17 @@ pub fn behavior_params(mode: &ElementPlaybackMode) -> Option<Value> {
         }
         ElementPlaybackMode::Conditional(spec) => {
             let mut obj = Map::new();
-            obj.insert("strategy".into(), Value::String(strategy_name(&spec.strategy).into()));
+            obj.insert(
+                "strategy".into(),
+                Value::String(strategy_name(&spec.strategy).into()),
+            );
             if let Some(dc) = spec.default_clip {
                 obj.insert("default_clip".into(), Value::Number(dc.into()));
             }
-            obj.insert("rules".into(), Value::Array(spec.rules.iter().map(rule_to_json).collect()));
+            obj.insert(
+                "rules".into(),
+                Value::Array(spec.rules.iter().map(rule_to_json).collect()),
+            );
             Some(Value::Object(obj))
         }
         ElementPlaybackMode::Sequential
@@ -41,7 +48,10 @@ pub fn behavior_from_params(kind: &str, params: Option<&Value>) -> ElementPlayba
         "RoundRobin" => ElementPlaybackMode::RoundRobin,
         "Random" => ElementPlaybackMode::Random,
         "Crossfade" => ElementPlaybackMode::Crossfade(CrossfadeSpec {
-            curve: params.and_then(|p| p.get("curve")).and_then(Value::as_str).map(str::to_string),
+            curve: params
+                .and_then(|p| p.get("curve"))
+                .and_then(Value::as_str)
+                .map(str::to_string),
         }),
         "Conditional" => {
             let p = params.cloned().unwrap_or(Value::Null);
@@ -50,13 +60,20 @@ pub fn behavior_from_params(kind: &str, params: Option<&Value>) -> ElementPlayba
                 Some("AllPass") => ConditionStrategy::AllPass,
                 _ => ConditionStrategy::FirstMatch,
             };
-            let default_clip = p.get("default_clip").and_then(Value::as_u64).map(|v| v as u32);
+            let default_clip = p
+                .get("default_clip")
+                .and_then(Value::as_u64)
+                .map(|v| v as u32);
             let rules = p
                 .get("rules")
                 .and_then(Value::as_array)
                 .map(|rules| rules.iter().filter_map(rule_from_json).collect())
                 .unwrap_or_default();
-            ElementPlaybackMode::Conditional(ConditionalSpec { strategy, rules, default_clip })
+            ElementPlaybackMode::Conditional(ConditionalSpec {
+                strategy,
+                rules,
+                default_clip,
+            })
         }
         _ => ElementPlaybackMode::Unknown,
     }
@@ -93,7 +110,9 @@ fn op_from_name(s: &str) -> CmpOp {
 }
 
 fn f32_json(v: f32) -> Value {
-    Number::from_f64(v as f64).map(Value::Number).unwrap_or(Value::Null)
+    Number::from_f64(v as f64)
+        .map(Value::Number)
+        .unwrap_or(Value::Null)
 }
 
 fn rule_to_json(r: &ConditionRule) -> Value {
@@ -107,9 +126,15 @@ fn rule_to_json(r: &ConditionRule) -> Value {
     }
     let pred = match &r.predicate {
         ConditionPredicate::Always => json!({"kind": "Always"}),
-        ConditionPredicate::PlayheadRange { start, end } => json!({"kind": "PlayheadRange", "start": start, "end": end}),
-        ConditionPredicate::LoopCountModulo { modulo, equals } => json!({"kind": "LoopCountModulo", "modulo": modulo, "equals": equals}),
-        ConditionPredicate::RandomChance { probability } => json!({"kind": "RandomChance", "probability": f32_json(*probability)}),
+        ConditionPredicate::PlayheadRange { start, end } => {
+            json!({"kind": "PlayheadRange", "start": start, "end": end})
+        }
+        ConditionPredicate::LoopCountModulo { modulo, equals } => {
+            json!({"kind": "LoopCountModulo", "modulo": modulo, "equals": equals})
+        }
+        ConditionPredicate::RandomChance { probability } => {
+            json!({"kind": "RandomChance", "probability": f32_json(*probability)})
+        }
         ConditionPredicate::ExternalParamCmp { key, op, value } => {
             json!({"kind": "ExternalParamCmp", "key": key, "op": op_name(op), "value": f32_json(*value)})
         }
@@ -124,12 +149,17 @@ fn rule_from_json(v: &Value) -> Option<ConditionRule> {
     let f32_field = |k: &str| pred.get(k).and_then(Value::as_f64).map(|x| x as f32);
     let predicate = match pred.get("kind").and_then(Value::as_str)? {
         "Always" => ConditionPredicate::Always,
-        "PlayheadRange" => ConditionPredicate::PlayheadRange { start: u64_field("start")?, end: u64_field("end")? },
+        "PlayheadRange" => ConditionPredicate::PlayheadRange {
+            start: u64_field("start")?,
+            end: u64_field("end")?,
+        },
         "LoopCountModulo" => ConditionPredicate::LoopCountModulo {
             modulo: u64_field("modulo")? as u32,
             equals: u64_field("equals")? as u32,
         },
-        "RandomChance" => ConditionPredicate::RandomChance { probability: f32_field("probability")? },
+        "RandomChance" => ConditionPredicate::RandomChance {
+            probability: f32_field("probability")?,
+        },
         "ExternalParamCmp" => ConditionPredicate::ExternalParamCmp {
             key: pred.get("key").and_then(Value::as_str)?.to_string(),
             op: op_from_name(pred.get("op").and_then(Value::as_str).unwrap_or("Eq")),

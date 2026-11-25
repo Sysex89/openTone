@@ -1,5 +1,5 @@
-pub mod session;
 pub mod info;
+pub mod session;
 
-pub use session::{Session, SessionId, GlobalSettings};
 pub use info::SessionInfo;
+pub use session::{GlobalSettings, Session, SessionId};

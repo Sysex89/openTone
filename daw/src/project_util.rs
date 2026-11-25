@@ -1,6 +1,32 @@
+use std::path::PathBuf;
+
 use crate::state::DawState;
+use file_format::behavior::{behavior_from_params, behavior_params};
 use file_format::project::model::*;
-use runtime::ElementType;
+use runtime::element::Element;
+use runtime::layer::Layer;
+use runtime::element::SoundClip;
+use runtime::{Bank, BankId, Cue, CueId, ElementType, LoadPriority, Session};
+
+fn element_type_name(t: ElementType) -> &'static str {
+    match t {
+        ElementType::Sequential => "Sequential",
+        ElementType::RoundRobin => "RoundRobin",
+        ElementType::Random => "Random",
+        ElementType::Conditional => "Conditional",
+        ElementType::Crossfade => "Crossfade",
+    }
+}
+
+fn element_type_for(mode: &ElementPlaybackMode) -> ElementType {
+    match mode {
+        ElementPlaybackMode::Sequential | ElementPlaybackMode::Unknown => ElementType::Sequential,
+        ElementPlaybackMode::RoundRobin => ElementType::RoundRobin,
+        ElementPlaybackMode::Random => ElementType::Random,
+        ElementPlaybackMode::Crossfade(_) => ElementType::Crossfade,
+        ElementPlaybackMode::Conditional(_) => ElementType::Conditional,
+    }
+}
 
 /// Build a Project object snapshot from current DawState / SessionInfo.
 /// Returns None if no session loaded yet.
@@ -19,23 +45,18 @@ pub fn build_project_from_state(state: &DawState) -> Option<Project> {
                         asset_path: clip.asset_id.clone(),
                         element_offset_samples: clip.element_offset_samples,
                         length_samples: clip.length_samples,
-                        gain_db: None,
+                        gain_db: (clip.gain_db.is_finite() && clip.gain_db != 0.0).then_some(clip.gain_db),
                     }).collect();
-                    let behavior = match e.element_type {
-                        ElementType::Sequential => ElementPlaybackMode::Sequential,
-                        ElementType::RoundRobin => ElementPlaybackMode::RoundRobin,
-                        ElementType::Random => ElementPlaybackMode::Random,
-                        ElementType::Conditional | ElementType::Crossfade => ElementPlaybackMode::Sequential,
-                    };
                     elements.push(ProjectElement {
                         name: e.name.clone(),
-                        behavior,
+                        behavior: behavior_from_params(element_type_name(e.element_type), e.behavior_params.as_ref()),
                         start_time_samples: e.start_time_samples,
                         duration_samples: e.duration_samples,
                         clips,
                     });
                 }
-                layers.push(ProjectLayer { 
+                layers.push(ProjectLayer {
+                    name: Some(l.name.clone()),
                     elements,
                     volume: Some(l.volume),
                     pan: Some(l.pan),
@@ -53,10 +74,9 @@ pub fn build_project_from_state(state: &DawState) -> Option<Project> {
         snap_enabled: Some(state.snap_enabled),
         snap_interval_samples: Some(state.snap_interval_samples),
     };
-    // Pull runtime metadata if later integrated; for now synthesize minimal placeholder.
-    let metadata = Some(ProjectMetadata { 
+    let metadata = Some(ProjectMetadata {
         title: Some(session_info.name.clone()),
-        version: Some("0.1.0".to_string()),
+        version: Some(env!("CARGO_PKG_VERSION").to_string()),
         author: None,
         description: None,
         created_date: None,
@@ -72,4 +92,261 @@ pub fn build_project_from_state(state: &DawState) -> Option<Project> {
         extras: None,
     };
     Some(project)
+}
+
+/// Result of turning a saved project into a runtime session.
+pub struct LoadedSession {
+    pub session: Session,
+    pub active_cue: Option<(BankId, CueId)>,
+    /// Non-fatal problems (e.g. missing audio files), one line each.
+    pub warnings: Vec<String>,
+}
+
+/// Build a runtime [`Session`] from a project. `build_clip(path, element_offset)` loads audio
+/// and builds a clip at the engine rate (normally `AudioEngineHandle::build_clip`).
+/// Runs on the UI thread; the result is handed to the engine with `replace_session`.
+///
+/// Sample positions are stored at the project's sample rate and rescaled to `engine_rate`.
+pub fn build_session_from_project(
+    project: &Project,
+    engine_rate: u32,
+    path: Option<PathBuf>,
+    mut build_clip: impl FnMut(&str, u64) -> anyhow::Result<SoundClip>,
+) -> LoadedSession {
+    let project_rate = if project.session.sample_rate == 0 { engine_rate } else { project.session.sample_rate };
+    let scale = |samples: u64| -> u64 {
+        if project_rate == engine_rate { samples } else { (samples as u128 * engine_rate as u128 / project_rate as u128) as u64 }
+    };
+    let mut warnings = Vec::new();
+
+    let title = project.metadata.as_ref().and_then(|m| m.title.clone()).unwrap_or_else(|| "Untitled".to_string());
+    let mut session = Session::new(title);
+    session.global_settings.sample_rate = engine_rate;
+    session.project_path = path;
+
+    let wanted_cue = project.ui_state.as_ref().and_then(|u| u.last_selected_cue.clone());
+    let mut active_cue: Option<(BankId, CueId)> = None;
+    let mut first_cue: Option<(BankId, CueId)> = None;
+
+    for (bank_index, pbank) in project.session.banks.iter().enumerate() {
+        let bank_id = bank_index as BankId;
+        let mut bank = Bank::new(bank_id, pbank.name.clone(), LoadPriority::Essential);
+        for (cue_index, pcue) in pbank.cues.iter().enumerate() {
+            let cue_id = cue_index as CueId;
+            let mut cue = Cue::new(cue_id, pcue.name.clone(), engine_rate);
+            cue.loop_enabled = pcue.loop_enabled.unwrap_or(false);
+            cue.loop_start = scale(pcue.loop_start.unwrap_or(0));
+            cue.loop_end = scale(pcue.loop_end.unwrap_or(0));
+            for (layer_index, player) in pcue.layers.iter().enumerate() {
+                let layer_id = cue.next_layer_id();
+                let name = player.name.clone().unwrap_or_else(|| format!("Layer {layer_index}"));
+                let mut layer = Layer::new(layer_id, name);
+                layer.volume = player.volume.unwrap_or(1.0);
+                layer.pan = player.pan.unwrap_or(0.0);
+                layer.mute = player.mute.unwrap_or(false);
+                layer.solo = player.solo.unwrap_or(false);
+                for pel in &player.elements {
+                    let element_id = cue.next_element_id();
+                    let mut element = Element::new(
+                        element_id,
+                        layer_id,
+                        element_type_for(&pel.behavior),
+                        pel.name.clone(),
+                        scale(pel.start_time_samples),
+                        scale(pel.duration_samples),
+                    );
+                    element.set_behavior_params(behavior_params(&pel.behavior));
+                    for pclip in &pel.clips {
+                        match build_clip(&pclip.asset_path, scale(pclip.element_offset_samples)) {
+                            Ok(mut clip) => {
+                                clip.id = cue.next_clip_id();
+                                clip.element_id = element_id;
+                                clip.gain = 10f32.powf(pclip.gain_db.unwrap_or(0.0) / 20.0);
+                                element.add_clip(clip);
+                            }
+                            Err(e) => warnings.push(format!("{} / {} / {}: {e}", pbank.name, pcue.name, pel.name)),
+                        }
+                    }
+                    layer.add_element(element);
+                }
+                cue.layers.push(layer);
+            }
+            if first_cue.is_none() {
+                first_cue = Some((bank_id, cue_id));
+            }
+            if active_cue.is_none() && wanted_cue.as_deref() == Some(pcue.name.as_str()) {
+                active_cue = Some((bank_id, cue_id));
+            }
+            bank.add_cue(cue);
+        }
+        session.add_bank(bank);
+        let _ = session.load_bank(bank_id);
+    }
+
+    LoadedSession { session, active_cue: active_cue.or(first_cue), warnings }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use runtime::SessionInfo;
+    use std::sync::Arc;
+
+    const ENGINE_RATE: u32 = 48_000;
+
+    /// Write a short stereo WAV and return its path.
+    fn temp_wav(name: &str, rate: u32, frames: usize) -> String {
+        let dir = std::env::temp_dir().join(format!("regxis_daw_test_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(name);
+        let spec = hound::WavSpec { channels: 2, sample_rate: rate, bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
+        let mut w = hound::WavWriter::create(&path, spec).unwrap();
+        for i in 0..frames * 2 {
+            w.write_sample(((i % 100) as i16) * 100).unwrap();
+        }
+        w.finalize().unwrap();
+        path.to_string_lossy().into_owned()
+    }
+
+    fn clip_builder(engine_rate: u32) -> impl FnMut(&str, u64) -> anyhow::Result<SoundClip> {
+        move |path, offset| {
+            let shared = Arc::new(runtime::asset_manager::load_wav(std::path::Path::new(path))?);
+            SoundClip::new(0, 0, path.to_string(), shared, offset, engine_rate).map_err(anyhow::Error::msg)
+        }
+    }
+
+    fn sample_project(wav: &str, clip_len: u64) -> Project {
+        let behaviors = vec![
+            ElementPlaybackMode::Sequential,
+            ElementPlaybackMode::RoundRobin,
+            ElementPlaybackMode::Random,
+            ElementPlaybackMode::Crossfade(CrossfadeSpec { curve: Some("Linear".into()) }),
+            ElementPlaybackMode::Conditional(ConditionalSpec {
+                strategy: ConditionStrategy::FirstMatch,
+                default_clip: Some(0),
+                rules: vec![ConditionRule { predicate: ConditionPredicate::LoopCountModulo { modulo: 2, equals: 1 }, target_clip: 0, weight: None, priority: Some(1) }],
+            }),
+        ];
+        let elements = behaviors
+            .into_iter()
+            .enumerate()
+            .map(|(i, behavior)| ProjectElement {
+                name: format!("E{i}"),
+                behavior,
+                start_time_samples: i as u64 * 48_000,
+                duration_samples: 24_000,
+                clips: vec![ProjectClip { name: std::path::Path::new(wav).file_name().unwrap().to_string_lossy().into_owned(), asset_path: wav.into(), element_offset_samples: 480, length_samples: clip_len, gain_db: Some(-6.0) }],
+            })
+            .collect();
+        Project {
+            version: file_format::CURRENT_PROJECT_VERSION,
+            session: ProjectSession {
+                sample_rate: ENGINE_RATE,
+                banks: vec![
+                    ProjectBank {
+                        name: "Music".into(),
+                        cues: vec![ProjectCue {
+                            name: "Intro".into(),
+                            layers: vec![ProjectLayer { name: Some("Drums".into()), elements, volume: Some(0.5), pan: Some(-0.25), mute: Some(false), solo: Some(true) }],
+                            loop_enabled: Some(true),
+                            loop_start: Some(1000),
+                            loop_end: Some(96_000),
+                        }],
+                    },
+                    ProjectBank {
+                        name: "SFX".into(),
+                        cues: vec![ProjectCue { name: "Hit".into(), layers: vec![], loop_enabled: Some(false), loop_start: Some(0), loop_end: Some(0) }],
+                    },
+                ],
+            },
+            ui_state: Some(UiState { last_selected_cue: Some("Hit".into()), zoom: Some(100.0), snap_enabled: Some(true), snap_interval_samples: Some(4800) }),
+            metadata: Some(ProjectMetadata { title: Some("Demo".into()), version: Some(env!("CARGO_PKG_VERSION").into()), author: None, description: None, created_date: None, modified_date: None, tags: None }),
+            assets: vec![ProjectAsset { path: wav.into() }],
+            extras: None,
+        }
+    }
+
+    fn state_from_session(session: &Session, active: Option<(BankId, CueId)>) -> DawState {
+        let mut info = SessionInfo::from(session);
+        info.active_cue = active;
+        let mut state = DawState::new(ENGINE_RATE);
+        state.update_session(info);
+        state
+    }
+
+    #[test]
+    fn project_round_trips_through_runtime_session() {
+        let wav = temp_wav("roundtrip.wav", ENGINE_RATE, 4800);
+        let original = sample_project(&wav, 4800);
+        let loaded = build_session_from_project(&original, ENGINE_RATE, None, clip_builder(ENGINE_RATE));
+        assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+        assert_eq!(loaded.active_cue, Some((1, 0)), "last selected cue is restored");
+
+        let mut state = state_from_session(&loaded.session, loaded.active_cue);
+        state.imported_assets = vec![wav.clone()];
+        state.viewport.zoom = 100.0;
+        state.snap_interval_samples = 4800;
+        let saved = build_project_from_state(&state).unwrap();
+
+        // gain_db goes through linear gain and back; compare with a tolerance, then exactly.
+        let mut saved_norm = saved.clone();
+        for bank in &mut saved_norm.session.banks {
+            for cue in &mut bank.cues {
+                for layer in &mut cue.layers {
+                    for el in &mut layer.elements {
+                        for clip in &mut el.clips {
+                            let g = clip.gain_db.unwrap();
+                            assert!((g + 6.0).abs() < 1e-4, "gain {g}");
+                            clip.gain_db = Some(-6.0);
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(format!("{:?}", original.session), format!("{:?}", saved_norm.session));
+        assert_eq!(format!("{:?}", original.ui_state), format!("{:?}", saved_norm.ui_state));
+    }
+
+    #[test]
+    fn positions_are_rescaled_to_engine_rate() {
+        let wav = temp_wav("rescale.wav", 44_100, 4410);
+        let mut project = sample_project(&wav, 4410);
+        project.session.sample_rate = 44_100;
+        project.session.banks[0].cues[0].layers[0].elements[1].start_time_samples = 44_100;
+        let loaded = build_session_from_project(&project, ENGINE_RATE, None, clip_builder(ENGINE_RATE));
+        let cue = loaded.session.get_bank(0).unwrap().get_cue(0).unwrap();
+        assert_eq!(cue.loop_end, 96_000 * 48_000 / 44_100);
+        let el = &cue.layers[0].elements[1];
+        assert_eq!(el.start_time_samples, 48_000, "one second stays one second");
+        assert_eq!(el.clips[0].output_len(), 4800, "clip length is reported at the engine rate");
+    }
+
+    #[test]
+    fn missing_audio_is_reported_not_fatal() {
+        let project = sample_project("/definitely/missing.wav", 100);
+        let loaded = build_session_from_project(&project, ENGINE_RATE, None, clip_builder(ENGINE_RATE));
+        assert_eq!(loaded.warnings.len(), 5);
+        let cue = loaded.session.get_bank(0).unwrap().get_cue(0).unwrap();
+        assert_eq!(cue.layers[0].elements.len(), 5, "elements survive even if their audio is missing");
+    }
+
+    #[test]
+    fn ids_are_unique_within_a_cue() {
+        let wav = temp_wav("ids.wav", ENGINE_RATE, 100);
+        let mut project = sample_project(&wav, 100);
+        let layer = project.session.banks[0].cues[0].layers[0].clone();
+        project.session.banks[0].cues[0].layers.push(layer);
+        let loaded = build_session_from_project(&project, ENGINE_RATE, None, clip_builder(ENGINE_RATE));
+        let cue = loaded.session.get_bank(0).unwrap().get_cue(0).unwrap();
+        let mut element_ids: Vec<u64> = cue.layers.iter().flat_map(|l| l.elements.iter().map(|e| e.id)).collect();
+        let mut clip_ids: Vec<u64> = cue.layers.iter().flat_map(|l| l.elements.iter().flat_map(|e| e.clips.iter().map(|c| c.id))).collect();
+        let (n_el, n_clip) = (element_ids.len(), clip_ids.len());
+        element_ids.dedup();
+        clip_ids.sort();
+        clip_ids.dedup();
+        element_ids.sort();
+        element_ids.dedup();
+        assert_eq!((element_ids.len(), clip_ids.len()), (n_el, n_clip));
+        assert_ne!(cue.layers[0].id, cue.layers[1].id);
+    }
 }

@@ -188,7 +188,7 @@ impl Timeline {
             
             ui.painter().line_segment(
                 [egui::pos2(x, y_start), egui::pos2(x, ruler_rect.bottom())],
-                egui::Stroke::new(1.0, state.theme.ruler_lines),
+                egui::Stroke::new(1.0_f32, state.theme.ruler_lines),
             );
 
             if is_major_tick {
@@ -205,7 +205,7 @@ impl Timeline {
         ui.painter().rect_stroke(
             ruler_rect,
             0.0,
-            egui::Stroke::new(1.0, state.theme.track_separator),
+            egui::Stroke::new(1.0_f32, state.theme.track_separator),
             egui::StrokeKind::Middle,
         );
     }
@@ -227,7 +227,7 @@ impl Timeline {
             let x = timeline_rect.min.x + (x_sample as i64 - state.viewport.view_offset_samples) as f32 * samples_to_pixels;
             ui.painter().line_segment(
                 [egui::pos2(x, timeline_rect.min.y + state.config.ruler_height), egui::pos2(x, timeline_rect.max.y)],
-                egui::Stroke::new(1.0, grid_color)
+                egui::Stroke::new(1.0_f32, grid_color)
             );
             x_sample += interval;
         }
@@ -258,7 +258,7 @@ impl Timeline {
             ui.painter().rect_filled(track_rect, 0.0, bg_color);
             ui.painter().line_segment(
                 [track_rect.left_top(), track_rect.right_top()],
-                egui::Stroke::new(1.0, state.theme.track_separator),
+                egui::Stroke::new(1.0_f32, state.theme.track_separator),
             );
 
             // Handle right-click on track
@@ -433,7 +433,7 @@ impl Timeline {
                         egui::pos2(element_rect.min.x, y),
                         egui::pos2(element_rect.max.x, y),
                     ],
-                    egui::Stroke::new(0.5, state.theme.lane_divider),
+                    egui::Stroke::new(0.5_f32, state.theme.lane_divider),
                 );
             }
         }
@@ -504,7 +504,7 @@ impl Timeline {
             ui.painter().rect_stroke(
                 clip_rect,
                 5.0,
-                egui::Stroke::new(1.0, stroke_color),
+                egui::Stroke::new(1.0_f32, stroke_color),
                 egui::StrokeKind::Middle,
             );
 
@@ -589,7 +589,7 @@ impl Timeline {
                 egui::pos2(playhead_x, timeline_rect.top()),
                 egui::pos2(playhead_x, timeline_rect.bottom()),
             ],
-            egui::Stroke::new(2.0, state.theme.playhead),
+            egui::Stroke::new(2.0_f32, state.theme.playhead),
         );
     }
 

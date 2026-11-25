@@ -14,6 +14,7 @@ pub mod ui {
     pub mod transport_controls;
     pub mod context_menu;
     pub mod bank_browser;
+    pub mod layer_mixer;
 }
 
 // Event handling and business logic

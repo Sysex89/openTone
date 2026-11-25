@@ -1,215 +1,319 @@
+//! The timeline's right-click menu. Its entries depend on what was clicked: empty space on a
+//! track, an element, a clip, or the time ruler.
+
+use crate::handlers::commands::{self, LoopEnd};
 use crate::utils::coordinates::snap_samples;
 use crate::{
     AudioEngineHandle, ElementType,
-    handlers::commands,
-    state::{ContextMenuState, DawState},
+    state::{ContextMenuState, DawState, MenuTarget},
 };
 use eframe::egui;
 use runtime::EngineMessage;
 
-/// Context menu for right-click operations
 pub struct ContextMenu;
 
 impl ContextMenu {
-    pub fn show(state: &mut DawState, engine_handle: &mut AudioEngineHandle, ctx: &egui::Context) {
-        let mut should_close = false;
+    /// Open the menu for `target` at `position` (replacing any open one).
+    pub fn open(state: &mut DawState, position: egui::Pos2, target: MenuTarget) {
+        state.interaction.context_menu = Some(ContextMenuState { position, target });
+    }
 
-        if let Some(menu_state) = state.interaction.context_menu.clone() {
-            let popup_id = egui::Id::new("context_menu");
-
-            let response = egui::Area::new(popup_id)
-                .fixed_pos(menu_state.position)
-                .order(egui::Order::Foreground) // Ensure it's on top
-                .interactable(true)
-                .movable(false)
-                .show(ctx, |ui| {
-                    egui::Frame::popup(ui.style())
-                        .fill(egui::Color32::from_gray(50)) // Make sure it has a background
-                        .show(ui, |ui| {
-                            ui.set_min_width(150.0); // Ensure minimum width
-                            should_close =
-                                Self::show_menu_content(state, engine_handle, ui, &menu_state);
-                        });
-                });
-
-            // Close menu if clicked elsewhere (but not on the initial right-click or within the menu)
-            if ctx.input(|i| i.pointer.any_click() && !i.pointer.secondary_clicked())
-                && let Some(pos) = ctx.input(|i| i.pointer.hover_pos())
-            {
-                // Check if click is outside the menu area
-                if !response.response.rect.contains(pos) {
-                    should_close = true;
-                }
-            }
+    pub fn show(state: &mut DawState, engine: &mut AudioEngineHandle, ctx: &egui::Context) {
+        let Some(menu) = state.interaction.context_menu.clone() else {
+            return;
+        };
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            state.interaction.context_menu = None;
+            return;
         }
-
-        if should_close {
+        let mut close = false;
+        let response = egui::Area::new(egui::Id::new("context_menu"))
+            .fixed_pos(menu.position)
+            .order(egui::Order::Foreground)
+            .interactable(true)
+            .movable(false)
+            .show(ctx, |ui| {
+                egui::Frame::menu(ui.style()).show(ui, |ui| {
+                    ui.set_min_width(170.0);
+                    close = match menu.target {
+                        MenuTarget::Track { layer_id, time } => {
+                            track_menu(state, engine, ui, layer_id, time)
+                        }
+                        MenuTarget::Element { element_id } => {
+                            element_menu(state, engine, ui, element_id)
+                        }
+                        MenuTarget::Clip { clip_id } => clip_menu(state, engine, ui, clip_id),
+                        MenuTarget::Ruler { time } => ruler_menu(state, engine, ui, time),
+                    };
+                });
+            });
+        // A click elsewhere closes it (a right-click elsewhere opens another).
+        let clicked_outside = ctx.input(|i| {
+            i.pointer.any_click()
+                && !i.pointer.secondary_clicked()
+                && i.pointer
+                    .interact_pos()
+                    .is_some_and(|p| !response.response.rect.contains(p))
+        });
+        if close || clicked_outside {
             state.interaction.context_menu = None;
         }
     }
+}
 
-    fn show_menu_content(
-        state: &mut DawState,
-        engine_handle: &mut AudioEngineHandle,
-        ui: &mut egui::Ui,
-        menu_state: &ContextMenuState,
-    ) -> bool {
-        let mut should_close = false;
+/// Empty space on a track. Returns true once an entry has been chosen.
+fn track_menu(
+    state: &mut DawState,
+    engine: &mut AudioEngineHandle,
+    ui: &mut egui::Ui,
+    layer_id: u64,
+    time: u64,
+) -> bool {
+    let Some((index, count, elements)) = state.current_cue().and_then(|cue| {
+        let index = cue.layers.iter().position(|l| l.id == layer_id)?;
+        Some((index, cue.layers.len(), cue.layers[index].elements.len()))
+    }) else {
+        return true; // the track is gone
+    };
+    if ui.button("Add Empty Element Here").clicked() {
+        commands::add_empty_element(state, engine, layer_id, time);
+        return true;
+    }
+    if ui.button("Move Playhead Here").clicked() {
+        commands::move_playhead(state, engine, time);
+        return true;
+    }
+    ui.separator();
+    if ui
+        .add_enabled(index > 0, egui::Button::new("Move Track Up"))
+        .clicked()
+    {
+        commands::move_track(state, engine, layer_id, index - 1);
+        return true;
+    }
+    if ui
+        .add_enabled(index + 1 < count, egui::Button::new("Move Track Down"))
+        .clicked()
+    {
+        commands::move_track(state, engine, layer_id, index + 1);
+        return true;
+    }
+    let delete = ui.button("Delete Track");
+    let delete = match elements {
+        0 => delete,
+        n => delete.on_hover_text(format!("Deletes its {n} element(s) too")),
+    };
+    if delete.clicked() {
+        commands::delete_track(state, engine, layer_id);
+        return true;
+    }
+    false
+}
 
-        if let Some(selected_element_id) = state.selection.selected_element_id {
-            // Context menu for selected element
-
-            // Find the selected element to get its current type
-            let mut current_type = ElementType::Sequential;
-            if let Some(current_cue) = state.current_cue() {
-                for layer in &current_cue.layers {
-                    if let Some(element) =
-                        layer.elements.iter().find(|e| e.id == selected_element_id)
-                    {
-                        current_type = element.element_type;
-                        break;
-                    }
-                }
-            }
-
-            // Element type submenu
-            ui.menu_button(format!("Type: {}", current_type.name()), |ui| {
-                for element_type in ElementType::all() {
-                    if ui
-                        .selectable_label(current_type == *element_type, element_type.name())
-                        .clicked()
-                        && let (Some(bank_id), Some(cue_id)) =
-                            (state.current_bank_id, state.current_cue_id)
-                    {
-                        engine_handle.send(EngineMessage::SetElementTypeInCue {
-                            bank_id,
-                            cue_id,
-                            element_id: selected_element_id,
-                            element_type: *element_type,
-                        });
-                    }
-                }
-            });
-
-            ui.separator();
-
+/// An element and the selection it belongs to (made so when the menu opened).
+fn element_menu(
+    state: &mut DawState,
+    engine: &mut AudioEngineHandle,
+    ui: &mut egui::Ui,
+    element_id: u64,
+) -> bool {
+    let (Some(bank_id), Some(cue_id)) = (state.current_bank_id, state.current_cue_id) else {
+        return true;
+    };
+    let Some(current_type) = state
+        .current_cue()
+        .into_iter()
+        .flat_map(|c| c.layers.iter())
+        .flat_map(|l| l.elements.iter())
+        .find(|e| e.id == element_id)
+        .map(|e| e.element_type)
+    else {
+        return true; // the element is gone
+    };
+    let selected = commands::selected_elements(state);
+    let several = selected.len() > 1;
+    let mut chosen = false;
+    let type_label = if several {
+        format!("Type ({} elements)", selected.len())
+    } else {
+        format!("Type: {}", current_type.name())
+    };
+    ui.menu_button(type_label, |ui| {
+        for element_type in ElementType::all() {
             if ui
-                .add(egui::Button::new("Duplicate Element").shortcut_text(
-                    ui.ctx().format_shortcut(&egui::KeyboardShortcut::new(
-                        egui::Modifiers::COMMAND,
-                        egui::Key::D,
-                    )),
-                ))
+                .selectable_label(current_type == *element_type, element_type.name())
                 .clicked()
             {
-                commands::duplicate_selection(state, engine_handle);
-                should_close = true;
-            }
-
-            if ui
-                .add(egui::Button::new("Delete Element").shortcut_text("Del"))
-                .clicked()
-            {
-                commands::delete_selection(state, engine_handle);
-                should_close = true;
-            }
-            if ui.button("Quantize Selection").clicked() {
-                Self::quantize_selection(state, engine_handle);
-                ui.close();
-            }
-        } else {
-            // Context menu for empty track space
-            if ui.button("Add Empty Element").clicked() {
-                // Check if we're working with a selected cue
-                if let (Some(bank_id), Some(cue_id)) = (state.current_bank_id, state.current_cue_id)
-                {
-                    // Working with a selected cue
-                    if let Some(current_cue) = state.current_cue()
-                        && menu_state.track_index < current_cue.layers.len()
-                    {
-                        let layer = &current_cue.layers[menu_state.track_index];
-                        let layer_id = layer.id;
-                        let element_count = layer.elements.len();
-
-                        engine_handle.send(EngineMessage::AddElementToCue {
-                            bank_id,
-                            cue_id,
-                            layer_id,
-                            element_type: ElementType::Sequential,
-                            name: format!("Element {}", element_count + 1),
-                            start_time_samples: 0, // Start at beginning of timeline
-                            duration_samples: state.sample_rate as u64, // 1 second for visibility
-                        });
-                    }
+                for &element_id in &selected {
+                    engine.send(EngineMessage::SetElementTypeInCue {
+                        bank_id,
+                        cue_id,
+                        element_id,
+                        element_type: *element_type,
+                    });
                 }
-                should_close = true;
+                chosen = true;
             }
         }
-
-        should_close
+    });
+    if chosen {
+        return true;
     }
-
-    fn quantize_selection(state: &mut DawState, engine_handle: &mut AudioEngineHandle) {
-        if !state.snap_enabled || state.snap_interval_samples == 0 {
-            return;
-        }
-        let interval = state.snap_interval_samples;
-        // Move selected elements
-        if let (Some(bank_id), Some(cue_id)) = (state.current_bank_id, state.current_cue_id)
-            && let Some(cue) = state.current_cue()
-        {
-            for layer in &cue.layers {
-                for element in &layer.elements {
-                    if state.selection.selected_element_id == Some(element.id)
-                        || state.selection.selected_element_ids.contains(&element.id)
-                    {
-                        let snapped =
-                            snap_samples(element.start_time_samples as i64, interval, true) as u64;
-                        if snapped != element.start_time_samples {
-                            engine_handle.send(EngineMessage::MoveElementInCue {
-                                bank_id,
-                                cue_id,
-                                element_id: element.id,
-                                new_layer_id: layer.id,
-                                new_start_time_samples: snapped,
-                                new_duration_samples: element.duration_samples,
-                            });
-                        }
-                    }
-                    // Quantize clips inside selected elements or selected clip itself
-                    if state.selection.selected_clip_id.is_some()
-                        || state.selection.selected_element_id == Some(element.id)
-                        || state.selection.selected_element_ids.contains(&element.id)
-                    {
-                        for clip in &element.clips {
-                            if state.selection.selected_clip_id == Some(clip.id)
-                                || state.selection.selected_element_id == Some(element.id)
-                                || state.selection.selected_element_ids.contains(&element.id)
-                            {
-                                let new_offset = snap_samples(
-                                    clip.element_offset_samples as i64,
-                                    interval,
-                                    true,
-                                ) as u64;
-                                if new_offset != clip.element_offset_samples {
-                                    engine_handle.send(EngineMessage::MoveClip {
-                                        clip_id: clip.id,
-                                        new_element_offset_samples: new_offset,
-                                        new_element_id: element.id,
-                                    });
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
+    ui.separator();
+    let duplicate_shortcut = ui.ctx().format_shortcut(&egui::KeyboardShortcut::new(
+        egui::Modifiers::COMMAND,
+        egui::Key::D,
+    ));
+    let duplicate = egui::Button::new(if several {
+        "Duplicate Elements"
+    } else {
+        "Duplicate Element"
+    })
+    .shortcut_text(duplicate_shortcut);
+    if ui.add(duplicate).clicked() {
+        commands::duplicate_selection(state, engine);
+        return true;
     }
+    let delete = egui::Button::new(if several {
+        "Delete Elements"
+    } else {
+        "Delete Element"
+    })
+    .shortcut_text("Del");
+    if ui.add(delete).clicked() {
+        commands::delete_selection(state, engine);
+        return true;
+    }
+    let can_quantize = state.snap_enabled && state.snap_interval_samples > 0;
+    if ui
+        .add_enabled(can_quantize, egui::Button::new("Quantize to Grid"))
+        .on_disabled_hover_text("Turn Snap on to quantize")
+        .clicked()
+    {
+        quantize_selection(state, engine);
+        return true;
+    }
+    false
+}
 
-    pub fn open_at_position(state: &mut DawState, position: egui::Pos2, track_index: usize) {
-        state.interaction.context_menu = Some(ContextMenuState {
-            position,
-            track_index,
+/// A clip (selected when the menu opened).
+fn clip_menu(
+    state: &mut DawState,
+    engine: &mut AudioEngineHandle,
+    ui: &mut egui::Ui,
+    clip_id: u64,
+) -> bool {
+    let Some((element_id, gain_db)) = state
+        .current_cue()
+        .into_iter()
+        .flat_map(|c| c.layers.iter())
+        .flat_map(|l| l.elements.iter())
+        .find_map(|e| {
+            let clip = e.clips.iter().find(|c| c.id == clip_id)?;
+            Some((e.id, clip.gain_db))
+        })
+    else {
+        return true; // the clip is gone
+    };
+    if ui
+        .add(egui::Button::new("Delete Clip").shortcut_text("Del"))
+        .clicked()
+    {
+        commands::delete_selection(state, engine);
+        return true;
+    }
+    if ui
+        .add_enabled(gain_db != 0.0, egui::Button::new("Reset Gain to 0 dB"))
+        .clicked()
+    {
+        engine.send(EngineMessage::SetClipGain {
+            clip_id,
+            gain_db: 0.0,
         });
+        return true;
+    }
+    let silent = gain_db == f32::NEG_INFINITY;
+    if ui
+        .button(if silent { "Unsilence" } else { "Silence" })
+        .clicked()
+    {
+        let gain_db = if silent { 0.0 } else { f32::NEG_INFINITY };
+        engine.send(EngineMessage::SetClipGain { clip_id, gain_db });
+        return true;
+    }
+    ui.separator();
+    if ui.button("Select Its Element").clicked() {
+        crate::handlers::selection::SelectionHandler::select_element_with_modifiers(
+            state, element_id, false,
+        );
+        return true;
+    }
+    false
+}
+
+/// The time ruler.
+fn ruler_menu(
+    state: &mut DawState,
+    engine: &mut AudioEngineHandle,
+    ui: &mut egui::Ui,
+    time: u64,
+) -> bool {
+    if ui.button("Move Playhead Here").clicked() {
+        commands::move_playhead(state, engine, time);
+        return true;
+    }
+    ui.separator();
+    if ui.button("Set Loop Start Here").clicked() {
+        commands::set_loop_end(state, engine, LoopEnd::Start, time);
+        return true;
+    }
+    if ui.button("Set Loop End Here").clicked() {
+        commands::set_loop_end(state, engine, LoopEnd::End, time);
+        return true;
+    }
+    false
+}
+
+/// Snap the selected elements' starts, and their clips' offsets (or the selected clip's), to
+/// the grid.
+fn quantize_selection(state: &mut DawState, engine: &mut AudioEngineHandle) {
+    let interval = state.snap_interval_samples;
+    let (Some(bank_id), Some(cue_id)) = (state.current_bank_id, state.current_cue_id) else {
+        return;
+    };
+    let selected = commands::selected_elements(state);
+    let Some(cue) = state.current_cue() else {
+        return;
+    };
+    let snap = |t: u64| snap_samples(t as i64, interval, true) as u64;
+    for layer in &cue.layers {
+        for element in &layer.elements {
+            let element_selected = selected.contains(&element.id);
+            if element_selected {
+                let start = snap(element.start_time_samples);
+                if start != element.start_time_samples {
+                    engine.send(EngineMessage::MoveElementInCue {
+                        bank_id,
+                        cue_id,
+                        element_id: element.id,
+                        new_layer_id: layer.id,
+                        new_start_time_samples: start,
+                        new_duration_samples: element.duration_samples,
+                    });
+                }
+            }
+            for clip in &element.clips {
+                if element_selected || state.selection.selected_clip_id == Some(clip.id) {
+                    let offset = snap(clip.element_offset_samples);
+                    if offset != clip.element_offset_samples {
+                        engine.send(EngineMessage::MoveClip {
+                            clip_id: clip.id,
+                            new_element_offset_samples: offset,
+                            new_element_id: element.id,
+                        });
+                    }
+                }
+            }
+        }
     }
 }

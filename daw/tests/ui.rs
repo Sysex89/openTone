@@ -1026,3 +1026,179 @@ fn middle_dragging_pans_and_the_timeline_area_is_where_it_is_drawn() {
     harness.run_steps(2);
     assert_eq!(viewport(&harness).0, 100.0);
 }
+
+// ---------- Right-click menus ----------
+
+/// Screen position of timeline time `seconds`, `y` pixels into the first track.
+fn timeline_pos(harness: &Harness<'_, App>, seconds: f32, y: f32) -> egui::Pos2 {
+    let state = &harness.state().state;
+    let rect = state.viewport.timeline_rect;
+    let offset = state.viewport.view_offset_samples as f32 / SR as f32;
+    egui::pos2(
+        rect.min.x + (seconds - offset) * state.viewport.zoom,
+        rect.min.y + state.config.ruler_height + y,
+    )
+}
+
+fn right_click(harness: &mut Harness<'_, App>, pos: egui::Pos2) {
+    let button = |pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Secondary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    harness
+        .input_mut()
+        .events
+        .push(egui::Event::PointerMoved(pos));
+    harness.run_steps(1);
+    harness.input_mut().events.push(button(true));
+    harness.run_steps(1);
+    harness.input_mut().events.push(button(false));
+    harness.run_steps(2);
+}
+
+fn elements_on_first_track(harness: &Harness<'_, App>) -> Vec<(String, u64, u64)> {
+    let bank = harness.state().engine.session().get_bank(0).unwrap();
+    let mut elements: Vec<_> = bank.get_cue(0).unwrap().layers[0]
+        .elements
+        .iter()
+        .map(|e| (e.name.clone(), e.start_time_samples, e.duration_samples))
+        .collect();
+    elements.sort_by_key(|e| e.1);
+    elements
+}
+
+#[test]
+fn empty_track_space_gets_the_track_menu_even_with_an_element_selected() {
+    let mut harness = harness(app());
+    harness
+        .state_mut()
+        .engine
+        .send(EngineMessage::AddElementToCue {
+            bank_id: 0,
+            cue_id: 0,
+            layer_id: 0,
+            element_type: ElementType::Sequential,
+            name: "Later".into(),
+            start_time_samples: 5 * SR as u64,
+            duration_samples: SR as u64,
+        });
+    harness.state_mut().state.select_element(0);
+    harness.run_steps(2);
+
+    // At 3.33 s: snapped to the 100 ms grid, a second long.
+    let pos = timeline_pos(&harness, 3.33, 70.0);
+    right_click(&mut harness, pos);
+    assert!(
+        harness.query_by_label("Quantize to Grid").is_none(),
+        "not the element menu"
+    );
+    click(&mut harness, "Add Empty Element Here");
+    assert!(
+        harness.query_by_label("Add Empty Element Here").is_none(),
+        "closed"
+    );
+    let added = elements_on_first_track(&harness);
+    assert_eq!(
+        added[2],
+        (
+            "Element 4".into(),
+            3 * SR as u64 + SR as u64 * 3 / 10,
+            SR as u64
+        )
+    );
+
+    // At 4.62 s, short of the element at 5 s: it stops there.
+    let pos = timeline_pos(&harness, 4.62, 70.0);
+    right_click(&mut harness, pos);
+    click(&mut harness, "Add Empty Element Here");
+    let added = elements_on_first_track(&harness);
+    assert_eq!(
+        added[3].1..added[3].1 + added[3].2,
+        46 * SR as u64 / 10..5 * SR as u64
+    );
+
+    // Track entries are there too.
+    let pos = timeline_pos(&harness, 8.0, 70.0);
+    right_click(&mut harness, pos);
+    harness.get_by_label("Delete Track");
+    press(&mut harness, Modifiers::NONE, Key::Escape);
+    assert!(
+        harness.query_by_label("Delete Track").is_none(),
+        "Escape closes it"
+    );
+}
+
+#[test]
+fn an_element_menu_acts_on_the_selection_it_belongs_to() {
+    let mut harness = harness(app());
+    let state = &mut harness.state_mut().state;
+    SelectionHandler::select_element_with_modifiers(state, 0, false);
+    SelectionHandler::select_element_with_modifiers(state, 1, true);
+    harness.run_steps(2);
+    // Element 1 spans 1 s to 2 s; its lower half is below the clip lanes' labels.
+    let pos = timeline_pos(&harness, 1.5, 70.0);
+    right_click(&mut harness, pos);
+    harness.get_by_label("Type (2 elements)").click();
+    harness.run_steps(3);
+    click(&mut harness, "Round Robin");
+    for id in [0, 1] {
+        assert_eq!(element(&harness, id).element_type, ElementType::RoundRobin);
+    }
+    assert!(harness.query_by_label("Add Empty Element Here").is_none());
+}
+
+#[test]
+fn the_clip_menu_edits_the_clip() {
+    let mut harness = harness(app());
+    harness.state_mut().state.select_clip(1);
+    let pos = egui::pos2(500.0, 400.0);
+    daw::ui::context_menu::ContextMenu::open(
+        &mut harness.state_mut().state,
+        pos,
+        daw::state::MenuTarget::Clip { clip_id: 1 },
+    );
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Add Empty Element Here").is_none());
+    click(&mut harness, "Silence");
+    assert_eq!(element(&harness, 0).clips[1].gain, 0.0);
+
+    daw::ui::context_menu::ContextMenu::open(
+        &mut harness.state_mut().state,
+        pos,
+        daw::state::MenuTarget::Clip { clip_id: 1 },
+    );
+    harness.run_steps(2);
+    click(&mut harness, "Select Its Element");
+    assert_eq!(harness.state().state.selection.selected_element_id, Some(0));
+    assert_eq!(harness.state().state.selection.selected_clip_id, None);
+}
+
+#[test]
+fn the_ruler_menu_sets_the_loop_without_moving_the_playhead() {
+    let mut harness = harness(app());
+    let pos = timeline_pos(&harness, 2.0, -10.0); // on the ruler
+    right_click(&mut harness, pos);
+    assert_eq!(
+        harness.state().state.playhead_position,
+        0,
+        "a right-click does not seek"
+    );
+    click(&mut harness, "Set Loop Start Here");
+    let cue = |harness: &Harness<'_, App>| {
+        let bank = harness.state().engine.session().get_bank(0).unwrap();
+        let cue = bank.get_cue(0).unwrap();
+        (cue.loop_enabled, cue.loop_start, cue.loop_end)
+    };
+    assert_eq!(cue(&harness), (true, 2 * SR as u64, 6 * SR as u64));
+
+    let pos = timeline_pos(&harness, 3.0, -10.0);
+    right_click(&mut harness, pos);
+    click(&mut harness, "Set Loop End Here");
+    assert_eq!(cue(&harness), (true, 2 * SR as u64, 3 * SR as u64));
+
+    right_click(&mut harness, pos);
+    click(&mut harness, "Move Playhead Here");
+    assert_eq!(harness.state().state.playhead_position, 3 * SR as u64);
+}

@@ -150,11 +150,32 @@ pub struct ElementResizeState {
     pub original_duration_samples: u64,
 }
 
-/// Context menu state
+/// An open right-click menu: where it is and what was clicked.
 #[derive(Debug, Clone)]
 pub struct ContextMenuState {
     pub position: egui::Pos2,
-    pub track_index: usize,
+    pub target: MenuTarget,
+}
+
+/// What a right-click menu is for. Times are timeline positions in samples.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MenuTarget {
+    /// Empty space on a track.
+    Track {
+        layer_id: u64,
+        time: u64,
+    },
+    /// An element; the menu acts on the selection it belongs to.
+    Element {
+        element_id: u64,
+    },
+    Clip {
+        clip_id: u64,
+    },
+    /// The time ruler above the tracks.
+    Ruler {
+        time: u64,
+    },
 }
 
 impl DawState {

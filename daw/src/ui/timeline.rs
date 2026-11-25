@@ -1,7 +1,7 @@
 use crate::{
     AudioEngineHandle,
     handlers::{drag_drop::DragDropHandler, selection::SelectionHandler},
-    state::DawState,
+    state::{DawState, MenuTarget},
     ui::{context_menu::ContextMenu, timeline_navigation},
     utils::colors::*,
     utils::coordinates::*,
@@ -27,8 +27,9 @@ impl Timeline {
             0
         };
 
+        // The ruler, then the tracks (room for one when there are none, for its message).
         let timeline_height =
-            (state.config.track_height * layer_count as f32).max(state.config.track_height);
+            state.config.ruler_height + state.config.track_height * layer_count.max(1) as f32;
 
         // The timeline's area is allocated once, inside the drop zone, so drawing, the
         // wheel, panning and asset drops all use the same rectangle.
@@ -125,10 +126,16 @@ impl Timeline {
             egui::Sense::click_and_drag(),
         );
 
-        // Handle ruler clicks / drags for seeking and moving playhead (UI only; engine seek is triggered externally by caller after response)
-        if (ruler_response.drag_started()
-            || ruler_response.is_pointer_button_down_on()
-            || ruler_response.dragged())
+        // Press or drag with the primary button to move the playhead; right-click for the
+        // ruler's menu.
+        if ruler_response.clicked_by(egui::PointerButton::Secondary)
+            && let Some(pos) = ruler_response.interact_pointer_pos()
+        {
+            let time = time_at_x(state, timeline_rect, pos.x);
+            ContextMenu::open(state, pos, MenuTarget::Ruler { time });
+        }
+        if ruler_response.is_pointer_button_down_on()
+            && ui.input(|i| i.pointer.primary_down())
             && let Some(pos) = ruler_response.hover_pos()
         {
             let x_in_widget = pos.x - timeline_rect.min.x;
@@ -230,9 +237,12 @@ impl Timeline {
         };
 
         for (track_idx, track_data) in layers.into_iter().enumerate() {
-            let track_top = timeline_rect.min.y
-                + state.config.ruler_height
-                + track_idx as f32 * state.config.track_height;
+            let track_top = track_top_y(
+                track_idx,
+                timeline_rect,
+                state.config.ruler_height,
+                state.config.track_height,
+            );
 
             let track_rect = egui::Rect::from_min_size(
                 egui::pos2(timeline_rect.min.x, track_top),
@@ -256,7 +266,11 @@ impl Timeline {
             if track_response.clicked_by(egui::PointerButton::Secondary)
                 && let Some(click_pos) = track_response.interact_pointer_pos()
             {
-                ContextMenu::open_at_position(state, click_pos, track_idx);
+                let target = MenuTarget::Track {
+                    layer_id: track_data.id,
+                    time: time_at_x(state, timeline_rect, click_pos.x),
+                };
+                ContextMenu::open(state, click_pos, target);
             }
 
             // Draw elements and their clips
@@ -322,10 +336,11 @@ impl Timeline {
             if element_response.clicked_by(egui::PointerButton::Secondary)
                 && let Some(click_pos) = element_response.interact_pointer_pos()
             {
-                let track_idx =
-                    y_to_track_index(click_pos.y, timeline_rect, state.config.track_height);
                 SelectionHandler::select_element_for_menu(state, element.id);
-                ContextMenu::open_at_position(state, click_pos, track_idx);
+                let target = MenuTarget::Element {
+                    element_id: element.id,
+                };
+                ContextMenu::open(state, click_pos, target);
             }
 
             let element_color = if state.selection.selected_element_id == Some(element.id) {
@@ -453,6 +468,11 @@ impl Timeline {
 
             if clip_response.is_pointer_button_down_on() {
                 SelectionHandler::select_clip(state, clip.id);
+            }
+            if clip_response.clicked_by(egui::PointerButton::Secondary)
+                && let Some(click_pos) = clip_response.interact_pointer_pos()
+            {
+                ContextMenu::open(state, click_pos, MenuTarget::Clip { clip_id: clip.id });
             }
 
             if clip_response.drag_started_by(egui::PointerButton::Primary) {
@@ -847,3 +867,13 @@ impl Timeline {
 }
 
 // Note: Seek message now emitted from parent caller after reading playhead change
+
+/// The timeline position (in samples) under screen coordinate `x`.
+fn time_at_x(state: &DawState, timeline_rect: egui::Rect, x: f32) -> u64 {
+    let offset = pixels_to_samples(
+        x - timeline_rect.min.x,
+        state.viewport.zoom,
+        state.sample_rate,
+    );
+    (state.viewport.view_offset_samples + offset).max(0) as u64
+}

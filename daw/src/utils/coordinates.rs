@@ -12,14 +12,26 @@ pub struct TimelineView {
     pub sample_rate: u32,
 }
 
-/// Calculate track index from Y coordinate
-pub fn y_to_track_index(y: f32, timeline_rect: egui::Rect, track_height: f32) -> usize {
-    ((y - timeline_rect.top()) / track_height).floor() as usize
+/// The track under `y`. Tracks start below the ruler; a `y` on the ruler counts as the
+/// first track.
+pub fn y_to_track_index(
+    y: f32,
+    timeline_rect: egui::Rect,
+    ruler_height: f32,
+    track_height: f32,
+) -> usize {
+    // A negative float cast to usize saturates at 0.
+    ((y - timeline_rect.top() - ruler_height) / track_height).floor() as usize
 }
 
-/// Calculate track top Y coordinate
-pub fn track_top_y(track_index: usize, timeline_rect: egui::Rect, track_height: f32) -> f32 {
-    timeline_rect.min.y + track_index as f32 * track_height
+/// The top edge of a track, below the ruler.
+pub fn track_top_y(
+    track_index: usize,
+    timeline_rect: egui::Rect,
+    ruler_height: f32,
+    track_height: f32,
+) -> f32 {
+    timeline_rect.min.y + ruler_height + track_index as f32 * track_height
 }
 
 /// Calculate clip rectangle based on time and track position
@@ -181,4 +193,21 @@ pub fn snap_samples(pos: i64, interval: u64, enabled: bool) -> i64 {
     let interval_i = interval as i64;
     let snapped = ((pos + interval_i / 2) / interval_i) * interval_i; // round to nearest
     snapped.max(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tracks_start_below_the_ruler() {
+        let rect = egui::Rect::from_min_size(egui::pos2(0.0, 100.0), egui::vec2(500.0, 300.0));
+        let (ruler, track) = (25.0, 80.0);
+        assert_eq!(track_top_y(1, rect, ruler, track), 205.0);
+        // The whole of each track maps to it, down to its last pixel.
+        assert_eq!(y_to_track_index(126.0, rect, ruler, track), 0);
+        assert_eq!(y_to_track_index(204.0, rect, ruler, track), 0);
+        assert_eq!(y_to_track_index(205.0, rect, ruler, track), 1);
+        assert_eq!(y_to_track_index(110.0, rect, ruler, track), 0, "the ruler");
+    }
 }

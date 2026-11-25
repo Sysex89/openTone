@@ -1,4 +1,6 @@
-use crate::{AudioEngineHandle, state::DawState, utils::name_field::name_field};
+use crate::{
+    AudioEngineHandle, handlers::commands, state::DawState, utils::name_field::name_field,
+};
 use eframe::egui;
 use runtime::EngineMessage;
 
@@ -121,54 +123,11 @@ impl LayerMixer {
             Some(TrackEdit::Move {
                 layer_id,
                 new_index,
-            }) => engine_handle.send(EngineMessage::MoveLayer {
-                bank_id,
-                cue_id,
-                layer_id,
-                new_index,
-            }),
+            }) => commands::move_track(state, engine_handle, layer_id, new_index),
             Some(TrackEdit::Delete { layer_id }) => {
-                forget_selection_in(state, layer_id);
-                engine_handle.send(EngineMessage::DeleteLayer {
-                    bank_id,
-                    cue_id,
-                    layer_id,
-                });
+                commands::delete_track(state, engine_handle, layer_id)
             }
             None => {}
         }
-    }
-}
-
-/// Drop whatever selection points into a layer about to be deleted.
-fn forget_selection_in(state: &mut DawState, layer_id: u64) {
-    let Some(layer) = state
-        .current_cue()
-        .and_then(|c| c.layers.iter().find(|l| l.id == layer_id))
-    else {
-        return;
-    };
-    let element_ids: Vec<u64> = layer.elements.iter().map(|e| e.id).collect();
-    let clip_ids: Vec<u64> = layer
-        .elements
-        .iter()
-        .flat_map(|e| e.clips.iter().map(|c| c.id))
-        .collect();
-    let selection = &mut state.selection;
-    if selection
-        .selected_clip_id
-        .is_some_and(|id| clip_ids.contains(&id))
-    {
-        selection.selected_clip_id = None;
-    }
-    for element_id in element_ids {
-        if selection.selected_element_id == Some(element_id) {
-            selection.selected_element_id = None;
-        }
-        selection.selected_element_ids.remove(&element_id);
-    }
-    // Keep a multi-selection consistent: its primary must be one of its members.
-    if selection.selected_element_id.is_none() {
-        selection.selected_element_id = selection.selected_element_ids.iter().next().copied();
     }
 }

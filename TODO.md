@@ -21,7 +21,6 @@ a behavior); an element holds *clips* (placed audio).
 ## Next
 
 - [ ] **Waveforms in clips.** Clips are drawn as filled rectangles with a name.
-- [ ] **"Add Empty Element" at the click position**, snapped. It is placed at time 0.
 - [ ] **Relink missing audio.** Keep clips whose file is missing as placeholders and offer
       "locate file…". They are dropped on load, with only a count in the status bar.
 - [ ] **Drop files from the file manager** into the asset list or straight onto a track.

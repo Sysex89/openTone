@@ -1,6 +1,7 @@
 //! Editor actions reached both from buttons and menus and from keyboard shortcuts.
 
-use crate::{AudioEngineHandle, state::DawState};
+use crate::utils::coordinates::snap_samples;
+use crate::{AudioEngineHandle, ElementType, state::DawState};
 use runtime::EngineMessage;
 
 /// Start playback, or pause it if it is running.
@@ -77,4 +78,151 @@ pub fn duplicate_selection(state: &DawState, engine: &mut AudioEngineHandle) {
             element_id,
         });
     }
+}
+
+/// Move a track to position `new_index` in the current cue.
+pub fn move_track(
+    state: &DawState,
+    engine: &mut AudioEngineHandle,
+    layer_id: u64,
+    new_index: usize,
+) {
+    if let (Some(bank_id), Some(cue_id)) = (state.current_bank_id, state.current_cue_id) {
+        engine.send(EngineMessage::MoveLayer {
+            bank_id,
+            cue_id,
+            layer_id,
+            new_index,
+        });
+    }
+}
+
+/// Delete a track of the current cue with its elements, dropping any selection inside it.
+pub fn delete_track(state: &mut DawState, engine: &mut AudioEngineHandle, layer_id: u64) {
+    let (Some(bank_id), Some(cue_id)) = (state.current_bank_id, state.current_cue_id) else {
+        return;
+    };
+    forget_selection_in(state, layer_id);
+    engine.send(EngineMessage::DeleteLayer {
+        bank_id,
+        cue_id,
+        layer_id,
+    });
+}
+
+/// Drop whatever selection points into a layer about to be deleted.
+fn forget_selection_in(state: &mut DawState, layer_id: u64) {
+    let Some(layer) = state
+        .current_cue()
+        .and_then(|c| c.layers.iter().find(|l| l.id == layer_id))
+    else {
+        return;
+    };
+    let element_ids: Vec<u64> = layer.elements.iter().map(|e| e.id).collect();
+    let clip_ids: Vec<u64> = layer
+        .elements
+        .iter()
+        .flat_map(|e| e.clips.iter().map(|c| c.id))
+        .collect();
+    let selection = &mut state.selection;
+    if selection
+        .selected_clip_id
+        .is_some_and(|id| clip_ids.contains(&id))
+    {
+        selection.selected_clip_id = None;
+    }
+    for element_id in element_ids {
+        if selection.selected_element_id == Some(element_id) {
+            selection.selected_element_id = None;
+        }
+        selection.selected_element_ids.remove(&element_id);
+    }
+    // Keep a multi-selection consistent: its primary must be one of its members.
+    if selection.selected_element_id.is_none() {
+        selection.selected_element_id = selection.selected_element_ids.iter().next().copied();
+    }
+}
+
+/// Add an empty element to a track at `time`, snapped to the grid unless that would put it
+/// inside an element. It lasts a second, or less if the next element starts sooner.
+pub fn add_empty_element(
+    state: &DawState,
+    engine: &mut AudioEngineHandle,
+    layer_id: u64,
+    time: u64,
+) {
+    let (Some(bank_id), Some(cue_id)) = (state.current_bank_id, state.current_cue_id) else {
+        return;
+    };
+    let Some(layer) = state
+        .current_cue()
+        .and_then(|c| c.layers.iter().find(|l| l.id == layer_id))
+    else {
+        return;
+    };
+    let inside = |t: u64| {
+        layer
+            .elements
+            .iter()
+            .any(|e| (e.start_time_samples..e.start_time_samples + e.duration_samples).contains(&t))
+    };
+    let snapped = snap_samples(time as i64, state.snap_interval_samples, state.snap_enabled) as u64;
+    let start = if inside(snapped) { time } else { snapped };
+    let one_second = state.sample_rate as u64;
+    let next_start = layer
+        .elements
+        .iter()
+        .map(|e| e.start_time_samples)
+        .filter(|&s| s > start)
+        .min();
+    let duration = next_start.map_or(one_second, |next| (next - start).min(one_second));
+    engine.send(EngineMessage::AddElementToCue {
+        bank_id,
+        cue_id,
+        layer_id,
+        element_type: ElementType::Sequential,
+        name: format!("Element {}", layer.elements.len() + 1),
+        start_time_samples: start,
+        duration_samples: duration.max(1),
+    });
+}
+
+/// Move the playhead to `time`.
+pub fn move_playhead(state: &mut DawState, engine: &mut AudioEngineHandle, time: u64) {
+    state.playhead_position = time;
+    engine.send(EngineMessage::Seek(time));
+}
+
+/// Which end of the loop range to set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoopEnd {
+    Start,
+    End,
+}
+
+/// Put one end of the loop at `time` (snapped) and turn the loop on. If the other end is on
+/// the wrong side, it moves to make a four-second loop.
+pub fn set_loop_end(state: &mut DawState, engine: &mut AudioEngineHandle, end: LoopEnd, time: u64) {
+    let time = snap_samples(time as i64, state.snap_interval_samples, state.snap_enabled) as u64;
+    let four_seconds = 4 * state.sample_rate as u64;
+    match end {
+        LoopEnd::Start => {
+            state.loop_start = time;
+            if state.loop_end <= time {
+                state.loop_end = time + four_seconds;
+            }
+        }
+        LoopEnd::End => {
+            state.loop_end = time;
+            if state.loop_start >= time {
+                state.loop_start = time.saturating_sub(four_seconds);
+            }
+        }
+    }
+    state.loop_enabled = true;
+    engine.send(EngineMessage::SetLoopEnabled { enabled: true });
+    engine.send(EngineMessage::SetLoopRange {
+        start: state.loop_start,
+        end: state.loop_end,
+    });
 }

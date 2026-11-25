@@ -165,8 +165,13 @@ impl DragDropHandler {
             return;
         }
 
-        let track_idx = y_to_track_index(drop_pos.y, timeline_rect, state.config.track_height)
-            .min(layers.len() - 1);
+        let track_idx = y_to_track_index(
+            drop_pos.y,
+            timeline_rect,
+            state.config.ruler_height,
+            state.config.track_height,
+        )
+        .min(layers.len() - 1);
         let layer = &layers[track_idx];
         let target = layer.elements.iter().find(|e| {
             start_samples >= e.start_time_samples
@@ -197,8 +202,12 @@ impl DragDropHandler {
     ) {
         if let Some(drag_state) = &state.interaction.dragging_clip {
             let new_clip_pos = new_pos - drag_state.offset;
-            let new_track_idx =
-                y_to_track_index(new_clip_pos.y, timeline_rect, state.config.track_height);
+            let new_track_idx = y_to_track_index(
+                new_clip_pos.y,
+                timeline_rect,
+                state.config.ruler_height,
+                state.config.track_height,
+            );
 
             // Get the current layers from cue
             let layers = if let Some(current_cue) = state.current_cue() {
@@ -275,8 +284,12 @@ impl DragDropHandler {
     ) {
         if let Some(drag_state) = &state.interaction.dragging_element {
             let new_element_pos = new_pos - drag_state.offset;
-            let new_track_idx =
-                y_to_track_index(new_element_pos.y, timeline_rect, state.config.track_height);
+            let new_track_idx = y_to_track_index(
+                new_element_pos.y,
+                timeline_rect,
+                state.config.ruler_height,
+                state.config.track_height,
+            );
 
             let x_pos = new_element_pos.x - timeline_rect.left();
             let raw_start = state.viewport.view_offset_samples

@@ -4,6 +4,7 @@ use crate::element::Element;
 pub type LayerId = u64;
 
 /// Represents a layer within a cue for organizing related elements
+#[derive(Clone, Debug)]
 pub struct Layer {
     pub id: LayerId,
     pub name: String,
@@ -56,20 +57,6 @@ impl Layer {
         self.elements.iter_mut().find(|e| e.id == element_id)
     }
 
-    /// Reset all elements in the layer
-    pub fn reset(&mut self) {
-        for element in &mut self.elements {
-            element.reset();
-        }
-    }
-
-    /// Seek all elements to a position
-    pub fn seek(&mut self, position_samples: u64) {
-        for element in &mut self.elements {
-            element.reset_to_position(position_samples);
-        }
-    }
-
     /// Calculate the total duration of the layer
     pub fn duration_samples(&self) -> u64 {
         self.elements
@@ -90,22 +77,13 @@ impl Layer {
         true
     }
 
-    /// Apply pan law to stereo output
-    pub fn apply_pan(&self, left: f32, right: f32) -> (f32, f32) {
-        // Simple linear pan law
-        // TODO: Implement constant power pan law for better results
-        let left_gain = if self.pan <= 0.0 { 1.0 } else { 1.0 - self.pan };
-
-        let right_gain = if self.pan >= 0.0 {
-            1.0
-        } else {
-            1.0 + self.pan // pan is negative, so this reduces gain
-        };
-
-        (
-            left * left_gain * self.volume,
-            right * right_gain * self.volume,
-        )
+    /// Left/right output gains from volume and pan. Pan is a balance control: the centre
+    /// leaves both sides at full volume and panning turns the opposite side down.
+    pub fn gains(&self) -> [f32; 2] {
+        let pan = self.pan.clamp(-1.0, 1.0);
+        let left = if pan <= 0.0 { 1.0 } else { 1.0 - pan };
+        let right = if pan >= 0.0 { 1.0 } else { 1.0 + pan };
+        [left * self.volume, right * self.volume]
     }
 }
 

@@ -1,14 +1,15 @@
+use crate::ui::status_panel::finish_project_load;
 use crate::{
     AudioEngineHandle,
     state::{DawState, PendingDrop, PendingDropStage},
 };
-use runtime::ElementType;
-use runtime::engine::{EngineMessage, UIEvent};
+use runtime::{ElementType, EngineMessage, UIEvent};
 
 /// Handle events from the audio engine
 pub fn handle_engine_events(state: &mut DawState, engine_handle: &mut AudioEngineHandle) {
     let mut session_changed = false;
-    while let Some(event) = engine_handle.receiver.pop() {
+    let events: Vec<UIEvent> = engine_handle.poll_events().collect();
+    for event in events {
         match event {
             UIEvent::UpdatePlayhead(position) => {
                 state.playhead_position = position;
@@ -23,16 +24,15 @@ pub fn handle_engine_events(state: &mut DawState, engine_handle: &mut AudioEngin
             UIEvent::BankLoaded(_) | UIEvent::BankUnloaded(_) => {
                 // Bank info will be updated via SessionUpdated event
             }
-            UIEvent::VolumeUpdate { clips, .. } => {
-                state.clip_volumes = clips;
+            UIEvent::ClipLoadFailed { path, error } => {
+                state.status_message = Some(format!("Could not load {path}: {error}"));
             }
         }
     }
     if session_changed {
         advance_pending_drops(state, engine_handle);
     }
-    // Free anything the audio thread has finished with (e.g. a replaced session).
-    engine_handle.collect_garbage();
+    finish_project_load(state, engine_handle);
 }
 
 /// Move queued asset drops forward now that the engine may have created their layer/element.
@@ -75,15 +75,7 @@ fn advance_pending_drops(state: &mut DawState, engine_handle: &mut AudioEngineHa
                     state.pending_drops.push(drop);
                     continue;
                 };
-                if let Err(e) = engine_handle.load_clip(
-                    drop.bank_id,
-                    drop.cue_id,
-                    element.id,
-                    &drop.asset_path,
-                    0,
-                ) {
-                    state.status_message = Some(format!("Could not load {}: {e}", drop.asset_path));
-                }
+                engine_handle.load_clip(drop.bank_id, drop.cue_id, element.id, &drop.asset_path, 0);
             }
         }
     }

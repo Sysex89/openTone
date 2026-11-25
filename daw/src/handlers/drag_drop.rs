@@ -10,12 +10,12 @@ use crate::{
     },
 };
 use eframe::egui;
-use runtime::engine::EngineMessage;
+use runtime::EngineMessage;
 use std::path::Path;
 
 /// Length of a WAV file in samples at `target_sample_rate`, read from its header.
 fn probe_wav_duration_samples(path: &str, target_sample_rate: u32) -> Option<u64> {
-    let info = runtime::asset_manager::probe_wav(Path::new(path)).ok()?;
+    let info = runtime::assets::probe_wav(Path::new(path)).ok()?;
     let seconds = info.frames as f64 / info.sample_rate.max(1) as f64;
     Some((seconds * target_sample_rate as f64).round() as u64)
 }
@@ -176,11 +176,7 @@ impl DragDropHandler {
         if let Some(element) = target {
             let element_offset = start_samples - element.start_time_samples;
             let element_id = element.id;
-            if let Err(e) =
-                engine_handle.load_clip(bank_id, cue_id, element_id, asset_id, element_offset)
-            {
-                state.status_message = Some(format!("Could not load {asset_id}: {e}"));
-            }
+            engine_handle.load_clip(bank_id, cue_id, element_id, asset_id, element_offset);
         } else {
             let layer_id = layer.id;
             pending.stage = PendingDropStage::AwaitElement {

@@ -4,26 +4,15 @@ use crate::layer::Layer;
 /// Unique identifier for a cue
 pub type CueId = u64;
 
-/// Current playback state of a cue
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum PlaybackState {
-    Stopped,
-    Playing,
-    Paused,
-    Stopping, // Fading out
-    Starting, // Fading in
-}
-
-/// Represents a complete triggerable audio event
+/// A complete triggerable audio event: layers of elements on one timeline, with an optional
+/// loop range. This is the editable model; the transport (playhead, playing) belongs to the
+/// engine.
+#[derive(Clone, Debug)]
 pub struct Cue {
     pub id: CueId,
     pub name: String,
     pub layers: Vec<Layer>,
     pub trigger_params: TriggerParameters,
-
-    // Runtime state
-    pub playback_state: PlaybackState,
-    pub playhead: u64, // Position in samples
     pub sample_rate: u32,
     pub loop_enabled: bool,
     pub loop_start: u64,
@@ -43,8 +32,6 @@ impl Cue {
             name,
             layers: Vec::new(),
             trigger_params: TriggerParameters::default(),
-            playback_state: PlaybackState::Stopped,
-            playhead: 0,
             sample_rate,
             loop_enabled: false,
             loop_start: 0,
@@ -52,49 +39,6 @@ impl Cue {
             layer_id_counter: 0,
             element_id_counter: 0,
             clip_id_counter: 0,
-        }
-    }
-
-    /// Play the cue from the beginning
-    pub fn play(&mut self) {
-        self.playhead = 0;
-        self.playback_state = PlaybackState::Playing;
-        self.reset_all_elements();
-    }
-
-    /// Resume playback from current position
-    pub fn resume(&mut self) {
-        if self.playback_state == PlaybackState::Paused {
-            self.playback_state = PlaybackState::Playing;
-        }
-    }
-
-    /// Pause playback
-    pub fn pause(&mut self) {
-        if self.playback_state == PlaybackState::Playing {
-            self.playback_state = PlaybackState::Paused;
-        }
-    }
-
-    /// Stop playback and reset
-    pub fn stop(&mut self) {
-        self.playback_state = PlaybackState::Stopped;
-        self.playhead = 0;
-        self.reset_all_elements();
-    }
-
-    /// Seek to a specific position
-    pub fn seek(&mut self, position_samples: u64) {
-        self.playhead = position_samples;
-        for layer in &mut self.layers {
-            layer.seek(position_samples);
-        }
-    }
-
-    /// Reset all elements in all layers
-    fn reset_all_elements(&mut self) {
-        for layer in &mut self.layers {
-            layer.reset();
         }
     }
 
@@ -151,16 +95,5 @@ impl Cue {
             .map(|layer| layer.duration_samples())
             .max()
             .unwrap_or(0)
-    }
-
-    /// Check if the cue is currently playing
-    pub fn is_playing(&self) -> bool {
-        self.playback_state == PlaybackState::Playing
-    }
-
-    /// Check if the cue has finished playing
-    pub fn is_finished(&self) -> bool {
-        let duration = self.duration_samples();
-        duration > 0 && self.playhead >= duration && !self.trigger_params.loop_settings.is_looping
     }
 }

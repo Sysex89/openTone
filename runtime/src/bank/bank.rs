@@ -19,6 +19,7 @@ pub enum LoadPriority {
 }
 
 /// A bank is a collection of related cues
+#[derive(Clone, Debug)]
 pub struct Bank {
     pub id: BankId,
     pub name: String,

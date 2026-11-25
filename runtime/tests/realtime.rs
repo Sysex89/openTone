@@ -1,0 +1,329 @@
+//! The audio thread must never allocate or free memory: either can block on a lock inside
+//! the allocator and make the output glitch. This test counts every allocator call made while
+//! the engine renders, across a session that exercises every edit, behavior and transport path.
+
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
+use std::sync::Arc;
+
+use runtime::{
+    AudioData, AudioEngine, AudioEngineHandle, Clip, ElementType, EngineMessage, LoadPriority,
+    create_engine,
+};
+use serde_json::json;
+
+struct CountingAllocator;
+
+thread_local! {
+    /// Set while this thread is "the audio thread".
+    static ARMED: Cell<bool> = const { Cell::new(false) };
+    static CALLS: Cell<usize> = const { Cell::new(0) };
+}
+
+fn note() {
+    let _ = ARMED.try_with(|armed| {
+        if armed.get() {
+            let _ = CALLS.try_with(|c| c.set(c.get() + 1));
+        }
+    });
+}
+
+unsafe impl GlobalAlloc for CountingAllocator {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        note();
+        unsafe { System.alloc(layout) }
+    }
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        note();
+        unsafe { System.alloc_zeroed(layout) }
+    }
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        note();
+        unsafe { System.dealloc(ptr, layout) }
+    }
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        note();
+        unsafe { System.realloc(ptr, layout, new_size) }
+    }
+}
+
+#[global_allocator]
+static ALLOCATOR: CountingAllocator = CountingAllocator;
+
+/// Allocator calls made by `f` on this thread.
+fn allocations_in(f: impl FnOnce()) -> usize {
+    CALLS.with(|c| c.set(0));
+    ARMED.with(|a| a.set(true));
+    f();
+    ARMED.with(|a| a.set(false));
+    CALLS.with(|c| c.get())
+}
+
+const SR: u32 = 48_000;
+
+struct Rig {
+    handle: AudioEngineHandle,
+    engine: AudioEngine,
+    buf: Vec<f32>,
+    allocations: usize,
+    blocks: usize,
+}
+
+impl Rig {
+    fn send(&mut self, m: EngineMessage) {
+        self.handle.send(m);
+    }
+
+    /// Render `n` blocks of `frames` frames, counting allocations inside the engine only.
+    fn render(&mut self, n: usize, frames: usize) {
+        self.buf.resize(frames * 2, 0.0);
+        for _ in 0..n {
+            self.handle.poll_events().for_each(drop);
+            let (engine, buf) = (&mut self.engine, &mut self.buf);
+            self.allocations += allocations_in(|| engine.process_block(buf));
+            self.blocks += 1;
+        }
+    }
+
+    fn element(&mut self, layer_id: u64, element_type: ElementType, start: u64, dur: u64) {
+        self.send(EngineMessage::AddElementToCue {
+            bank_id: 0,
+            cue_id: 0,
+            layer_id,
+            element_type,
+            name: format!("{element_type:?}"),
+            start_time_samples: start,
+            duration_samples: dur,
+        });
+    }
+
+    fn clip(&mut self, element_id: u64, value: f32, frames: usize, offset: u64) {
+        let channels = if value > 0.5 { 2 } else { 1 };
+        let data = AudioData::new("c", "c.wav", SR, vec![vec![value; frames]; channels]).unwrap();
+        self.send(EngineMessage::AddClip {
+            bank_id: 0,
+            cue_id: 0,
+            element_id,
+            clip: Clip::new(Arc::new(data), offset),
+        });
+    }
+}
+
+#[test]
+fn the_counter_sees_allocations() {
+    let calls = allocations_in(|| drop(std::hint::black_box(vec![1u8; 64])));
+    assert_eq!(calls, 2, "one allocation and one free");
+}
+
+#[test]
+fn the_audio_thread_never_allocates() {
+    let (handle, engine) = create_engine(SR, 2);
+    let mut rig = Rig {
+        handle,
+        engine,
+        buf: Vec::new(),
+        allocations: 0,
+        blocks: 0,
+    };
+
+    // Two layers with every element type, overlapping clips, mono and stereo audio.
+    for _ in 0..2 {
+        rig.send(EngineMessage::AddLayerToCue {
+            bank_id: 0,
+            cue_id: 0,
+        });
+    }
+    let types = [
+        ElementType::Sequential,
+        ElementType::RoundRobin,
+        ElementType::Random,
+        ElementType::Conditional,
+        ElementType::Crossfade,
+    ];
+    for (i, t) in types.iter().enumerate() {
+        rig.element((i % 2) as u64, *t, i as u64 * 700, 1500);
+    }
+    for element in 0..types.len() as u64 {
+        for k in 0..3 {
+            rig.clip(element, 0.1 * (k + 1) as f32, 900 + 250 * k, 37 * k as u64);
+        }
+    }
+    let conditional = json!({
+        "strategy": "Weighted",
+        "default_clip": 0,
+        "rules": [
+            {"target_clip": 1, "weight": 2.0, "predicate": {"kind": "RandomChance", "probability": 0.5}},
+            {"target_clip": 2, "predicate": {"kind": "LoopCountModulo", "modulo": 2, "equals": 1}},
+            {"target_clip": 0, "predicate": {"kind": "PlayheadRange", "start": 2100, "end": 2900}}
+        ]
+    });
+    // Behavior parameters are set when sessions are built; exercise them through one.
+    let mut session = rig.handle.session().clone();
+    for element in session
+        .get_bank_mut(0)
+        .unwrap()
+        .get_cue_mut(0)
+        .unwrap()
+        .layers
+        .iter_mut()
+        .flat_map(|l| l.elements.iter_mut())
+    {
+        match element.element_type {
+            ElementType::Conditional => element.set_behavior_params(Some(conditional.clone())),
+            ElementType::Crossfade => {
+                element.set_behavior_params(Some(json!({"curve": "EqualPower"})))
+            }
+            _ => {}
+        }
+    }
+    rig.handle.replace_session(session, Some((0, 0)));
+
+    // Loop range not a multiple of any block size used: wraps land mid-block.
+    rig.send(EngineMessage::SetLoopEnabled { enabled: true });
+    rig.send(EngineMessage::SetLoopRange {
+        start: 300,
+        end: 3_777,
+    });
+    rig.send(EngineMessage::Play);
+    for frames in [64, 256, 512, 1000, 4096, 9000] {
+        rig.render(20, frames);
+    }
+
+    // Edits while playing.
+    rig.send(EngineMessage::SetLayerMix {
+        bank_id: 0,
+        cue_id: 0,
+        layer_id: 0,
+        volume: 0.3,
+        pan: -0.5,
+        mute: false,
+        solo: false,
+    });
+    rig.render(5, 512);
+    rig.send(EngineMessage::SetLayerMix {
+        bank_id: 0,
+        cue_id: 0,
+        layer_id: 1,
+        volume: 1.0,
+        pan: 0.0,
+        mute: false,
+        solo: true,
+    });
+    rig.render(5, 512);
+    rig.send(EngineMessage::MoveElementInCue {
+        bank_id: 0,
+        cue_id: 0,
+        element_id: 0,
+        new_layer_id: 1,
+        new_start_time_samples: 100,
+        new_duration_samples: 3000,
+    });
+    rig.render(5, 512);
+    rig.send(EngineMessage::DuplicateElementInCue {
+        bank_id: 0,
+        cue_id: 0,
+        element_id: 2,
+    });
+    rig.render(5, 512);
+    let first_clip = rig
+        .handle
+        .session()
+        .get_bank(0)
+        .unwrap()
+        .get_cue(0)
+        .unwrap()
+        .layers[0]
+        .elements[0]
+        .clips[0]
+        .id;
+    rig.send(EngineMessage::MoveClip {
+        clip_id: first_clip,
+        new_element_offset_samples: 10,
+        new_element_id: 3,
+    });
+    rig.render(5, 512);
+    rig.send(EngineMessage::DeleteClip(first_clip));
+    rig.send(EngineMessage::DeleteElementInCue {
+        bank_id: 0,
+        cue_id: 0,
+        element_id: 4,
+    });
+    rig.send(EngineMessage::SetElementTypeInCue {
+        bank_id: 0,
+        cue_id: 0,
+        element_id: 1,
+        element_type: ElementType::Random,
+    });
+    rig.render(5, 512);
+
+    // A burst of edits between two blocks (more graphs than may be in flight).
+    for i in 0..50 {
+        rig.send(EngineMessage::MoveElementInCue {
+            bank_id: 0,
+            cue_id: 0,
+            element_id: 1,
+            new_layer_id: 0,
+            new_start_time_samples: i * 10,
+            new_duration_samples: 2000,
+        });
+    }
+    rig.render(20, 256);
+
+    // Transport.
+    rig.send(EngineMessage::Seek(2_000));
+    rig.render(5, 512);
+    rig.send(EngineMessage::Pause);
+    rig.render(3, 512);
+    rig.send(EngineMessage::Play);
+    rig.render(3, 512);
+    rig.send(EngineMessage::SetLoopEnabled { enabled: false });
+    rig.render(10, 512);
+    rig.send(EngineMessage::Stop);
+    rig.send(EngineMessage::Play);
+    rig.render(5, 512);
+
+    // Switching cues, deleting the active cue, replacing the whole session.
+    rig.send(EngineMessage::CreateCue {
+        bank_id: 0,
+        name: "other".into(),
+    });
+    rig.send(EngineMessage::SelectCue {
+        bank_id: 0,
+        cue_id: 1,
+    });
+    rig.send(EngineMessage::Play);
+    rig.render(5, 512);
+    rig.send(EngineMessage::SelectCue {
+        bank_id: 0,
+        cue_id: 0,
+    });
+    rig.send(EngineMessage::Play);
+    rig.render(5, 512);
+    rig.send(EngineMessage::DeleteCue {
+        bank_id: 0,
+        cue_id: 1,
+    });
+    rig.send(EngineMessage::CreateBank {
+        name: "B".into(),
+        load_priority: LoadPriority::OnDemand,
+    });
+    rig.render(5, 512);
+    rig.send(EngineMessage::DeleteCue {
+        bank_id: 0,
+        cue_id: 0,
+    });
+    rig.render(5, 512);
+    rig.send(EngineMessage::NewProject {
+        name: "new".into(),
+        sample_rate: None,
+    });
+    rig.send(EngineMessage::Play);
+    rig.render(5, 512);
+
+    assert!(rig.blocks > 150);
+    assert_eq!(
+        rig.allocations, 0,
+        "the audio thread allocated or freed memory {} times",
+        rig.allocations
+    );
+}

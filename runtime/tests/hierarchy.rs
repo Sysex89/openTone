@@ -1,47 +1,10 @@
-use runtime::asset_manager::SharedClipData;
+//! The editable model: sessions, banks, cues, layers, elements.
+
 use runtime::bank::bank::{Bank, LoadPriority};
-use runtime::cue::cue::{Cue, PlaybackState};
-use runtime::element::element::{Element, ElementType, SoundClip};
+use runtime::cue::cue::Cue;
+use runtime::element::element::{Element, ElementType};
 use runtime::layer::layer::Layer;
-use runtime::session::session::Session; // adjust path if re-exported differently
-use runtime::sound::{SoundFormat, SoundSource};
-use serde_json::json;
-
-// ---------- Helpers ----------
-
-fn make_shared(len: usize, sample_rate: u32, channels: usize) -> SharedClipData {
-    let format = SoundFormat {
-        sample_rate,
-        channels: channels as u16,
-        bits_per_sample: 16,
-    };
-    let source = SoundSource::new(
-        "dummy.wav".into(),
-        format.clone(),
-        true,
-        "dummy.wav".into(),
-        len as u64,
-        vec![],
-    );
-    let resampler_input = vec![vec![0.0; len]; channels];
-    SharedClipData {
-        source,
-        resampler_input,
-    }
-}
-
-fn make_clip(id: u64, element_id: u64, shared: &SharedClipData, offset: u64) -> SoundClip {
-    let sr = shared.source.get_format().sample_rate;
-    SoundClip::new(
-        id,
-        element_id,
-        format!("asset_{id}"),
-        std::sync::Arc::new(shared.clone()),
-        offset,
-        sr,
-    )
-    .unwrap()
-}
+use runtime::session::session::Session;
 
 // ---------- Session & Bank ----------
 
@@ -104,97 +67,4 @@ fn cue_duration_propagates_from_layers() {
     layer2.add_element(el2);
     cue.add_layer(layer2);
     assert_eq!(cue.duration_samples(), 1500);
-}
-
-// ---------- Cue playback state transitions ----------
-
-#[test]
-fn cue_playback_state_cycle() {
-    let mut cue = Cue::new(300, "SFX".into(), 48_000);
-    assert_eq!(cue.playback_state, PlaybackState::Stopped);
-    cue.play();
-    assert_eq!(cue.playback_state, PlaybackState::Playing);
-    cue.pause();
-    assert_eq!(cue.playback_state, PlaybackState::Paused);
-    cue.resume();
-    assert_eq!(cue.playback_state, PlaybackState::Playing);
-    cue.stop();
-    assert_eq!(cue.playback_state, PlaybackState::Stopped);
-    assert_eq!(cue.playhead, 0);
-}
-
-// ---------- Layer seek propagates to elements ----------
-
-#[test]
-fn layer_seek_updates_elements() {
-    let mut layer = Layer::new(10, "Layer".into());
-    let el = Element::new(55, layer.id, ElementType::Sequential, "El".into(), 0, 500);
-    layer.add_element(el);
-    layer.seek(250);
-    let el_ref = layer.get_element(55).unwrap();
-    assert_eq!(el_ref.last_playhead, 250);
-}
-
-// ---------- Element loop advancement (Sequential & RoundRobin) ----------
-
-#[test]
-fn element_loop_advancement_sequential_and_round_robin() {
-    let shared = make_shared(100, 48_000, 1);
-    // Sequential
-    let mut el_seq = Element::new(1, 0, ElementType::Sequential, "Seq".into(), 0, 100); // duration 100
-    for i in 0..3 {
-        el_seq.add_clip(make_clip(i, el_seq.id, &shared, 0));
-    }
-    // simulate loops directly (element only evaluates loops while active; helper provided)
-    assert_eq!(el_seq.current_index, 0);
-    el_seq.advance_loop_for_test(); // loop 1
-    assert_eq!(el_seq.current_index, 1);
-    el_seq.advance_loop_for_test(); // loop 2
-    assert_eq!(el_seq.current_index, 2);
-    el_seq.advance_loop_for_test(); // loop 3 (should hold)
-    assert_eq!(el_seq.current_index, 2, "Sequential should hold last clip");
-
-    // RoundRobin
-    let mut el_rr = Element::new(2, 0, ElementType::RoundRobin, "RR".into(), 0, 100);
-    for i in 0..3 {
-        el_rr.add_clip(make_clip(i, el_rr.id, &shared, 0));
-    }
-    assert_eq!(el_rr.current_index, 0);
-    el_rr.advance_loop_for_test(); // loop 1 -> index 1
-    assert_eq!(el_rr.current_index, 1);
-    el_rr.advance_loop_for_test(); // loop 2 -> index 2
-    assert_eq!(el_rr.current_index, 2);
-    el_rr.advance_loop_for_test(); // loop 3 -> wrap -> index 0
-    assert_eq!(
-        el_rr.current_index, 0,
-        "RoundRobin should wrap to first clip"
-    );
-}
-
-// ---------- Element conditional evaluation ----------
-
-#[test]
-fn element_conditional_first_match() {
-    let shared = make_shared(100, 48_000, 1);
-    let mut el = Element::new(90, 0, ElementType::Conditional, "Cond".into(), 0, 400);
-    for i in 0..3 {
-        el.add_clip(make_clip(i, el.id, &shared, 0));
-    }
-    let params = json!({
-        "strategy": "FirstMatch",
-        "default_clip": 0,
-        "rules": [
-            {"target_clip": 2, "priority": 0, "predicate": {"kind":"PlayheadRange", "start":0, "end":200}},
-            {"target_clip": 1, "priority": 1, "predicate": {"kind":"Always"}}
-        ]
-    });
-    el.compile_conditional_from_params(&params);
-    el.prepare_mix_set(150); // within first rule range
-    assert_eq!(el.active_mix_len, 1);
-    assert_eq!(
-        el.active_mix[0].0 as usize, 2,
-        "First match rule should select clip 2"
-    );
-    el.prepare_mix_set(250); // outside first rule, should pick second rule (clip 1)
-    assert_eq!(el.active_mix[0].0 as usize, 1);
 }

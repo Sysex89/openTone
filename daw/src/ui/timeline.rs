@@ -177,9 +177,7 @@ impl Timeline {
                 + pixels_to_samples(x_in_widget, state.viewport.zoom, state.sample_rate);
             if new_playhead_samples >= 0 {
                 state.playhead_position = new_playhead_samples as u64;
-                engine_handle.send(runtime::engine::EngineMessage::Seek(
-                    state.playhead_position,
-                ));
+                engine_handle.send(runtime::EngineMessage::Seek(state.playhead_position));
             }
         }
 
@@ -820,7 +818,7 @@ impl Timeline {
                 }
             }
             if changed {
-                engine_handle.send(runtime::engine::EngineMessage::SetLoopRange {
+                engine_handle.send(runtime::EngineMessage::SetLoopRange {
                     start: state.loop_start,
                     end: state.loop_end,
                 });

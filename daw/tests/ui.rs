@@ -1202,3 +1202,77 @@ fn the_ruler_menu_sets_the_loop_without_moving_the_playhead() {
     click(&mut harness, "Move Playhead Here");
     assert_eq!(harness.state().state.playhead_position, 3 * SR as u64);
 }
+
+// ---------- Files dropped from the file manager ----------
+
+fn write_wav(path: &std::path::Path) {
+    let spec = hound::WavSpec {
+        channels: 1,
+        sample_rate: SR,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let mut writer = hound::WavWriter::create(path, spec).unwrap();
+    writer.write_sample(0i16).unwrap();
+    writer.finalize().unwrap();
+}
+
+#[test]
+fn files_and_folders_dropped_on_the_window_are_imported() {
+    let dir = temp_dir("dropped");
+    let loose = dir.join("cello.wav");
+    write_wav(&loose);
+    let not_audio = dir.join("notes.mp3");
+    std::fs::write(&not_audio, b"ID3 not something the engine decodes").unwrap();
+    let folder = dir.join("takes");
+    std::fs::create_dir_all(folder.join("old")).unwrap();
+    for wav in [
+        folder.join("b.WAV"),
+        folder.join("a.wav"),
+        folder.join("old/c.wav"),
+    ] {
+        write_wav(&wav);
+    }
+    std::fs::write(folder.join("readme.txt"), b"passed over").unwrap();
+
+    let mut harness = harness(app());
+    let drop = |harness: &mut Harness<'_, App>, paths: &[&std::path::Path]| {
+        harness
+            .input_mut()
+            .dropped_files
+            .extend(paths.iter().map(|p| egui::DroppedFile {
+                path: Some(p.to_path_buf()),
+                ..Default::default()
+            }));
+        harness.run_steps(2);
+    };
+    drop(&mut harness, &[&loose, &not_audio, &folder]);
+    let listed: Vec<String> = harness
+        .state()
+        .state
+        .imported_assets
+        .iter()
+        .map(|p| p.strip_prefix(&*dir.to_string_lossy()).unwrap().to_string())
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            "/cello.wav",
+            "/takes/a.wav",
+            "/takes/b.WAV",
+            "/takes/old/c.wav"
+        ]
+    );
+    assert_eq!(
+        harness.state().state.status_message.as_deref(),
+        Some("Imported 4 file(s); 1 not WAV audio this can play: notes.mp3")
+    );
+
+    drop(&mut harness, &[&loose]);
+    assert_eq!(harness.state().state.imported_assets.len(), 4);
+    assert_eq!(
+        harness.state().state.status_message.as_deref(),
+        Some("1 already in Assets")
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -27,10 +27,20 @@ fn load_app_icon() -> Option<IconData> {
 fn main() -> eframe::Result<()> {
     let engine_handle = runtime::start_audio_engine();
 
+    #[allow(unused_mut)] // only changed on Linux
     let mut native_options = eframe::NativeOptions::default();
     if let Some(icon) = load_app_icon() {
         // Configure icon using viewport builder API.
         native_options.viewport = eframe::egui::ViewportBuilder::default().with_icon(icon);
+    }
+
+    // Files dropped from the file manager only arrive through X11 (see `platform::X11_ENV`).
+    #[cfg(target_os = "linux")]
+    if daw::platform::x11_requested() {
+        native_options.event_loop_builder = Some(Box::new(|builder| {
+            use winit::platform::x11::EventLoopBuilderExtX11;
+            builder.with_x11();
+        }));
     }
 
     eframe::run_native(

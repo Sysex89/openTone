@@ -23,8 +23,9 @@ a behavior); an element holds *clips* (placed audio).
 - [ ] **Waveforms in clips.** Clips are drawn as filled rectangles with a name.
 - [ ] **Relink missing audio.** Keep clips whose file is missing as placeholders and offer
       "locate file…". They are dropped on load, with only a count in the status bar.
-- [ ] **Drop files from the file manager** into the asset list or straight onto a track.
-      Import goes through a dialog only.
+- [ ] **Drop files from the file manager straight onto a track.** Files dropped on the
+      window go into Assets; placing them on a track needs the drop position, which the
+      windowing library (winit 0.30) does not report on any platform.
 - [ ] **Remove assets from the list**, and mark the ones no clip uses.
 - [ ] **Copy and paste elements across cues.** Duplicate works within a cue only.
 - [ ] **Track headers beside the lanes**, holding mute/solo/volume/pan and the track name.

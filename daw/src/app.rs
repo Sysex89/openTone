@@ -45,6 +45,7 @@ pub fn draw_ui(state: &mut DawState, engine_handle: &mut AudioEngineHandle, ctx:
     // Handle events from the audio engine
     handle_engine_events(state, engine_handle);
     unsaved_prompt::intercept_close(state, engine_handle, ctx);
+    AssetBrowser::accept_dropped_files(state, ctx);
     update_window_title(state, ctx);
     // While "save changes?" is open, keys belong to it.
     if state.unsaved_prompt.is_none() {

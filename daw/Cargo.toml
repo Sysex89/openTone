@@ -15,3 +15,7 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 hound = "3"
 [dev-dependencies]
 egui_kittest = "=0.32.1"
+
+# For `with_x11` (see `platform::X11_ENV`); the same winit eframe uses.
+[target.'cfg(target_os = "linux")'.dependencies]
+winit = { version = "0.30", default-features = false, features = ["x11"] }

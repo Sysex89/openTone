@@ -25,6 +25,14 @@ cargo test --workspace         # run the tests
 
 The editor also runs without an audio device; playback is then silent.
 
+WAV files and folders can be dropped onto the editor's window from a file manager to add
+them to Assets. On a Wayland session that needs the editor to run through XWayland, since
+the windowing library has no Wayland drag and drop:
+
+```sh
+OPENTONE_X11=1 cargo run --bin daw
+```
+
 ## Playing an export
 
 "Export Runtime" in the editor writes an `.otex` file and, beside it, a `<name>_assets`

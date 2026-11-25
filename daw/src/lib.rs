@@ -4,6 +4,7 @@ pub use runtime::{AudioEngineHandle, ElementType, EngineMessage, LayerInfo};
 // Core application modules
 pub mod app;
 pub mod config;
+pub mod platform;
 pub mod state;
 
 // UI component modules

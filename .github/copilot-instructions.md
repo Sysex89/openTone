@@ -34,6 +34,8 @@ Timeline view (`ui/timeline_navigation.rs`, state in `ViewportState`): vertical 
 
 Selection: `DawState.current_bank_id/current_cue_id`. When the UI selects a cue it sends `SelectCue`. `DawState::update_session` keeps a still-valid UI selection, otherwise adopts `SessionInfo::active_cue`; loop settings always mirror the selected cue.
 
+Files dropped from the file manager (`raw.dropped_files`) go through `asset_browser::import_paths` (folders add their `.wav` files), like the Import dialog. winit 0.30 reports no drop position, and no drops at all on Wayland: `OPENTONE_X11=1` runs the editor through XWayland (`platform.rs`, `main.rs`).
+
 Asset drops: onto an element → `load_clip` into it (loads in the background; failures arrive as `UIEvent::ClipLoadFailed`). Onto empty space → `AddElementToCue` (and `AddLayerToCue` if needed) and a `PendingDrop` that loads the clip once a `SessionUpdated` shows the new element (IDs are engine-assigned; never predict them).
 
 Project IO lives in `daw/src/project_util.rs` (`build_project_from_state`, `build_bank_project`, `build_session_from_project`) and `daw/src/ui/status_panel.rs`. Loading parses the file on the UI thread, builds the session on a background thread with `AudioEngineHandle::loader()`, and hands it over with `replace_session`. A bank file (`.rgxbank`) is a project file holding one bank; importing one builds its session the same way and adds its banks with `AddBank`. Save writes to `Session::project_path` when it is known; Save As always asks.

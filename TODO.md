@@ -10,9 +10,6 @@ a behavior); an element holds *clips* (placed audio).
 
 - [ ] **Audition assets.** A play button per asset in the asset list, so a file can be
       heard before it is placed. Needs a second playback path in the engine.
-- [ ] **Timeline navigation.** Horizontal scroll (Shift+wheel, two-finger), zoom-to-fit,
-      and follow-playhead during playback. The wheel only zooms and panning needs a
-      middle-button drag.
 - [ ] **A dragged clip stretches its element.** Dragging a clip moves it inside its
       element as now. Once the clip is pulled past the element's edge by more than a
       "magnet" distance, that edge of the element extends to keep the clip inside. Below

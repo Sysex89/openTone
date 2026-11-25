@@ -15,6 +15,7 @@ pub mod ui {
     pub mod layer_mixer;
     pub mod status_panel;
     pub mod timeline;
+    pub mod timeline_navigation;
     pub mod transport_controls;
     pub mod unsaved_prompt;
 }

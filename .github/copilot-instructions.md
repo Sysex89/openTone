@@ -30,6 +30,8 @@ Names the engine owns (elements, layers) are edited with `utils::name_field::nam
 
 One frame is `daw::app::draw_ui`; `daw/tests/ui.rs` drives it without a window (egui_kittest), clicking controls by label and checking the engine's session. Extend it when adding controls.
 
+Timeline view (`ui/timeline_navigation.rs`, state in `ViewportState`): vertical wheel/touchpad movement, Ctrl+wheel and pinch zoom around the pointer (`exp(delta * WHEEL_ZOOM_PER_POINT)`, ~10% per 40-point notch); horizontal movement (egui turns Shift+wheel into it) and middle-drag scroll. `zoom_to_fit` fits the cue's content; `follow_playhead` turns the page only when the playhead moves out of view from a visible position, so zooming or scrolling away is never undone. `Timeline::show` allocates the timeline rectangle once, inside the asset drop zone; drawing, input and drops all use it.
+
 Selection: `DawState.current_bank_id/current_cue_id`. When the UI selects a cue it sends `SelectCue`. `DawState::update_session` keeps a still-valid UI selection, otherwise adopts `SessionInfo::active_cue`; loop settings always mirror the selected cue.
 
 Asset drops: onto an element → `load_clip` into it (loads in the background; failures arrive as `UIEvent::ClipLoadFailed`). Onto empty space → `AddElementToCue` (and `AddLayerToCue` if needed) and a `PendingDrop` that loads the clip once a `SessionUpdated` shows the new element (IDs are engine-assigned; never predict them).

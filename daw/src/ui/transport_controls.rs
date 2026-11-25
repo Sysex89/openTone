@@ -1,4 +1,4 @@
-use crate::{AudioEngineHandle, handlers::commands, state::DawState};
+use crate::{AudioEngineHandle, handlers::commands, state::DawState, ui::timeline_navigation};
 use eframe::egui;
 use runtime::EngineMessage;
 
@@ -66,6 +66,18 @@ impl TransportControls {
             if ui.add(stop_btn).clicked() {
                 engine_handle.send(EngineMessage::Stop);
             }
+
+            ui.separator();
+
+            if ui
+                .button("Fit")
+                .on_hover_text("Zoom to show the whole cue")
+                .clicked()
+            {
+                timeline_navigation::zoom_to_fit(state);
+            }
+            ui.toggle_value(&mut state.viewport.follow_playhead, "Follow")
+                .on_hover_text("Turn the page when the playhead leaves the view");
 
             ui.separator();
 

@@ -804,3 +804,225 @@ fn tracks_are_renamed_reordered_and_deleted() {
     assert_eq!(tracks(&harness), ["Layer 0", "Drums", "Layer 2"]);
     assert_eq!(element_names(&harness), ["Conditional", "Crossfade"]);
 }
+
+// ---------- Timeline navigation ----------
+
+fn viewport(harness: &Harness<'_, App>) -> (f32, i64) {
+    let v = &harness.state().state.viewport;
+    (v.zoom, v.view_offset_samples)
+}
+
+/// Move the pointer `x` pixels into the timeline (on the first track) and turn the wheel.
+fn wheel(harness: &mut Harness<'_, App>, x: f32, unit: egui::MouseWheelUnit, delta: egui::Vec2) {
+    wheel_with(harness, x, unit, delta, Modifiers::NONE);
+}
+
+fn wheel_with(
+    harness: &mut Harness<'_, App>,
+    x: f32,
+    unit: egui::MouseWheelUnit,
+    delta: egui::Vec2,
+    modifiers: Modifiers,
+) {
+    let rect = harness.state().state.viewport.timeline_rect;
+    let pos = egui::pos2(rect.min.x + x, rect.min.y + 30.0);
+    harness
+        .input_mut()
+        .events
+        .push(egui::Event::PointerMoved(pos));
+    harness.run_steps(1);
+    harness.input_mut().modifiers = modifiers;
+    harness.input_mut().events.push(egui::Event::MouseWheel {
+        unit,
+        delta,
+        modifiers,
+    });
+    harness.run_steps(1);
+    harness.input_mut().modifiers = Modifiers::NONE;
+    harness.run_steps(1);
+}
+
+#[test]
+fn the_wheel_zooms_a_step_at_a_time_around_the_pointer() {
+    let mut harness = harness(app());
+    harness.state_mut().state.viewport.view_offset_samples = SR as i64;
+    harness.run_steps(1);
+    // 300 px in: 3 s past the 1 s offset at 100 px/s. Over element 1 (1 s to 2 s)? No: 4 s.
+    let time_at = |harness: &Harness<'_, App>, x: f32| {
+        let (zoom, offset) = viewport(harness);
+        offset as f32 + x * SR as f32 / zoom
+    };
+    let before = time_at(&harness, 300.0);
+    wheel(
+        &mut harness,
+        300.0,
+        egui::MouseWheelUnit::Line,
+        egui::vec2(0.0, 1.0),
+    );
+    let (zoom, _) = viewport(&harness);
+    assert!(
+        (zoom - 100.0 * 0.1f32.exp()).abs() < 0.01,
+        "one notch zooms in ~10%: {zoom}"
+    );
+    assert!((time_at(&harness, 300.0) - before).abs() < 2.0 * SR as f32 / zoom);
+    wheel(
+        &mut harness,
+        300.0,
+        egui::MouseWheelUnit::Line,
+        egui::vec2(0.0, -1.0),
+    );
+    assert!((viewport(&harness).0 - 100.0).abs() < 0.01, "and back out");
+
+    // Over an element too (element 1 spans 1 s to 2 s: 0 to 100 px here).
+    wheel(
+        &mut harness,
+        50.0,
+        egui::MouseWheelUnit::Line,
+        egui::vec2(0.0, 1.0),
+    );
+    assert!(viewport(&harness).0 > 105.0);
+    // Ctrl+wheel and pinching zoom as well.
+    let zoom = viewport(&harness).0;
+    wheel_with(
+        &mut harness,
+        300.0,
+        egui::MouseWheelUnit::Line,
+        egui::vec2(0.0, 1.0),
+        Modifiers::COMMAND,
+    );
+    let ctrl_zoom = viewport(&harness).0;
+    assert!(
+        ctrl_zoom > zoom && ctrl_zoom < zoom * 1.5,
+        "{zoom} -> {ctrl_zoom}"
+    );
+}
+
+#[test]
+fn shift_wheel_and_sideways_swipes_scroll_through_time() {
+    let mut harness = harness(app());
+    // Shift+wheel down: later in time by one notch (40 points at 100 px/s).
+    wheel_with(
+        &mut harness,
+        300.0,
+        egui::MouseWheelUnit::Line,
+        egui::vec2(0.0, -1.0),
+        Modifiers::SHIFT,
+    );
+    assert_eq!(viewport(&harness), (100.0, 40 * SR as i64 / 100));
+    // A two-finger swipe to the left: later by 30 points, without zooming.
+    wheel(
+        &mut harness,
+        300.0,
+        egui::MouseWheelUnit::Point,
+        egui::vec2(-30.0, 0.0),
+    );
+    assert_eq!(viewport(&harness), (100.0, 70 * SR as i64 / 100));
+    // Not before the start.
+    wheel(
+        &mut harness,
+        300.0,
+        egui::MouseWheelUnit::Point,
+        egui::vec2(500.0, 0.0),
+    );
+    assert_eq!(viewport(&harness), (100.0, 0));
+}
+
+#[test]
+fn fit_shows_the_whole_cue() {
+    let mut harness = harness(app());
+    harness.state_mut().state.viewport.view_offset_samples = 10 * SR as i64;
+    click(&mut harness, "Fit");
+    let width = harness.state().state.viewport.timeline_rect.width();
+    let (zoom, offset) = viewport(&harness);
+    assert_eq!(offset, 0);
+    // The elements end at 2 s; that lands 95% of the way across.
+    assert!(
+        (2.0 * zoom - 0.95 * width).abs() < 0.5,
+        "{zoom} px/s in {width} px"
+    );
+}
+
+#[test]
+fn the_view_follows_the_playhead_out_of_view_but_not_back() {
+    let mut harness = harness(app());
+    let width = harness.state().state.viewport.timeline_rect.width();
+    let visible_samples = (width / 100.0 * SR as f32) as u64;
+    let move_playhead = |harness: &mut Harness<'_, App>, position: u64| {
+        harness.state_mut().state.playhead_position = position;
+        harness.run_steps(1);
+    };
+    move_playhead(&mut harness, SR as u64 / 2);
+    move_playhead(&mut harness, visible_samples + SR as u64);
+    let offset = viewport(&harness).1;
+    let expected = (visible_samples + SR as u64) as i64 - (0.1 * width / 100.0 * SR as f32) as i64;
+    assert!(
+        (offset - expected).abs() <= SR as i64 / 100,
+        "{offset} vs {expected}"
+    );
+
+    // A wrap back to the start turns the page back.
+    move_playhead(&mut harness, 0);
+    assert_eq!(viewport(&harness).1, 0);
+
+    // Scrolled away by hand, the view stays where it was put.
+    harness.state_mut().state.viewport.view_offset_samples = 100 * SR as i64;
+    move_playhead(&mut harness, SR as u64);
+    move_playhead(&mut harness, 2 * SR as u64);
+    assert_eq!(viewport(&harness).1, 100 * SR as i64);
+
+    // Following off: the playhead leaves the view and the view stays.
+    harness.state_mut().state.viewport.view_offset_samples = 0;
+    move_playhead(&mut harness, SR as u64);
+    click(&mut harness, "Follow");
+    assert!(!harness.state().state.viewport.follow_playhead);
+    move_playhead(&mut harness, visible_samples + SR as u64);
+    assert_eq!(viewport(&harness).1, 0);
+}
+
+#[test]
+fn middle_dragging_pans_and_the_timeline_area_is_where_it_is_drawn() {
+    let mut harness = harness(app());
+    harness.state_mut().state.viewport.view_offset_samples = SR as i64;
+    harness.run_steps(1);
+    let rect = harness.state().state.viewport.timeline_rect;
+    let start = egui::pos2(rect.min.x + 400.0, rect.min.y + 30.0);
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Middle,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    harness
+        .input_mut()
+        .events
+        .extend([egui::Event::PointerMoved(start), button(start, true)]);
+    harness.run_steps(1);
+    // Drag 50 px to the right: the view moves 0.5 s earlier.
+    for step in 1..=5 {
+        let pos = start + egui::vec2(10.0 * step as f32, 0.0);
+        harness
+            .input_mut()
+            .events
+            .push(egui::Event::PointerMoved(pos));
+        harness.run_steps(1);
+    }
+    harness
+        .input_mut()
+        .events
+        .push(button(start + egui::vec2(50.0, 0.0), false));
+    harness.run_steps(1);
+    assert_eq!(viewport(&harness), (100.0, SR as i64 / 2));
+
+    // The wheel just below the drawn timeline does nothing (it used to act there instead).
+    let below = egui::pos2(rect.min.x + 300.0, rect.max.y + 40.0);
+    harness.input_mut().events.extend([
+        egui::Event::PointerMoved(below),
+        egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: egui::vec2(0.0, 1.0),
+            modifiers: Modifiers::NONE,
+        },
+    ]);
+    harness.run_steps(2);
+    assert_eq!(viewport(&harness).0, 100.0);
+}

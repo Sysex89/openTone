@@ -2,7 +2,7 @@ use crate::{
     AudioEngineHandle,
     handlers::{drag_drop::DragDropHandler, selection::SelectionHandler},
     state::DawState,
-    ui::context_menu::ContextMenu,
+    ui::{context_menu::ContextMenu, timeline_navigation},
     utils::colors::*,
     utils::coordinates::*,
     utils::time_format::*,
@@ -30,15 +30,15 @@ impl Timeline {
         let timeline_height =
             (state.config.track_height * layer_count as f32).max(state.config.track_height);
 
-        let (timeline_rect, _) = ui.allocate_exact_size(
-            egui::Vec2::new(ui.available_width(), timeline_height),
-            egui::Sense::click(),
-        );
-
+        // The timeline's area is allocated once, inside the drop zone, so drawing, the
+        // wheel, panning and asset drops all use the same rectangle.
         let timeline_frame = egui::Frame::default().inner_margin(0.0);
         let (response, dropped_payload) =
             ui.dnd_drop_zone::<Arc<String>, ()>(timeline_frame, |ui| {
-                Self::draw_timeline_content(state, engine_handle, ui, timeline_rect);
+                let size = egui::Vec2::new(ui.available_width(), timeline_height);
+                let (timeline_rect, background) =
+                    ui.allocate_exact_size(size, egui::Sense::hover());
+                Self::draw_timeline_content(state, engine_handle, ui, timeline_rect, &background);
             });
 
         // Handle dropped assets
@@ -62,9 +62,8 @@ impl Timeline {
         engine_handle: &mut AudioEngineHandle,
         ui: &mut egui::Ui,
         timeline_rect: egui::Rect,
+        inner_response: &egui::Response,
     ) {
-        let inner_response = ui.allocate_response(timeline_rect.size(), egui::Sense::hover());
-
         // Draw background
         ui.painter()
             .rect_filled(timeline_rect, 0.0, state.theme.timeline_bg);
@@ -75,8 +74,11 @@ impl Timeline {
                 .rect_filled(timeline_rect, 0.0, state.theme.dnd_hover_overlay);
         }
 
-        // Handle zoom and pan
-        Self::handle_zoom_and_pan(state, ui, &inner_response, timeline_rect);
+        // Move the view: follow the playhead, then wheel/touchpad scrolling and zooming.
+        state.viewport.timeline_rect = timeline_rect;
+        timeline_navigation::follow_playhead(state);
+        timeline_navigation::handle_scroll_and_zoom(state, ui, inner_response);
+        timeline_navigation::handle_middle_drag(state, ui, inner_response);
 
         // Draw time ruler
         Self::draw_time_ruler(state, engine_handle, ui, timeline_rect);
@@ -104,49 +106,6 @@ impl Timeline {
         // Draw loop range if enabled
         Self::draw_loop_region(state, ui, timeline_rect);
         Self::handle_loop_interaction(state, engine_handle, ui, timeline_rect);
-    }
-
-    fn handle_zoom_and_pan(
-        state: &mut DawState,
-        ui: &mut egui::Ui,
-        response: &egui::Response,
-        timeline_rect: egui::Rect,
-    ) {
-        if response.hovered() {
-            let scroll_delta = ui.input(|i| i.raw_scroll_delta);
-            if scroll_delta.y != 0.0 {
-                // Zoom logic
-                let old_zoom = state.viewport.zoom;
-                let zoom_factor = 1.0 - scroll_delta.y * 0.1;
-                state.viewport.zoom = (state.viewport.zoom * zoom_factor)
-                    .clamp(state.config.min_zoom, state.config.max_zoom);
-
-                // Zoom towards cursor
-                if let Some(mouse_pos) = response.hover_pos() {
-                    let mouse_x_in_widget = mouse_pos.x - timeline_rect.min.x;
-                    let samples_under_mouse = state.viewport.view_offset_samples
-                        + pixels_to_samples(mouse_x_in_widget, old_zoom, state.sample_rate);
-                    state.viewport.view_offset_samples = samples_under_mouse
-                        - pixels_to_samples(
-                            mouse_x_in_widget,
-                            state.viewport.zoom,
-                            state.sample_rate,
-                        );
-                }
-            }
-        }
-
-        // Middle mouse drag for panning
-        if response.dragged_by(egui::PointerButton::Middle) {
-            let samples_per_pixel = state.sample_rate as f32 / state.viewport.zoom;
-            state.viewport.view_offset_samples -=
-                (response.drag_delta().x * samples_per_pixel) as i64;
-        }
-
-        // Clamp view offset
-        if state.viewport.view_offset_samples < 0 {
-            state.viewport.view_offset_samples = 0;
-        }
     }
 
     fn draw_time_ruler(

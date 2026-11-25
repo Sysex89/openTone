@@ -98,6 +98,12 @@ pub enum PendingDropStage {
 pub struct ViewportState {
     pub zoom: f32, // pixels per second
     pub view_offset_samples: i64,
+    /// Where the timeline was last drawn (its width is the visible span).
+    pub timeline_rect: egui::Rect,
+    /// Turn the page when the playhead moves out of view.
+    pub follow_playhead: bool,
+    /// The playhead position the view last saw, to tell when it moves.
+    pub last_playhead: u64,
 }
 
 /// Selection and focus state
@@ -169,6 +175,9 @@ impl DawState {
             viewport: ViewportState {
                 zoom: 100.0,
                 view_offset_samples: 0,
+                timeline_rect: egui::Rect::NOTHING,
+                follow_playhead: true,
+                last_playhead: 0,
             },
             selection: SelectionState {
                 selected_clip_id: None,

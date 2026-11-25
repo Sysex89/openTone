@@ -73,7 +73,7 @@ Clip time math: absolute clip start = `element.start_time_samples + clip.element
 - Linux needs ALSA headers: `libasound2-dev` + `pkg-config`.
 - Build workspace: `cargo build`; tests: `cargo test --workspace` (CI runs both).
 - Run DAW: `cargo run --bin daw` (use `--release` for audio performance).
-- Lints/format: `cargo clippy` / `cargo fmt`.
+- Lints/format: `cargo fmt --all` and `cargo clippy --workspace --all-targets -- -D warnings`. Both must be clean; CI enforces them.
 
 On Windows the egui window hides the console in release via `#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]`.
 

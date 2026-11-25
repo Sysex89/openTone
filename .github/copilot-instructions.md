@@ -6,7 +6,7 @@ Concise, project-specific guidance for AI assistants working in this repo. Focus
 Rust cargo workspace (root `Cargo.toml`) with 3 crates (plus `xtask` for CI):
 - `runtime/`: real-time audio engine (cpal + ringbuf + rubato). Embeddable; provides `start_audio_engine()`, message-based control and `load_export()` for runtime exports. Depends on `file_format` for the export model.
 - `daw/`: egui/eframe desktop authoring tool driving the engine by sending `EngineMessage`s and reacting to `UIEvent`s.
-- `file_format/`: editable project format (`.rgxproj`, JSON, versioned with migrations) and the runtime export (`.otex`: a magic/version header then postcard; `export::bundle` copies the audio into `<name>_assets` beside it) plus export diagnostics. Sample positions in an export are at its `sample_rate`; `runtime/src/export.rs` rescales them to the engine rate.
+- `file_format/`: editable project format (`.rgxproj`, JSON, versioned with migrations) and the runtime export (`.otex`: a magic/version header then postcard, which is not self-describing, so any change to the export model needs a new major `CURRENT_EXPORT_VERSION`; names of banks, cues, layers and elements are kept unless `include_debug_names` is off; `export::bundle` copies the audio into `<name>_assets` beside it) plus export diagnostics. Sample positions in an export are at its `sample_rate`; `runtime/src/export.rs` rescales them to the engine rate.
 
 Always keep the audio thread real-time safe: no disk IO, no blocking, no allocating or freeing memory. `runtime/tests/realtime.rs` enforces this with a counting allocator; extend its scenario when you add an engine path.
 

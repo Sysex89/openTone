@@ -36,6 +36,8 @@ pub struct RuntimeCue {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RuntimeLayer {
+    /// The track name, if the export keeps names.
+    pub name: Option<String>,
     pub elements: Vec<RuntimeElement>,
     pub volume: f32,
     /// -1 (left) to 1 (right).
@@ -47,6 +49,8 @@ pub struct RuntimeLayer {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RuntimeElement {
     pub key: ElementKey,
+    /// The element's name, if the export keeps names.
+    pub name: Option<String>,
     pub behavior: RuntimePlaybackMode,
     /// Position of the element on the cue's timeline.
     pub start_samples: u64,

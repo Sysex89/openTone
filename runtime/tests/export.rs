@@ -150,6 +150,17 @@ fn an_export_loads_and_plays_after_being_moved() {
     let cue = loaded.cue("Music", "Theme");
     assert_eq!(cue, Some((0, 0)));
     assert_eq!(loaded.first_cue, cue);
+    // Track and element names come through; an unnamed track gets a numbered one.
+    let theme = loaded.session.get_bank(0).unwrap().get_cue(0).unwrap();
+    let names: Vec<(&str, Vec<&str>)> = theme
+        .layers
+        .iter()
+        .map(|l| {
+            let elements = l.elements.iter().map(|e| e.name.as_str()).collect();
+            (l.name.as_str(), elements)
+        })
+        .collect();
+    assert_eq!(names, [("Low", vec!["Late"]), ("Layer 1", vec!["Choice"])]);
     handle.replace_session(loaded.session, cue);
     handle.send(EngineMessage::Play);
 

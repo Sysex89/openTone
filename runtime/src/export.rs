@@ -106,7 +106,11 @@ pub fn session_from_export(
             cue.loop_end = scale(export_cue.loop_end);
             for (layer_index, export_layer) in export_cue.layers.iter().enumerate() {
                 let layer_id = cue.next_layer_id();
-                let mut layer = Layer::new(layer_id, format!("Layer {layer_index}"));
+                let layer_name = export_layer
+                    .name
+                    .clone()
+                    .unwrap_or_else(|| format!("Layer {layer_index}"));
+                let mut layer = Layer::new(layer_id, layer_name);
                 layer.volume = export_layer.volume.max(0.0);
                 layer.pan = export_layer.pan.clamp(-1.0, 1.0);
                 layer.mute = export_layer.mute;
@@ -117,7 +121,10 @@ pub fn session_from_export(
                         element_id,
                         layer_id,
                         element_type(export_element.behavior),
-                        format!("Element {element_index}"),
+                        export_element
+                            .name
+                            .clone()
+                            .unwrap_or_else(|| format!("Element {element_index}")),
                         scale(export_element.start_samples),
                         scale(export_element.duration_samples),
                     );

@@ -217,6 +217,7 @@ fn build_layers_for_cue(
             }
             elements_out.push(RuntimeElement {
                 key: el_key,
+                name: opts.include_debug_names.then(|| element.name.clone()),
                 behavior,
                 start_samples: element_start,
                 duration_samples: element_duration,
@@ -225,6 +226,7 @@ fn build_layers_for_cue(
             });
         }
         layers_out.push(RuntimeLayer {
+            name: layer.name.clone().filter(|_| opts.include_debug_names),
             elements: elements_out,
             volume: layer.volume.unwrap_or(1.0),
             pan: layer.pan.unwrap_or(0.0),

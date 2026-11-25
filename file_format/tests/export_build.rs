@@ -79,6 +79,7 @@ fn export_survives_the_file_encoding() {
             curve: Some("EqualPower".into()),
         });
     project.session.banks[0].cues[0].layers[0].pan = Some(-0.5);
+    project.session.banks[0].cues[0].layers[0].name = Some("Pads".into());
     let session = build_export(&project, &ExportOptions::default())
         .expect("export")
         .session;
@@ -92,10 +93,33 @@ fn export_survives_the_file_encoding() {
         Some(&serde_json::json!("EqualPower"))
     );
     assert_eq!(decoded.cues[0].name.as_deref(), Some("Cue1"));
+    assert_eq!(decoded.cues[0].layers[0].name.as_deref(), Some("Pads"));
+    assert_eq!(element.name.as_deref(), Some("Elem1"));
+
+    // Without debug names, no names are written.
+    let unnamed = build_export(
+        &project,
+        &ExportOptions {
+            include_debug_names: false,
+            ..ExportOptions::default()
+        },
+    )
+    .expect("export")
+    .session;
+    let layer = &unnamed.cues[0].layers[0];
+    assert!(layer.name.is_none() && layer.elements[0].name.is_none());
     assert_eq!(decoded.cues[0].layers[0].pan, -0.5);
     assert_eq!(decoded.assets.len(), 2);
     assert!(decoded.assets.iter().any(|a| a.path == "assets/a.wav"));
 
+    // Files from the previous major version (2.0, without names) are refused clearly.
+    let mut old = bytes.clone();
+    old[4..8].copy_from_slice(&[2, 0, 0, 0]);
+    let error = deserialize_runtime(&old).unwrap_err().to_string();
+    assert!(
+        error.contains("export format 2.0 cannot be read"),
+        "{error}"
+    );
     assert!(deserialize_runtime(b"RIFF....WAVE").is_err());
     assert!(deserialize_runtime(&bytes[..bytes.len() / 2]).is_err());
 }

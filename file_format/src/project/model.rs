@@ -58,7 +58,12 @@ pub struct ProjectClip {
     pub asset_path: String,
     pub element_offset_samples: u64,
     pub length_samples: u64,
+    /// Gain in decibels; none means 0 dB.
     pub gain_db: Option<f32>,
+    /// Silenced: a gain of minus infinity, which JSON cannot hold (`gain_db` is then
+    /// ignored). Written only when true.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub silent: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

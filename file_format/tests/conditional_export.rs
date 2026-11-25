@@ -38,6 +38,7 @@ fn export_conditional_element_json_structure() {
                                     element_offset_samples: 0,
                                     length_samples: 1000,
                                     gain_db: None,
+                                    silent: false,
                                 },
                                 ProjectClip {
                                     name: "B".into(),
@@ -45,6 +46,7 @@ fn export_conditional_element_json_structure() {
                                     element_offset_samples: 1000,
                                     length_samples: 1000,
                                     gain_db: None,
+                                    silent: false,
                                 },
                             ],
                         }],

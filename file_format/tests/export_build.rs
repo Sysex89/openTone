@@ -23,6 +23,7 @@ fn demo_project() -> Project {
                                     element_offset_samples: 0,
                                     length_samples: 24000,
                                     gain_db: Some(-3.0),
+                                    silent: false,
                                 },
                                 ProjectClip {
                                     name: "ClipB".into(),
@@ -30,6 +31,7 @@ fn demo_project() -> Project {
                                     element_offset_samples: 24000,
                                     length_samples: 30000,
                                     gain_db: None,
+                                    silent: false,
                                 },
                             ],
                         }],
@@ -68,6 +70,30 @@ fn export_build_basic() {
             .iter()
             .any(|d| d.code == "CLIP_TRIMMED")
     );
+}
+
+#[test]
+fn a_silent_clip_exports_silent_and_old_files_read_as_audible() {
+    let mut project = demo_project();
+    project.session.banks[0].cues[0].layers[0].elements[0].clips[0].silent = true;
+    let session = build_export(&project, &ExportOptions::default())
+        .expect("export")
+        .session;
+    let decoded = file_format::export::serialize::deserialize_runtime(
+        &file_format::export::serialize::serialize_runtime(&session).unwrap(),
+    )
+    .unwrap();
+    let clips = &decoded.cues[0].layers[0].elements[0].clips;
+    assert_eq!(clips[0].gain_db, f32::NEG_INFINITY);
+    assert_eq!(clips[1].gain_db, 0.0, "the other clip is untouched");
+
+    // A clip written before `silent` existed reads as not silent.
+    let old: ProjectClip = serde_json::from_str(
+        r#"{"name":"a","asset_path":"a.wav","element_offset_samples":0,"length_samples":10,"gain_db":-3.0}"#,
+    )
+    .unwrap();
+    assert!(!old.silent);
+    assert_eq!(old.gain_db, Some(-3.0));
 }
 
 #[test]

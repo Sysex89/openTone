@@ -93,6 +93,7 @@ fn sample_project() -> Project {
                 element_offset_samples: 5,
                 length_samples: 900,
                 gain_db: Some(-6.0),
+                silent: false,
             }],
         })
         .collect();

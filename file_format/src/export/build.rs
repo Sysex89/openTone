@@ -202,7 +202,11 @@ fn build_layers_for_cue(
                     asset_key: AssetKey::from_path(&clip.asset_path),
                     element_offset_samples: offset,
                     length_samples: used_length,
-                    gain_db: clip.gain_db.unwrap_or(0.0),
+                    gain_db: if clip.silent {
+                        f32::NEG_INFINITY
+                    } else {
+                        clip.gain_db.unwrap_or(0.0)
+                    },
                 });
             }
             if clips_out.is_empty() {

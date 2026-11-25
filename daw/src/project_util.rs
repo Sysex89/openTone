@@ -49,6 +49,7 @@ pub fn build_project_from_state(state: &DawState) -> Option<Project> {
                             length_samples: clip.length_samples,
                             gain_db: (clip.gain_db.is_finite() && clip.gain_db != 0.0)
                                 .then_some(clip.gain_db),
+                            silent: clip.gain_db == f32::NEG_INFINITY,
                         })
                         .collect();
                     elements.push(ProjectElement {
@@ -255,7 +256,11 @@ pub fn build_session_from_project(
                         });
                         clip.id = cue.next_clip_id();
                         clip.element_id = element_id;
-                        clip.set_gain_db(pclip.gain_db.unwrap_or(0.0));
+                        clip.set_gain_db(if pclip.silent {
+                            f32::NEG_INFINITY
+                        } else {
+                            pclip.gain_db.unwrap_or(0.0)
+                        });
                         element.add_clip(clip);
                     }
                     layer.add_element(element);
@@ -352,6 +357,7 @@ mod tests {
                     element_offset_samples: 480,
                     length_samples: clip_len,
                     gain_db: Some(-6.0),
+                    silent: false,
                 }],
             })
             .collect();
@@ -415,6 +421,58 @@ mod tests {
         let mut state = DawState::new(ENGINE_RATE);
         state.update_session(info);
         state
+    }
+
+    #[test]
+    fn a_silenced_clip_stays_silent_through_save_and_load() {
+        let wav = temp_wav("silent.wav", ENGINE_RATE, 4800);
+        let mut project = sample_project(&wav, 4800);
+        let first = &mut project.session.banks[0].cues[0].layers[0].elements[0].clips[0];
+        first.gain_db = None;
+        first.silent = true;
+        let loaded =
+            build_session_from_project(&project, ENGINE_RATE, None, clip_builder(ENGINE_RATE));
+        let clip = &loaded
+            .session
+            .get_bank(0)
+            .unwrap()
+            .get_cue(0)
+            .unwrap()
+            .layers[0]
+            .elements[0]
+            .clips[0];
+        assert_eq!(clip.gain_db(), f32::NEG_INFINITY, "loaded silent");
+
+        // Saved as JSON (which has no infinity) and read back: still silent.
+        let state = state_from_session(&loaded.session, loaded.active_cue);
+        let saved = build_project_from_state(&state).unwrap();
+        let mut bytes = Vec::new();
+        file_format::project::save::save_project_to_writer(&mut bytes, &saved).unwrap();
+        let text = String::from_utf8(bytes).unwrap();
+        assert!(text.contains("\"silent\": true"), "{text}");
+        let reread = file_format::project::load::load_project_from_reader(text.as_bytes()).unwrap();
+        let clips: Vec<bool> = reread.session.banks[0].cues[0].layers[0]
+            .elements
+            .iter()
+            .flat_map(|e| e.clips.iter().map(|c| c.silent))
+            .collect();
+        assert_eq!(
+            clips.iter().filter(|&&s| s).count(),
+            1,
+            "only that clip: {clips:?}"
+        );
+        let reloaded =
+            build_session_from_project(&reread, ENGINE_RATE, None, clip_builder(ENGINE_RATE));
+        let clip = &reloaded
+            .session
+            .get_bank(0)
+            .unwrap()
+            .get_cue(0)
+            .unwrap()
+            .layers[0]
+            .elements[0]
+            .clips[0];
+        assert_eq!(clip.gain_db(), f32::NEG_INFINITY, "reloaded silent");
     }
 
     #[test]

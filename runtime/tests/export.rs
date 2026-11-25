@@ -38,6 +38,7 @@ fn clip(path: &Path, offset: u64, length: u64, gain_db: Option<f32>) -> ProjectC
         element_offset_samples: offset,
         length_samples: length,
         gain_db,
+        silent: false,
     }
 }
 

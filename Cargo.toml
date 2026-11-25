@@ -3,5 +3,6 @@ members = [
     "runtime",
     "daw",
     "file_format",
+    "xtask",
 ]
 resolver = "3"

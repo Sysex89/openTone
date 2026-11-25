@@ -5,7 +5,7 @@ use crate::{
     ui::{
         asset_browser::AssetBrowser, bank_browser::BankBrowser, context_menu::ContextMenu,
         inspector::Inspector, layer_mixer::LayerMixer, status_panel::StatusPanel,
-        timeline::Timeline, transport_controls::TransportControls,
+        timeline::Timeline, transport_controls::TransportControls, unsaved_prompt,
     },
 };
 use eframe::egui;
@@ -44,7 +44,12 @@ impl eframe::App for DawApp {
 pub fn draw_ui(state: &mut DawState, engine_handle: &mut AudioEngineHandle, ctx: &egui::Context) {
     // Handle events from the audio engine
     handle_engine_events(state, engine_handle);
-    handle_shortcuts(state, engine_handle, ctx);
+    unsaved_prompt::intercept_close(state, engine_handle, ctx);
+    update_window_title(state, ctx);
+    // While "save changes?" is open, keys belong to it.
+    if state.unsaved_prompt.is_none() {
+        handle_shortcuts(state, engine_handle, ctx);
+    }
 
     // Show UI components
     StatusPanel::show(state, engine_handle, ctx);
@@ -52,6 +57,7 @@ pub fn draw_ui(state: &mut DawState, engine_handle: &mut AudioEngineHandle, ctx:
     AssetBrowser::show(state, ctx);
     Inspector::show(state, engine_handle, ctx);
     ContextMenu::show(state, engine_handle, ctx);
+    unsaved_prompt::show(state, engine_handle, ctx);
 
     // Main content area
     egui::CentralPanel::default().show(ctx, |ui| {
@@ -63,6 +69,20 @@ pub fn draw_ui(state: &mut DawState, engine_handle: &mut AudioEngineHandle, ctx:
         // Main timeline
         Timeline::show(state, engine_handle, ui);
     });
+}
+
+/// "song.rgxproj* - Regxis": the project file, marked while it has unsaved changes.
+fn update_window_title(state: &mut DawState, ctx: &egui::Context) {
+    let modified = state.session.as_ref().is_some_and(|s| s.modified);
+    let title = format!(
+        "{}{} - Regxis",
+        unsaved_prompt::project_name(state),
+        if modified { "*" } else { "" }
+    );
+    if title != state.window_title {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+        state.window_title = title;
+    }
 }
 
 /// Keyboard shortcuts (Cmd for Ctrl on macOS): Ctrl+S save, Ctrl+Shift+S save as, Ctrl+Z

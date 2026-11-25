@@ -24,7 +24,7 @@ Per block (`AudioEngine::render`, at most `MAX_BLOCK_FRAMES` per step): apply co
 Entry: `daw/src/main.rs` → `DawApp` (`daw/src/app.rs`). Update loop:
 1. `handle_engine_events` polls the handle, updates `DawState`, advances pending asset drops and finishes a background project load (`finish_project_load`).
 2. `handle_shortcuts` (Ctrl+S, Ctrl+Shift+S, Ctrl+Z, Ctrl+Shift+Z / Ctrl+Y, Space play/pause, Home / Enter return to start, Delete / Backspace delete the selection, Ctrl+D duplicate it). It runs before the panels so a focused button never also gets Space or Enter, and stands aside only while a text field has focus. The actions shared with buttons and menus are in `handlers/commands.rs`.
-3. Panels: `StatusPanel` (new/save/save as/load/export, undo/redo, snap, status message), `BankBrowser` (banks and cues, bank import/export, load/unload), `AssetBrowser`, `Inspector` (selected element's behavior settings, selected clip's gain, engine parameter test values), `ContextMenu`, `TransportControls`, `LayerMixer` (per-track M/S/volume/pan), `Timeline`.
+3. Panels: `StatusPanel` (new/save/save as/load/export, undo/redo, snap, status message), `BankBrowser` (banks and cues, bank import/export, load/unload), `AssetBrowser`, `Inspector` (selected element's behavior settings, selected clip's gain, engine parameter test values), `ContextMenu`, `unsaved_prompt::show` (the "save changes?" modal), `TransportControls`, `LayerMixer` (per-track M/S/volume/pan), `Timeline`.
 
 One frame is `daw::app::draw_ui`; `daw/tests/ui.rs` drives it without a window (egui_kittest), clicking controls by label and checking the engine's session. Extend it when adding controls.
 
@@ -41,6 +41,8 @@ When adding features:
 - Classify the new message in `undo_scope` (`handle.rs`): undoable edit (optionally with an `UndoKey` so a run of them, e.g. a drag, is one step), history-clearing, or neither.
 
 Undo: the handle snapshots the session before each undoable edit (`record_undo`, at most `MAX_UNDO_STEPS`). Edits sent between two `poll_events` calls form one step; so do same-key edits within a second, and edits announced with `continue_undo_step` (the stages of an asset drop). `Undo`/`Redo` swap snapshots in, keep `project_path` and each bank's loaded state, and stay on the active cue if it still exists. Undo rewinds the ID counters with the session.
+
+Unsaved changes: every undoable edit gives the session a new `version`; snapshots keep theirs, so undo and redo restore it. `SaveProject`, `NewProject` and `ReplaceSession` record the saved version, and `AudioEngineHandle::is_modified` / `SessionInfo::modified` compare the two (undoing back to the save makes the session unmodified). The editor shows it in the window title and status bar, and `ui/unsaved_prompt.rs` asks "save changes?" before New Project, Load Project and closing the window (`intercept_close` cancels the close and asks).
 
 Engine parameters: `SetParameter` / `AudioEngineHandle::set_parameter` store a value by name in the handle and send it to the audio thread; `ExternalParamCmp` rules read it (unset reads as 0). `SessionInfo::parameters` lists the names rules use.
 

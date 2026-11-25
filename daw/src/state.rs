@@ -51,6 +51,12 @@ pub struct DawState {
     pub audio_output_error: Option<String>,
     /// A project whose audio is being loaded on a background thread.
     pub pending_project: Option<PendingProjectLoad>,
+    /// An action waiting for an answer to "save changes?".
+    pub unsaved_prompt: Option<crate::ui::unsaved_prompt::GuardedAction>,
+    /// The user chose to close the window without saving; let the close through.
+    pub close_confirmed: bool,
+    /// The window title last set, so it is only sent when it changes.
+    pub window_title: String,
 }
 
 /// A project being loaded on a background thread; decoding its audio can take a while.
@@ -185,6 +191,9 @@ impl DawState {
             status_message: None,
             audio_output_error: None,
             pending_project: None,
+            unsaved_prompt: None,
+            close_confirmed: false,
+            window_title: String::new(),
         }
     }
 

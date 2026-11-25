@@ -2,6 +2,7 @@ use crate::project_util::{
     ProjectLoad, build_bank_project, build_project_from_state, build_session_from_project,
 };
 use crate::state::{DawState, PendingProjectLoad};
+use crate::ui::unsaved_prompt::{self, GuardedAction, project_name};
 use crate::utils::time_format::format_time;
 use anyhow::Result;
 use eframe::egui;
@@ -35,14 +36,15 @@ impl StatusPanel {
                     format_time(state.playhead_position, state.sample_rate)
                 ));
                 ui.separator();
+                let modified = state.session.as_ref().is_some_and(|s| s.modified);
+                ui.label(project_name(state))
+                    .on_hover_text("The project file");
+                if modified {
+                    ui.colored_label(egui::Color32::from_rgb(160, 0, 0), "Modified")
+                        .on_hover_text("There are changes since the project was last saved");
+                }
                 if ui.button("New Project").clicked() {
-                    state.imported_assets.clear();
-                    state.reset_for_new_session();
-                    engine_handle.send(EngineMessage::NewProject {
-                        name: "Untitled".to_string(),
-                        sample_rate: None,
-                    });
-                    state.status_message = None;
+                    unsaved_prompt::request(state, engine_handle, ctx, GuardedAction::NewProject);
                 }
                 if ui
                     .button("Save")
@@ -58,13 +60,8 @@ impl StatusPanel {
                 {
                     save_project(state, engine_handle, true);
                 }
-                if ui.button("Load Project").clicked()
-                    && let Some(path) = rfd::FileDialog::new()
-                        .add_filter("Regxis Project", &["rgxproj"])
-                        .pick_file()
-                    && let Err(e) = start_project_load(state, engine_handle, path, false)
-                {
-                    state.status_message = Some(format!("Load failed: {e}"));
+                if ui.button("Load Project").clicked() {
+                    unsaved_prompt::request(state, engine_handle, ctx, GuardedAction::LoadProject);
                 }
                 if ui.button("Export Runtime").clicked() {
                     match attempt_export(state) {
@@ -127,6 +124,30 @@ impl StatusPanel {
                 }
             });
         });
+    }
+}
+
+/// Replace the session with an empty one. Unsaved edits are lost: go through
+/// [`unsaved_prompt::request`] to ask first.
+pub fn new_project(state: &mut DawState, engine_handle: &mut runtime::AudioEngineHandle) {
+    state.imported_assets.clear();
+    state.reset_for_new_session();
+    engine_handle.send(EngineMessage::NewProject {
+        name: "Untitled".to_string(),
+        sample_rate: None,
+    });
+    state.status_message = None;
+}
+
+/// Ask for a project file and start loading it in place of the session. Unsaved edits are
+/// lost: go through [`unsaved_prompt::request`] to ask first.
+pub fn pick_and_load_project(state: &mut DawState, engine_handle: &mut runtime::AudioEngineHandle) {
+    if let Some(path) = rfd::FileDialog::new()
+        .add_filter("Regxis Project", &["rgxproj"])
+        .pick_file()
+        && let Err(e) = start_project_load(state, engine_handle, path, false)
+    {
+        state.status_message = Some(format!("Load failed: {e}"));
     }
 }
 

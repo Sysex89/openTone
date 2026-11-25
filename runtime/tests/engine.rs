@@ -950,6 +950,63 @@ fn a_new_project_clears_the_undo_history() {
 }
 
 #[test]
+fn the_session_is_modified_until_saved_or_undone_back_to_the_save() {
+    let mut rig = Rig::new();
+    // Reads the handle without polling, which would end the open undo step.
+    let modified = |rig: &mut Rig| rig.handle.is_modified();
+    assert!(!modified(&mut rig), "a fresh session");
+    rig.add_layer();
+    rig.frame();
+    assert!(modified(&mut rig));
+    assert!(
+        rig.last_session().unwrap().modified,
+        "SessionInfo says so too"
+    );
+    rig.send(EngineMessage::Undo);
+    assert!(!modified(&mut rig), "undone back to the start");
+    rig.send(EngineMessage::Redo);
+    assert!(modified(&mut rig));
+
+    // Saved between two edits of one undo step: the second edit still changes what was
+    // saved, and undoing the step goes back past the save.
+    rig.add_element(0, ElementType::Sequential, 0, 1000);
+    rig.send(EngineMessage::SaveProject {
+        path: "/tmp/song.rgxproj".into(),
+    });
+    assert!(!modified(&mut rig), "saved");
+    rig.add_element(0, ElementType::Sequential, 2000, 1000);
+    assert!(modified(&mut rig));
+    rig.frame();
+    rig.send(EngineMessage::Undo);
+    assert_eq!(rig.element_count(), 0, "one step");
+    assert!(modified(&mut rig), "undone past the save");
+
+    // Undo and redo across a save land on it again.
+    rig.send(EngineMessage::Redo);
+    rig.send(EngineMessage::SaveProject {
+        path: "/tmp/song.rgxproj".into(),
+    });
+    rig.send(EngineMessage::Undo);
+    assert!(modified(&mut rig));
+    rig.send(EngineMessage::Redo);
+    assert!(!modified(&mut rig), "redone back to the save");
+    assert!(!rig.last_session().unwrap().modified);
+
+    // Selecting a cue or (un)loading a bank is not an edit.
+    rig.send(EngineMessage::SelectCue {
+        bank_id: 0,
+        cue_id: 0,
+    });
+    assert!(!modified(&mut rig));
+    rig.add_layer();
+    rig.send(EngineMessage::NewProject {
+        name: "New".into(),
+        sample_rate: None,
+    });
+    assert!(!modified(&mut rig), "a new project starts unmodified");
+}
+
+#[test]
 fn a_dropped_asset_undoes_in_one_step() {
     // The editor's asset drop: a layer, then (next frame) an element, then (when the file
     // has loaded) the clip.

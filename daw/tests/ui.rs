@@ -523,3 +523,143 @@ fn a_bank_file_is_imported_as_a_new_bank() {
     assert!(harness.state().engine.can_undo(), "an import can be undone");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// ---------- Unsaved changes ----------
+
+fn layer_count(harness: &Harness<'_, App>) -> usize {
+    let bank = harness.state().engine.session().get_bank(0).unwrap();
+    bank.get_cue(0).unwrap().layers.len()
+}
+
+/// Run frames, collecting the window commands they send.
+fn run_collecting_commands(
+    harness: &mut Harness<'_, App>,
+    steps: usize,
+) -> Vec<egui::ViewportCommand> {
+    let mut commands = Vec::new();
+    for _ in 0..steps {
+        harness.run_steps(1);
+        if let Some(viewport) = harness
+            .output()
+            .viewport_output
+            .get(&egui::ViewportId::ROOT)
+        {
+            commands.extend(viewport.commands.iter().cloned());
+        }
+    }
+    commands
+}
+
+#[test]
+fn unsaved_changes_are_marked_in_the_title_and_status_bar() {
+    let mut harness = harness(app());
+    assert_eq!(harness.state().state.window_title, "Untitled* - Regxis");
+    harness.get_by_label("Modified");
+
+    let dir = temp_dir("marker");
+    let path = dir.join("song.rgxproj");
+    harness
+        .state_mut()
+        .engine
+        .send(EngineMessage::SaveProject { path });
+    harness.run_steps(2);
+    assert_eq!(harness.state().state.window_title, "song.rgxproj - Regxis");
+    assert!(harness.query_by_label("Modified").is_none());
+
+    harness.state_mut().state.select_element(0);
+    press(&mut harness, Modifiers::NONE, Key::Delete);
+    assert_eq!(harness.state().state.window_title, "song.rgxproj* - Regxis");
+    press(&mut harness, Modifiers::COMMAND, Key::Z);
+    assert_eq!(
+        harness.state().state.window_title,
+        "song.rgxproj - Regxis",
+        "undone back to what was saved"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn new_project_asks_before_discarding_changes() {
+    let mut harness = harness(app());
+    click(&mut harness, "New Project");
+    harness.get_by_label("Save changes to Untitled before starting a new project?");
+    press(&mut harness, Modifiers::NONE, Key::Delete);
+    assert_eq!(
+        element_names(&harness).len(),
+        2,
+        "shortcuts wait for the answer"
+    );
+    click(&mut harness, "Cancel");
+    assert!(harness.query_by_label("Unsaved changes").is_none());
+    assert_eq!(layer_count(&harness), 1, "cancel keeps the session");
+
+    click(&mut harness, "New Project");
+    click(&mut harness, "Don't Save");
+    assert_eq!(layer_count(&harness), 0, "a new, empty project");
+    assert!(!harness.state().engine.is_modified());
+
+    // Nothing to lose: no question.
+    click(&mut harness, "New Project");
+    assert!(harness.query_by_label("Unsaved changes").is_none());
+}
+
+#[test]
+fn save_in_the_prompt_saves_then_goes_on() {
+    let dir = temp_dir("prompt_save");
+    let mut harness = harness(app());
+    add_file_clip(&mut harness, &dir);
+    let path = dir.join("song.rgxproj");
+    harness
+        .state_mut()
+        .engine
+        .send(EngineMessage::SaveProject { path: path.clone() });
+    harness.state_mut().state.select_element(0);
+    harness.run_steps(2);
+    press(&mut harness, Modifiers::NONE, Key::Delete);
+
+    click(&mut harness, "New Project");
+    harness.get_by_label("Save changes to song.rgxproj before starting a new project?");
+    // The prompt's button, not the status bar's: the prompt is built last.
+    harness.get_all_by_label("Save").last().unwrap().click();
+    harness.run_steps(3);
+    let saved = std::fs::File::open(&path).expect("the project was saved");
+    let project = file_format::project::load::load_project_from_reader(saved).unwrap();
+    assert_eq!(
+        project.session.banks[0].cues[0].layers[0].elements.len(),
+        1,
+        "with the deletion"
+    );
+    assert_eq!(layer_count(&harness), 0, "then the new project started");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn closing_the_window_asks_before_discarding_changes() {
+    let mut harness = harness(app());
+    let request_close = |harness: &mut Harness<'_, App>| {
+        harness
+            .input_mut()
+            .viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default()
+            .events
+            .push(egui::ViewportEvent::Close);
+    };
+    request_close(&mut harness);
+    let commands = run_collecting_commands(&mut harness, 2);
+    assert!(commands.contains(&egui::ViewportCommand::CancelClose));
+    harness.get_by_label("Save changes to Untitled before closing?");
+
+    click(&mut harness, "Cancel");
+    request_close(&mut harness);
+    run_collecting_commands(&mut harness, 2);
+    harness.get_by_label("Don't Save").click();
+    let commands = run_collecting_commands(&mut harness, 3);
+    assert!(commands.contains(&egui::ViewportCommand::Close));
+    assert!(!commands.contains(&egui::ViewportCommand::CancelClose));
+
+    // The close that follows goes through.
+    request_close(&mut harness);
+    let commands = run_collecting_commands(&mut harness, 2);
+    assert!(!commands.contains(&egui::ViewportCommand::CancelClose));
+}

@@ -22,6 +22,9 @@ pub struct SessionInfo {
     /// Whether there is an edit to undo / redo. Filled in by the engine.
     pub can_undo: bool,
     pub can_redo: bool,
+    /// Whether the session has changed since it was last saved, loaded or created. Filled
+    /// in by the engine.
+    pub modified: bool,
 }
 
 impl From<&Session> for SessionInfo {
@@ -41,6 +44,7 @@ impl From<&Session> for SessionInfo {
             parameters: Vec::new(),
             can_undo: false,
             can_redo: false,
+            modified: false,
         }
     }
 }

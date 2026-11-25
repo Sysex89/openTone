@@ -251,6 +251,7 @@ enum PendingLoad {
 struct Snapshot {
     session: Session,
     active_cue: Option<(BankId, CueId)>,
+    version: u64,
 }
 
 /// What an edit changes, for merging a run of edits to the same thing into one undo step.
@@ -291,6 +292,12 @@ pub struct AudioEngineHandle {
     seed: u64,
     undo: Vec<Snapshot>,
     redo: Vec<Snapshot>,
+    /// Identifies the session's contents: every edit gives it a new number, undo and redo
+    /// bring back the number of the state they restore.
+    version: u64,
+    next_version: u64,
+    /// `version` when the session was last saved, loaded or created.
+    saved_version: u64,
     /// The kind and time of the last edit, if a similar one may still join its undo step.
     last_edit: Option<(UndoKey, Instant)>,
     /// True once an edit since the last `poll_events` has started an undo step.
@@ -323,6 +330,9 @@ impl AudioEngineHandle {
             seed: rand::random(),
             undo: Vec::new(),
             redo: Vec::new(),
+            version: 0,
+            next_version: 1,
+            saved_version: 0,
             last_edit: None,
             undo_step_open: false,
             join_next_edit: false,
@@ -454,6 +464,8 @@ impl AudioEngineHandle {
         self.undo_step_open = true;
         self.last_edit = key.map(|k| (k, now));
         self.redo.clear();
+        let before = self.version;
+        self.new_version();
         if joins {
             return;
         }
@@ -463,7 +475,20 @@ impl AudioEngineHandle {
         self.undo.push(Snapshot {
             session: self.session.clone(),
             active_cue: self.active_cue,
+            version: before,
         });
+    }
+
+    /// Mark the session's contents as changed.
+    fn new_version(&mut self) {
+        self.version = self.next_version;
+        self.next_version += 1;
+    }
+
+    /// Whether the session has changed since it was last saved, loaded or created. Undoing
+    /// back to the saved state makes it unmodified again.
+    pub fn is_modified(&self) -> bool {
+        self.version != self.saved_version
     }
 
     fn clear_history(&mut self) {
@@ -486,6 +511,7 @@ impl AudioEngineHandle {
         let Snapshot {
             mut session,
             active_cue: snapshot_cue,
+            version,
         } = snapshot;
         // Where the project is saved and which banks are loaded are not edits: keep them.
         session.project_path = self.session.project_path.clone();
@@ -501,6 +527,7 @@ impl AudioEngineHandle {
         let current = Snapshot {
             session: old,
             active_cue: self.active_cue,
+            version: std::mem::replace(&mut self.version, version),
         };
         if back {
             self.redo.push(current);
@@ -1034,6 +1061,7 @@ impl AudioEngineHandle {
             }
             EngineMessage::SaveProject { path } => {
                 self.session.project_path = Some(path);
+                self.saved_version = self.version;
             }
             EngineMessage::ReplaceSession {
                 session,
@@ -1041,12 +1069,16 @@ impl AudioEngineHandle {
             } => {
                 self.session = *session;
                 self.active_cue = active_cue;
+                self.new_version();
+                self.saved_version = self.version;
                 return self.restart();
             }
             EngineMessage::NewProject { name, sample_rate } => {
                 let rate = sample_rate.unwrap_or(self.sample_rate);
                 self.session = default_session(name, rate);
                 self.active_cue = Some((0, 0));
+                self.new_version();
+                self.saved_version = self.version;
                 return self.restart();
             }
             EngineMessage::Play
@@ -1097,6 +1129,7 @@ impl AudioEngineHandle {
             .collect();
         info.can_undo = self.can_undo();
         info.can_redo = self.can_redo();
+        info.modified = self.is_modified();
         self.ui_events.push_back(UIEvent::SessionUpdated(info));
     }
 

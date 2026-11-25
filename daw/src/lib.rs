@@ -16,6 +16,7 @@ pub mod ui {
     pub mod status_panel;
     pub mod timeline;
     pub mod transport_controls;
+    pub mod unsaved_prompt;
 }
 
 // Event handling and business logic

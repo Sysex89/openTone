@@ -8,9 +8,6 @@ a behavior); an element holds *clips* (placed audio).
 
 ## First
 
-- [ ] **Protect unsaved work.** A modified marker in the title or status bar, and a "save
-      changes?" prompt on New Project, Load Project and closing the window. All three
-      currently discard the session without asking.
 - [ ] **Audition assets.** A play button per asset in the asset list, so a file can be
       heard before it is placed. Needs a second playback path in the engine.
 - [ ] **Track management.** Delete, rename and reorder layers. Only "Add Track" exists and

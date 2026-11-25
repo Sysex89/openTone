@@ -1,0 +1,110 @@
+use file_format::behavior::{behavior_from_params, behavior_params};
+use file_format::project::load::load_project_from_reader;
+use file_format::project::model::*;
+use file_format::project::save::save_project_to_writer;
+
+fn kind_name(mode: &ElementPlaybackMode) -> &'static str {
+    match mode {
+        ElementPlaybackMode::Sequential => "Sequential",
+        ElementPlaybackMode::RoundRobin => "RoundRobin",
+        ElementPlaybackMode::Random => "Random",
+        ElementPlaybackMode::Crossfade(_) => "Crossfade",
+        ElementPlaybackMode::Conditional(_) => "Conditional",
+        ElementPlaybackMode::Unknown => "Unknown",
+    }
+}
+
+fn all_behaviors() -> Vec<ElementPlaybackMode> {
+    vec![
+        ElementPlaybackMode::Sequential,
+        ElementPlaybackMode::RoundRobin,
+        ElementPlaybackMode::Random,
+        ElementPlaybackMode::Crossfade(CrossfadeSpec { curve: Some("EqualPower".into()) }),
+        ElementPlaybackMode::Conditional(ConditionalSpec {
+            strategy: ConditionStrategy::Weighted,
+            default_clip: Some(2),
+            rules: vec![
+                ConditionRule { predicate: ConditionPredicate::Always, target_clip: 0, weight: Some(0.25), priority: Some(3) },
+                ConditionRule { predicate: ConditionPredicate::PlayheadRange { start: 10, end: 20 }, target_clip: 1, weight: None, priority: None },
+                ConditionRule { predicate: ConditionPredicate::LoopCountModulo { modulo: 4, equals: 1 }, target_clip: 2, weight: None, priority: None },
+                ConditionRule { predicate: ConditionPredicate::RandomChance { probability: 0.5 }, target_clip: 0, weight: None, priority: None },
+                ConditionRule {
+                    predicate: ConditionPredicate::ExternalParamCmp { key: "health".into(), op: CmpOp::Le, value: 0.25 },
+                    target_clip: 1,
+                    weight: None,
+                    priority: None,
+                },
+            ],
+        }),
+    ]
+}
+
+#[test]
+fn behavior_params_round_trip() {
+    for mode in all_behaviors() {
+        let params = behavior_params(&mode);
+        let back = behavior_from_params(kind_name(&mode), params.as_ref());
+        // Debug output is a convenient structural equality check (the model has no PartialEq).
+        assert_eq!(format!("{mode:?}"), format!("{back:?}"));
+    }
+}
+
+fn sample_project() -> Project {
+    let elements = all_behaviors()
+        .into_iter()
+        .enumerate()
+        .map(|(i, behavior)| ProjectElement {
+            name: format!("E{i}"),
+            behavior,
+            start_time_samples: i as u64 * 1000,
+            duration_samples: 1000,
+            clips: vec![ProjectClip { name: "a".into(), asset_path: "a.wav".into(), element_offset_samples: 5, length_samples: 900, gain_db: Some(-6.0) }],
+        })
+        .collect();
+    Project {
+        version: file_format::CURRENT_PROJECT_VERSION,
+        session: ProjectSession {
+            sample_rate: 44_100,
+            banks: vec![ProjectBank {
+                name: "B".into(),
+                cues: vec![ProjectCue {
+                    name: "C".into(),
+                    layers: vec![ProjectLayer { name: Some("Drums".into()), elements, volume: Some(0.5), pan: Some(-0.25), mute: Some(true), solo: Some(false) }],
+                    loop_enabled: Some(true),
+                    loop_start: Some(100),
+                    loop_end: Some(900),
+                }],
+            }],
+        },
+        ui_state: Some(UiState { last_selected_cue: Some("C".into()), zoom: Some(150.0), snap_enabled: Some(false), snap_interval_samples: Some(441) }),
+        metadata: None,
+        assets: vec![ProjectAsset { path: "a.wav".into() }],
+        extras: None,
+    }
+}
+
+#[test]
+fn project_save_load_round_trip() {
+    let project = sample_project();
+    let mut bytes = Vec::new();
+    save_project_to_writer(&mut bytes, &project).unwrap();
+    let loaded = load_project_from_reader(bytes.as_slice()).unwrap();
+    assert_eq!(format!("{project:?}"), format!("{loaded:?}"));
+}
+
+#[test]
+fn legacy_string_behaviors_are_migrated() {
+    let json = r#"{
+        "version": {"major": 1, "minor": 0},
+        "session": {"sample_rate": 48000, "banks": [{"name": "B", "cues": [{"name": "C", "layers": [{"elements": [
+            {"name": "a", "behavior": "RoundRobin", "start_time_samples": 0, "duration_samples": 10, "clips": []},
+            {"name": "b", "behavior": "SomethingNew", "start_time_samples": 0, "duration_samples": 10, "clips": []}
+        ]}]}]}]},
+        "ui_state": null, "metadata": null, "assets": [], "extras": null
+    }"#;
+    let project = load_project_from_reader(json.as_bytes()).unwrap();
+    let layer = &project.session.banks[0].cues[0].layers[0];
+    assert!(layer.name.is_none(), "files without layer names still load");
+    assert!(matches!(layer.elements[0].behavior, ElementPlaybackMode::RoundRobin));
+    assert!(matches!(layer.elements[1].behavior, ElementPlaybackMode::Unknown));
+}

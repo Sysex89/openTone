@@ -1,6 +1,7 @@
 use eframe::egui;
 use runtime::engine::EngineMessage;
-use crate::{AudioEngineHandle, ElementType, state::{DawState, ClipDragState, ElementDragState, ElementResizeState}};
+use crate::{AudioEngineHandle, state::{DawState, ClipDragState, ElementDragState, ElementResizeState, PendingDrop, PendingDropStage}};
+use crate::handlers::engine_events::send_add_element;
 use crate::utils::coordinates::{y_to_track_index, pixels_to_samples, find_element_at_position, ElementEdge, snap_samples};
 use std::path::Path;
 
@@ -9,9 +10,8 @@ fn probe_wav_duration_samples(path: &str, target_sample_rate: u32) -> Option<u64
     if p.extension().and_then(|e| e.to_str()).map(|ext| ext.eq_ignore_ascii_case("wav")).unwrap_or(false) {
         if let Ok(reader) = hound::WavReader::open(p) {
             let spec = reader.spec();
-            let total_samples = reader.len() as u64; // frames * channels? hound len() returns samples per channel? Actually len() returns number of samples (including all channels)
-            let channels = spec.channels.max(1) as u64;
-            let frames = total_samples / channels;
+            // `duration()` is in frames (samples per channel).
+            let frames = reader.duration() as u64;
             // Resample duration scaling (approx) if source rate differs
             let src_rate = spec.sample_rate.max(1) as u64;
             let duration_seconds = frames as f64 / src_rate as f64;
@@ -116,7 +116,11 @@ impl DragDropHandler {
         }
     }
 
-    /// Handle asset drop onto timeline
+    /// Handle asset drop onto timeline.
+    ///
+    /// Dropping onto an element adds the clip to that element. Dropping onto empty track space
+    /// creates a new element there (and a new track first if the cue has none); the clip is
+    /// loaded once the engine reports the new element (see `PendingDrop`).
     pub fn handle_asset_drop(
         state: &mut DawState,
         engine_handle: &mut AudioEngineHandle,
@@ -124,65 +128,50 @@ impl DragDropHandler {
         drop_pos: egui::Pos2,
         timeline_rect: egui::Rect,
     ) {
-        let track_idx = y_to_track_index(drop_pos.y, timeline_rect, state.config.track_height);
-        // If no cue selected abort
+        let (Some(bank_id), Some(cue_id)) = (state.current_bank_id, state.current_cue_id) else { return; };
         let Some(current_cue) = state.current_cue() else { return; };
-        let mut layers = current_cue.layers.clone();
-        // Auto-create a track (layer) if none exist
-        if layers.is_empty() {
-            if let (Some(bank_id), Some(cue_id)) = (state.current_bank_id, state.current_cue_id) {
-                engine_handle.send(EngineMessage::AddLayerToCue { bank_id, cue_id });
-            }
-            // UI will receive SessionUpdated; for immediate follow-up assume new layer id = 0
-            layers = Vec::new(); // will be re-fetched next frame
-        }
-        if layers.is_empty() { return; } // wait until next frame after layer creation
-        let use_track_idx = track_idx.min(layers.len().saturating_sub(1));
-        let track_id = layers[use_track_idx].id;
+        let layers = &current_cue.layers;
+
         let x_in_widget = drop_pos.x - timeline_rect.min.x;
-        let raw_samples = state.viewport.view_offset_samples + 
-            pixels_to_samples(x_in_widget, state.viewport.zoom, state.sample_rate);
-        let start_samples = snap_samples(raw_samples, state.snap_interval_samples, state.snap_enabled);
+        let raw_samples = state.viewport.view_offset_samples
+            + pixels_to_samples(x_in_widget, state.viewport.zoom, state.sample_rate);
+        let start_samples = snap_samples(raw_samples, state.snap_interval_samples, state.snap_enabled).max(0) as u64;
 
-        // Already have layers from above
+        let file_name = Path::new(asset_id).file_name().and_then(|n| n.to_str()).unwrap_or("Element");
+        let mut pending = PendingDrop {
+            bank_id,
+            cue_id,
+            asset_path: asset_id.to_string(),
+            element_name: format!("{file_name} Element"),
+            start_samples,
+            // Size the element to the audio so the whole clip is audible.
+            duration_samples: probe_wav_duration_samples(asset_id, state.sample_rate).unwrap_or(state.sample_rate as u64).max(1),
+            stage: PendingDropStage::AwaitLayer { known_layers: layers.iter().map(|l| l.id).collect() },
+        };
 
-        // Create element if none exists, otherwise use first element
-        if layers[use_track_idx].elements.is_empty() {
-            // We're working with a selected cue
-            if let (Some(bank_id), Some(cue_id)) = (state.current_bank_id, state.current_cue_id) {
-                let element_name = format!("{} Element", asset_id.split('/').last().unwrap_or("Element"));
-                // Try to probe real duration from WAV header for better initial sizing
-                let probed = probe_wav_duration_samples(asset_id, state.sample_rate).unwrap_or(48000);
-                engine_handle.send(EngineMessage::AddElementToCue {
-                    bank_id,
-                    cue_id,
-                    layer_id: track_id,
-                    element_type: ElementType::Sequential,
-                    name: element_name,
-                    start_time_samples: start_samples as u64,
-                    duration_samples: probed.max(1),
-                });
-                // Queue sound load after element creation on next frame: store intent in state
-                state.selection.selected_asset_id = Some(asset_id.to_string());
-            }
-            // Note: The actual element will be created asynchronously
-            // TODO: Queue the LoadSound to be sent after the element is created
-        } else if !layers[use_track_idx].elements.is_empty() {
-            let element = &layers[use_track_idx].elements[0];
+        if layers.is_empty() {
+            engine_handle.send(EngineMessage::AddLayerToCue { bank_id, cue_id });
+            state.pending_drops.push(pending);
+            return;
+        }
+
+        let track_idx = y_to_track_index(drop_pos.y, timeline_rect, state.config.track_height).min(layers.len() - 1);
+        let layer = &layers[track_idx];
+        let target = layer.elements.iter().find(|e| {
+            start_samples >= e.start_time_samples && start_samples < e.start_time_samples + e.duration_samples.max(1)
+        });
+
+        if let Some(element) = target {
+            let element_offset = start_samples - element.start_time_samples;
             let element_id = element.id;
-            // Calculate offset within element: drop position - element start
-            let element_offset = if start_samples >= element.start_time_samples as i64 {
-                (start_samples - element.start_time_samples as i64) as u64
-            } else {
-                0 // Clip starts at beginning of element if drop is before element start
-            };
-            
-            engine_handle.send(EngineMessage::LoadSound {
-                element_id,
-                asset_id: asset_id.to_string(),
-                element_offset_samples: element_offset,
-            });
-            // If element had placeholder duration (1s) and clip extends further, engine will update later; UI could adjust proactively if it knows clip length.
+            if let Err(e) = engine_handle.load_clip(bank_id, cue_id, element_id, asset_id, element_offset) {
+                state.status_message = Some(format!("Could not load {asset_id}: {e}"));
+            }
+        } else {
+            let layer_id = layer.id;
+            pending.stage = PendingDropStage::AwaitElement { layer_id, known_elements: layer.elements.iter().map(|e| e.id).collect() };
+            send_add_element(engine_handle, &pending, layer_id);
+            state.pending_drops.push(pending);
         }
     }
 
@@ -433,7 +422,7 @@ impl DragDropHandler {
                         ui.painter().rect_stroke(
                             preview_rect,
                             5.0,
-                            egui::Stroke::new(2.0, egui::Color32::YELLOW),
+                            egui::Stroke::new(2.0_f32, egui::Color32::YELLOW),
                             egui::StrokeKind::Middle
                         );
                         
@@ -478,7 +467,7 @@ impl DragDropHandler {
                         ui.painter().rect_stroke(
                             preview_rect,
                             3.0,
-                            egui::Stroke::new(2.0, egui::Color32::LIGHT_BLUE),
+                            egui::Stroke::new(2.0_f32, egui::Color32::LIGHT_BLUE),
                             egui::StrokeKind::Middle
                         );
                             return;

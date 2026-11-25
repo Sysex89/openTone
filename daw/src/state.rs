@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use eframe::egui;
-use runtime::{SessionInfo, BankInfo, CueInfo, LayerInfo, BankId, CueId};
+use runtime::{SessionInfo, BankInfo, CueInfo, BankId, CueId};
 use crate::config::{DawConfig, Theme};
 use crate::ui::bank_browser::BankBrowserState;
 
@@ -45,6 +45,32 @@ pub struct DawState {
     // Grid snapping
     pub snap_enabled: bool,
     pub snap_interval_samples: u64, // size of a grid cell in samples
+
+    /// Asset drops waiting for the engine to create the layer/element they go into.
+    pub pending_drops: Vec<PendingDrop>,
+    /// Last user-facing error/warning, shown in the status bar.
+    pub status_message: Option<String>,
+}
+
+/// An asset dropped where no element exists yet. The engine assigns IDs, so we wait for the
+/// `SessionUpdated` that contains the new layer/element and then load the clip into it.
+#[derive(Debug, Clone)]
+pub struct PendingDrop {
+    pub bank_id: BankId,
+    pub cue_id: CueId,
+    pub asset_path: String,
+    pub element_name: String,
+    pub start_samples: u64,
+    pub duration_samples: u64,
+    pub stage: PendingDropStage,
+}
+
+#[derive(Debug, Clone)]
+pub enum PendingDropStage {
+    /// Waiting for a new layer (any layer ID not in `known_layers`).
+    AwaitLayer { known_layers: Vec<u64> },
+    /// Waiting for a new element on `layer_id` (any element ID not in `known_elements`).
+    AwaitElement { layer_id: u64, known_elements: Vec<u64> },
 }
 
 /// Viewport and zoom state
@@ -142,30 +168,52 @@ impl DawState {
             bank_browser_state: BankBrowserState::default(),
             snap_enabled: true,
             snap_interval_samples: (sample_rate as f32 * 0.1) as u64, // default 100ms
+            pending_drops: Vec::new(),
+            status_message: None,
         }
     }
 
     /// Update session information from the engine
     pub fn update_session(&mut self, session_info: SessionInfo) {
-        // Capture selected ids before overwriting session
-        let current_bank_id = self.current_bank_id;
-        let current_cue_id = self.current_cue_id;
-        // Update banks & session
-        let banks_clone = session_info.banks.clone();
-        self.banks = banks_clone;
+        self.banks = session_info.banks.clone();
+        let active_cue = session_info.active_cue;
         self.session = Some(session_info);
-        // Pull loop info after new session set
-        if let (Some(bid), Some(cid)) = (current_bank_id, current_cue_id) {
-            if let Some(bank) = self.banks.iter().find(|b| b.id == bid) {
-                if let Some(cue) = bank.cue_infos.iter().find(|c| c.id == cid) {
-                    if cue.loop_enabled {
-                        self.loop_enabled = cue.loop_enabled;
-                        self.loop_start = cue.loop_start;
-                        self.loop_end = cue.loop_end;
-                    }
-                }
-            }
+
+        // Keep the UI's selection if it still points at something that exists; otherwise
+        // follow the engine (startup, project load, deleted bank/cue).
+        let selection_valid = match (self.current_bank(), self.current_cue_id) {
+            (Some(bank), Some(cue_id)) => bank.cue_infos.iter().any(|c| c.id == cue_id),
+            (Some(_), None) => true, // an empty bank is selected
+            (None, _) => false,
+        };
+        if !selection_valid {
+            self.current_bank_id = active_cue.map(|(b, _)| b);
+            self.current_cue_id = active_cue.map(|(_, c)| c);
         }
+        self.sync_loop_from_current_cue();
+    }
+
+    /// Mirror the selected cue's loop settings (each cue has its own).
+    pub fn sync_loop_from_current_cue(&mut self) {
+        let loop_state = self.current_cue().map(|c| (c.loop_enabled, c.loop_start, c.loop_end));
+        let (enabled, start, end) = loop_state.unwrap_or((false, 0, 0));
+        self.loop_enabled = enabled;
+        self.loop_start = start;
+        self.loop_end = end;
+    }
+
+    /// Forget the current selection and in-flight work (new/loaded project).
+    pub fn reset_for_new_session(&mut self) {
+        self.current_bank_id = None;
+        self.current_cue_id = None;
+        self.playhead_position = 0;
+        self.pending_drops.clear();
+        self.clear_selection();
+        self.selection.selected_element_ids.clear();
+        self.interaction.dragging_clip = None;
+        self.interaction.dragging_element = None;
+        self.interaction.resizing_element = None;
+        self.interaction.context_menu = None;
     }
 
     /// Add or update a bank
@@ -260,5 +308,57 @@ impl DawState {
     /// Swap the active UI theme at runtime
     pub fn set_theme(&mut self, new_theme: crate::config::Theme) {
         self.theme = new_theme;
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use runtime::{Bank, Cue, LoadPriority, Session};
+
+    fn info(banks: &[(u64, &[u64])], active: Option<(u64, u64)>) -> SessionInfo {
+        let mut session = Session::new("s".into());
+        for (bank_id, cues) in banks {
+            let mut bank = Bank::new(*bank_id, format!("b{bank_id}"), LoadPriority::Essential);
+            for cue_id in *cues {
+                let mut cue = Cue::new(*cue_id, format!("c{cue_id}"), 48_000);
+                cue.loop_enabled = *cue_id == 1;
+                cue.loop_start = 10 * cue_id;
+                cue.loop_end = 100 * cue_id;
+                bank.add_cue(cue);
+            }
+            session.add_bank(bank);
+        }
+        let mut info = SessionInfo::from(&session);
+        info.active_cue = active;
+        info
+    }
+
+    #[test]
+    fn adopts_engine_cue_when_nothing_selected() {
+        let mut state = DawState::new(48_000);
+        state.update_session(info(&[(0, &[0])], Some((0, 0))));
+        assert_eq!((state.current_bank_id, state.current_cue_id), (Some(0), Some(0)));
+    }
+
+    #[test]
+    fn keeps_valid_selection_and_follows_engine_when_it_disappears() {
+        let mut state = DawState::new(48_000);
+        state.update_session(info(&[(0, &[0, 1])], Some((0, 0))));
+        state.select_cue(0, 1);
+        state.update_session(info(&[(0, &[0, 1])], Some((0, 0))));
+        assert_eq!(state.current_cue_id, Some(1), "a valid UI selection is kept");
+        state.update_session(info(&[(0, &[0])], Some((0, 0))));
+        assert_eq!(state.current_cue_id, Some(0), "deleted cue falls back to the engine's cue");
+    }
+
+    #[test]
+    fn loop_settings_follow_the_selected_cue() {
+        let mut state = DawState::new(48_000);
+        state.update_session(info(&[(0, &[0, 1])], Some((0, 1))));
+        assert!(state.loop_enabled);
+        assert_eq!((state.loop_start, state.loop_end), (10, 100));
+        state.select_cue(0, 0);
+        state.sync_loop_from_current_cue();
+        assert!(!state.loop_enabled, "switching to a cue without a loop turns the loop off");
     }
 }

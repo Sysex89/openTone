@@ -137,7 +137,7 @@ impl ContextMenu {
                                 element_type: ElementType::Sequential,
                                 name: format!("Element {}", element_count + 1),
                                 start_time_samples: 0, // Start at beginning of timeline
-                                duration_samples: 48000,  // 1 second at 48kHz for visibility
+                                duration_samples: state.sample_rate as u64, // 1 second for visibility
                             });
                         }
                     }

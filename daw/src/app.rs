@@ -6,6 +6,7 @@ use crate::{
     ui::{
         asset_browser::AssetBrowser,
         bank_browser::BankBrowser,
+        layer_mixer::LayerMixer,
         context_menu::ContextMenu,
         status_panel::StatusPanel,
         timeline::Timeline,
@@ -23,7 +24,7 @@ pub struct DawApp {
 impl DawApp {
     pub fn new(cc: &eframe::CreationContext<'_>, engine_handle: AudioEngineHandle) -> Self {
         let sample_rate = engine_handle.sample_rate;
-        let mut state = DawState::new(sample_rate);
+        let state = DawState::new(sample_rate);
 
         // Apply Windows 95 style visuals once at startup
         apply_windows95_style(&cc.egui_ctx, &state.theme);
@@ -47,6 +48,7 @@ impl eframe::App for DawApp {
         egui::CentralPanel::default().show(ctx, |ui| {
             // Transport controls
             TransportControls::show(&mut self.state, &mut self.engine_handle, ui);
+            LayerMixer::show(&mut self.state, &mut self.engine_handle, ui);
             ui.separator();
 
             // Main timeline
@@ -78,15 +80,15 @@ fn apply_windows95_style(ctx: &egui::Context, theme: &crate::config::Theme) {
     visuals.widgets.hovered.bg_fill = egui::Color32::from_rgb(222, 219, 214);
     visuals.widgets.active.bg_fill = egui::Color32::from_rgb(200, 197, 192);
     visuals.widgets.open.bg_fill = visuals.widgets.active.bg_fill;
-    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, egui::Color32::BLACK);
-    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, egui::Color32::BLACK);
-    visuals.window_stroke = Stroke::new(1.0, dark);
-    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, dark);
-    visuals.widgets.active.bg_stroke = Stroke::new(1.0, darker);
-    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, darker);
+    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, egui::Color32::BLACK);
+    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, egui::Color32::BLACK);
+    visuals.window_stroke = Stroke::new(1.0_f32, dark);
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, dark);
+    visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, darker);
+    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, darker);
     visuals.selection = Selection {
         bg_fill: theme.clip_bg_selected, // navy-ish
-        stroke: Stroke::new(1.0, light),
+        stroke: Stroke::new(1.0_f32, light),
     };
     visuals.extreme_bg_color = light; // used for sunken panels
     visuals.code_bg_color = egui::Color32::from_rgb(235, 235, 235);

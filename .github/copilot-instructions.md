@@ -4,81 +4,80 @@ Concise, project-specific guidance for AI assistants working in this repo. Focus
 
 ## 1. Workspace & Crates
 Rust cargo workspace (root `Cargo.toml`) with 3 crates:
-- `runtime/`: real-time audio engine (cpal + ringbuf + resampling + asset mgmt). Embeddable; provides `start_audio_engine()` and message-based control.
+- `runtime/` (git submodule, repo `regxis_runtime`): real-time audio engine (cpal + ringbuf + rubato). Embeddable; provides `start_audio_engine()` and message-based control.
 - `daw/`: egui/eframe desktop authoring tool driving the engine by sending `EngineMessage`s and reacting to `UIEvent`s.
-- `file_format/`: placeholder for future serialization/export (currently empty).
+- `file_format/`: editable project format (`.rgxproj`, JSON, versioned with migrations) and the optimized runtime export (`.otex`, bincode) plus export diagnostics.
 
-Always keep engine thread real-time safe: NO blocking, avoid allocations inside `process_block` except short-lived per-clip temp buffers already present.
+Always keep the engine thread real-time safe: no disk IO, no blocking, and avoid allocation inside the audio callback.
 
 ## 2. Core Runtime Architecture
 Primary file: `runtime/src/engine.rs`.
-Key enums & structs:
-- `EngineMessage` (UI -> engine) and `UIEvent` (engine -> UI) via lock-free ring buffers (`HeapRb`). Add new control flows by extending these enums (update both producer & consumer sides and UI handlers in `daw/handlers/engine_events.rs`).
-- Hierarchy (new system): `Session` → `Bank` → `Cue` → `Layer` → `Element` → `Clip`. Info mirrors: `SessionInfo`, `BankInfo`, `CueInfo`, `LayerInfo`, `ElementInfo`, `ClipInfo` for UI.
-- Legacy compatibility: engine still maintains a parallel "legacy" cue struct (`LegacyCue`) used for active playback; newer hierarchical edits must eventually sync (currently partial; selecting cues sets `current_cue_id` but playback still uses legacy layers/elements).
+- `EngineMessage` (UI -> engine) and `UIEvent` (engine -> UI) travel over lock-free ring buffers (`HeapRb`). A third ring returns retired objects (`Garbage`, e.g. a replaced `Session`) so they are freed on the UI thread (`AudioEngineHandle::collect_garbage`, called once per UI frame).
+- Hierarchy: `Session` → `Bank` → `Cue` → `Layer` → `Element` → `SoundClip`. UI mirrors: `SessionInfo`, `BankInfo`, `CueInfo`, `LayerInfo`, `ElementInfo`, `ClipInfo`. `SessionInfo::active_cue` is the cue the engine plays/edits.
+- The engine renders stereo into a reusable mix buffer, then maps it to the device's channel count and sample format (`process_block_typed`).
 
-Audio mixing loop: `AudioEngine::process_block()` performs:
-1. Drain & apply pending `EngineMessage`s (mutating playback state, session/bank/cue hierarchy, asset loads, structural edits, transport control, seeking).
-2. Mix active clips per layer/element respecting element behavior (currently simple selection logic via `element.get_active_clip_index`).
-3. Resample each clip (rubato `SincFixedIn`) into output, track RMS for volume meters, push `UIEvent::UpdatePlayhead` and `UIEvent::VolumeUpdate`.
+Per block (`render`):
+1. Drain `EngineMessage`s; structural changes set a flag and one `SessionUpdated` snapshot is sent at the end.
+2. For each layer (gain from volume/pan, silenced by mute or another layer's solo) and element, `Element::prepare_mix_set` picks the active clip(s) and weights; `SoundClip::render_into` resamples and mixes without allocating.
+3. Advance the playhead, wrap the cue loop (marking a new element pass), push `UpdatePlayhead` and `VolumeUpdate`.
 
-Real-time considerations:
-- Asset loading (disk IO) happens before clip insertion (outside audio callback) via `AssetManager::get_or_load` triggered by message; inside callback only uses prepared `SharedClipData`.
-- Per-block temp buffer `temp_resampler_output` is stack-allocated each clip iteration; keep it small; if adding processing, reuse buffers or preallocate in clip struct.
+Anything heavy happens on the UI thread via `AudioEngineHandle`:
+- `build_clip` / `load_clip` decode audio (cached by `AssetManager`) and build the clip + resampler, then send `EngineMessage::AddClip`.
+- `replace_session` swaps in a fully built `Session` (project load).
 
 ## 3. DAW (egui) Structure
 Entry: `daw/src/main.rs` → `DawApp` (`daw/src/app.rs`). Update loop:
-1. Poll engine events via `handle_engine_events` (updates `DawState`).
-2. Render panels: `StatusPanel`, `BankBrowser`, `AssetBrowser`, `ContextMenu`, `TransportControls`, `Timeline`.
-Timeline (`ui/timeline.rs`): draws tracks from current cue (`DawState.current_cue()`), manages selection, multi-select (`selected_element_ids`), drag/drop, element resize, clip stacking lanes, and playhead line. Zoom & pan via `viewport.zoom` + `view_offset_samples` (conversion helpers in `utils/coordinates.rs`).
+1. `handle_engine_events` updates `DawState`, advances pending asset drops, collects garbage.
+2. Panels: `StatusPanel` (new/save/load/export, snap, status message), `BankBrowser`, `AssetBrowser`, `ContextMenu`, `TransportControls`, `LayerMixer` (per-track M/S/volume/pan), `Timeline`.
 
-Bank & Cue selection: state tracks `current_bank_id`/`current_cue_id`; engine sends `SessionUpdated` after structural changes. Prefer using `SessionUpdated` instead of relying on legacy `CueUpdated` (now mostly unused).
+Selection: `DawState.current_bank_id/current_cue_id`. When the UI selects a cue it sends `SelectCue`. `DawState::update_session` keeps a still-valid UI selection, otherwise adopts `SessionInfo::active_cue`; loop settings always mirror the selected cue.
+
+Asset drops: onto an element → `load_clip` into it. Onto empty space → `AddElementToCue` (and `AddLayerToCue` if needed) and a `PendingDrop` that loads the clip once a `SessionUpdated` shows the new element (IDs are engine-assigned; never predict them).
+
+Project IO lives in `daw/src/project_util.rs` (`build_project_from_state`, `build_session_from_project`) and `daw/src/ui/status_panel.rs`.
 
 ## 4. Message/Event Workflow
 When adding features:
-- Define new `EngineMessage` variant (runtime side handles in message loop). Maintain grouping comments (session management, cue management, etc.).
-- If UI needs feedback, emit a new or existing `UIEvent` after state change; add handling in `engine_events.rs` to mutate `DawState`.
-- For structural hierarchy changes (banks, cues, layers, elements), call `send_session_update()` to push a fresh `SessionInfo` snapshot (single source of truth for UI lists).
+- Add an `EngineMessage` variant and handle it in `AudioEngine::handle_messages`. If it needs heavy preparation, build the data on the UI side (see `AddClip`, `ReplaceSession`) and send it ready to use.
+- For structural changes set `needs_session_update = true` so the UI gets a fresh `SessionInfo` (single source of truth for UI lists). Avoid fine-grained events unless performance requires them.
 
-Transport semantics (current):
-- `Play` sets `is_playing` true; `Pause` false; `Stop` also resets playhead & clip state.
-- `Seek(position_samples)` resets clip resampler consumption indexes based on sample-rate ratio.
+Transport semantics:
+- `Play` resumes from a paused/seeked position, otherwise restarts the cue; `Pause`; `Stop` resets playhead and element state.
+- `Seek(position)` retimes clip resampler positions.
+- `SelectCue` stops the previous cue.
 
 ## 5. Element & Clip Semantics
-Element playback modes (`ElementType`) determine active clip(s); currently implemented types likely include Sequential/RoundRobin/Random (check `element.rs`)—Crossfade placeholder allows multiple simultaneous clips. Adding new behavior: extend playback decision logic in `element.get_active_clip_index` and adapt mixing loop if multiple concurrent clips are needed.
+`ElementType`: Sequential (advance, hold last), RoundRobin (wrap), Random (no immediate repeat), Crossfade (weighted mix of adjacent clips over the element span), Conditional (rules compiled from `behavior_params`).
 
-Clip time math: absolute clip start = `element.start_time_samples + clip.element_offset_samples`. Length derived from source length / resample ratio. Seek logic recomputes consumed input frames using ratio to align with output timeline.
+Clip choice advances once per *pass*: when the playhead enters the element after having played it, including when the cue loop wraps (`Element::begin_new_pass`). Seeks inside an element do not advance it. `Element::behavior_params` keeps the export-format JSON so the editor can round-trip it (`file_format::behavior`).
+
+Clip time math: absolute clip start = `element.start_time_samples + clip.element_offset_samples`; output length = `SoundClip::output_len()` (at the engine rate). Clips are cut at the element end.
 
 ## 6. Adding Audio Features Safely
-- Avoid allocating in `process_block`: if new effect needs state, store preallocated buffers on clip/element/layer structs.
-- If a feature requires heavy preparation (FFT, file IO), trigger via message, prepare on non-RT path, then reference inside callback.
-- For new metering or visualization, accumulate metrics during mixing and extend `VolumeUpdate` or create a new event.
+- Preallocate per-clip/element/layer buffers (see `SoundClip::scratch` / `resampled_buffer`), never `unwrap` in the callback.
+- For new metering, accumulate during mixing and extend `VolumeUpdate` or add an event.
 
 ## 7. Asset Handling
-`AssetManager` caches loaded WAVs (`SoundSource`) keyed by path string. Converts i16 samples → deinterleaved f32 channel vectors once. Reuse shared data via `Arc<SharedClipData>` inside each `SoundClip` for zero-copy mixing. When implementing new formats, add loaders producing same deinterleaved structure.
+`AssetManager` (owned by `AudioEngineHandle`) caches decoded WAVs by path as `Arc<SharedClipData>`: de-interleaved f32 (8/16/24/32-bit int, 32-bit float; up to `MAX_CLIP_CHANNELS`). New formats should produce the same structure.
 
 ## 8. Conventions & Patterns
-- UI never holds & mutates engine structs directly; always communicates via messages (`AudioEngineHandle::send`).
-- State syncing strategy: push full `SessionInfo` snapshots instead of granular diff events (simplifies UI). Avoid adding many fine-grained events unless performance becomes an issue.
-- IDs are `u64` monotonic counters per scope (layer, element, clip). Duplication operations allocate a fresh ID and shallow-copy structural fields but NOT clip audio (clips not copied yet—explicit behavior).
-- Stereo output assumed (2 channels) in engine; if expanding channel count, audit hard-coded `output_channels = 2` and lane mixing.
+- UI never mutates engine structs directly; always `AudioEngineHandle::send` (or the handle helpers above).
+- IDs are `u64`. Bank IDs (per session) and cue IDs (per bank) come from counters and are never reused; layer/element/clip IDs come from per-cue counters.
+- Duplicating an element copies structure and behavior params but not clips.
+- Project files store sample positions at the project sample rate; loading rescales to the device rate.
 
-## 9. Build & Run
-Common commands (see also `CLAUDE.md`):
-- Build workspace: `cargo build`
-- Run DAW (debug): `cargo run --bin daw`
-- Run DAW (release for audio perf): `cargo run --release --bin daw`
-- Lints/format: `cargo clippy` / `cargo fmt`
+## 9. Commits & Pull Requests
+- Never add by-lines to commit messages or PR descriptions: no `Co-Authored-By:` / `Signed-off-by:` trailers, no "Generated with ..." footers, no session links or tool attribution. Write only the summary and body describing the change.
 
-On Windows (current workspace OS), egui window hides console in release via `#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]`.
+## 10. Build & Run
+- Linux needs ALSA headers: `libasound2-dev` + `pkg-config`.
+- Build workspace: `cargo build`; tests: `cargo test --workspace` (CI runs both).
+- Run DAW: `cargo run --bin daw` (use `--release` for audio performance).
+- Lints/format: `cargo clippy` / `cargo fmt`.
 
-## 10. Known Transitional Areas / Caution
-- Dual hierarchy: legacy `cue` vs new `Session` hierarchy—future refactor should eliminate duplication. When adding features prefer new hierarchy & ensure `send_session_update()` keeps UI accurate.
-- Seeking & element type changes reset internal indices—maintain this behavior to avoid desync.
-- Timeline seeking from ruler not yet wired (comment near end of `timeline.rs`); implementing requires sending `EngineMessage::Seek` from that interaction path.
+On Windows the egui window hides the console in release via `#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]`.
 
-## 11. Extending Export / File Format
-`file_format` crate empty—when implementing serialization, mirror `SessionInfo` structure; keep runtime-only fields (buffers, resamplers) out of serialized schema.
-
----
-Feedback welcome: identify unclear areas (e.g., element behaviors, session sync, resampler lifecycle) and request deeper docs before large changes.
+## 11. Known Gaps
+- The runtime cannot load `.otex` exports yet.
+- Engine message handling and `SessionInfo` snapshots still allocate on the audio thread (small, but not zero).
+- `daw/src/backupmain.rs` and runtime modules `element/behaviors`, `clip/`, `bank/loader.rs`, `session/project.rs` are not wired in.

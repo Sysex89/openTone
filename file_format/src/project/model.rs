@@ -32,8 +32,10 @@ pub struct ProjectCue {
     pub loop_end: Option<u64>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ProjectLayer {
+    /// Display name (added in project format 1.5; older files omit it)
+    pub name: Option<String>,
     pub elements: Vec<ProjectElement>,
     pub volume: Option<f32>,
     pub pan: Option<f32>,

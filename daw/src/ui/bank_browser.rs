@@ -54,6 +54,7 @@ impl BankBrowser {
                 ui.separator();
 
                 // Bank list
+                let mut selection_changed = false;
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     for bank in &state.banks {
                         let is_current = state.current_bank_id == Some(bank.id);
@@ -72,12 +73,15 @@ impl BankBrowser {
                             };
 
                             let bank_response = ui.selectable_label(is_current, bank_text);
-                            if bank_response.clicked() {
+                            if bank_response.clicked() && !is_current {
                                 state.current_bank_id = Some(bank.id);
-                                // Select first cue if available
-                                if let Some(first_cue) = bank.cue_infos.first() {
-                                    state.current_cue_id = Some(first_cue.id);
+                                // Select first cue if available, and tell the engine so playback
+                                // and edits target the cue the UI shows.
+                                state.current_cue_id = bank.cue_infos.first().map(|c| c.id);
+                                if let Some(cue_id) = state.current_cue_id {
+                                    engine.send(runtime::EngineMessage::SelectCue { bank_id: bank.id, cue_id });
                                 }
+                                selection_changed = true;
                             }
 
                             // Right-click context menu for bank
@@ -136,6 +140,7 @@ impl BankBrowser {
                                         let cue_response = ui.selectable_label(is_current_cue, cue_text);
                                         if cue_response.clicked() {
                                             state.current_cue_id = Some(cue.id);
+                                            selection_changed = true;
                                             engine.send(runtime::EngineMessage::SelectCue {
                                                 bank_id: bank.id,
                                                 cue_id: cue.id,
@@ -202,6 +207,9 @@ impl BankBrowser {
                         ui.separator();
                     }
                 });
+                if selection_changed {
+                    state.sync_loop_from_current_cue();
+                }
 
                 // Status info at bottom
                 if let Some(session) = &state.session {

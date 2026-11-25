@@ -5,20 +5,11 @@ use crate::handlers::engine_events::send_add_element;
 use crate::utils::coordinates::{y_to_track_index, pixels_to_samples, find_element_at_position, ElementEdge, snap_samples};
 use std::path::Path;
 
+/// Length of a WAV file in samples at `target_sample_rate`, read from its header.
 fn probe_wav_duration_samples(path: &str, target_sample_rate: u32) -> Option<u64> {
-    let p = Path::new(path);
-    if p.extension().and_then(|e| e.to_str()).map(|ext| ext.eq_ignore_ascii_case("wav")).unwrap_or(false) {
-        if let Ok(reader) = hound::WavReader::open(p) {
-            let spec = reader.spec();
-            // `duration()` is in frames (samples per channel).
-            let frames = reader.duration() as u64;
-            // Resample duration scaling (approx) if source rate differs
-            let src_rate = spec.sample_rate.max(1) as u64;
-            let duration_seconds = frames as f64 / src_rate as f64;
-            return Some((duration_seconds * target_sample_rate as f64).round() as u64);
-        }
-    }
-    None
+    let info = runtime::asset_manager::probe_wav(Path::new(path)).ok()?;
+    let seconds = info.frames as f64 / info.sample_rate.max(1) as f64;
+    Some((seconds * target_sample_rate as f64).round() as u64)
 }
 
 /// Handle drag and drop operations

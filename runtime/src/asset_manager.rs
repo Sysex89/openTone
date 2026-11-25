@@ -49,22 +49,59 @@ impl AssetManager {
     }
 }
 
-/// Decode a WAV file (8/16/24/32-bit integer or 32-bit float PCM) into de-interleaved f32.
-pub fn load_wav(path: &Path) -> Result<SharedClipData> {
-    let mut reader = WavReader::open(path).map_err(|e| anyhow!("Failed to open WAV {}: {e}", path.display()))?;
+/// Basic facts about a WAV file, read from its header.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WavInfo {
+    pub sample_rate: u32,
+    pub channels: u16,
+    pub bits_per_sample: u16,
+    pub is_float: bool,
+    /// Length in frames (samples per channel).
+    pub frames: u64,
+}
+
+/// Open a WAV file and check it is a format `load_wav` can decode.
+fn open_supported_wav(path: &Path) -> Result<WavReader<std::io::BufReader<std::fs::File>>> {
+    let reader = WavReader::open(path).map_err(|e| anyhow!("Not a readable WAV file ({e}): {}", path.display()))?;
     let spec = reader.spec();
     let channels = spec.channels as usize;
     if channels == 0 || channels > MAX_CLIP_CHANNELS {
-        return Err(anyhow!("Unsupported channel count {channels} in {}", path.display()));
+        return Err(anyhow!("Unsupported channel count {channels} (1-{MAX_CLIP_CHANNELS}) in {}", path.display()));
     }
+    let bits = spec.bits_per_sample;
+    let supported = match spec.sample_format {
+        SampleFormat::Float => bits == 32,
+        SampleFormat::Int => (1..=32).contains(&bits),
+    };
+    if !supported {
+        let kind = if spec.sample_format == SampleFormat::Float { "float" } else { "integer" };
+        return Err(anyhow!("Unsupported sample format ({bits}-bit {kind}) in {}", path.display()));
+    }
+    Ok(reader)
+}
+
+/// Check that `path` is a WAV file the engine can play, reading only its header.
+pub fn probe_wav(path: &Path) -> Result<WavInfo> {
+    let reader = open_supported_wav(path)?;
+    let spec = reader.spec();
+    Ok(WavInfo {
+        sample_rate: spec.sample_rate,
+        channels: spec.channels,
+        bits_per_sample: spec.bits_per_sample,
+        is_float: spec.sample_format == SampleFormat::Float,
+        frames: reader.duration() as u64,
+    })
+}
+
+/// Decode a WAV file (8/16/24/32-bit integer or 32-bit float PCM) into de-interleaved f32.
+pub fn load_wav(path: &Path) -> Result<SharedClipData> {
+    let mut reader = open_supported_wav(path)?;
+    let spec = reader.spec();
+    let channels = spec.channels as usize;
     let interleaved: Vec<f32> = match spec.sample_format {
         SampleFormat::Float => reader.samples::<f32>().collect::<Result<_, _>>()?,
         SampleFormat::Int => {
-            let bits = spec.bits_per_sample;
-            if !(1..=32).contains(&bits) {
-                return Err(anyhow!("Unsupported bit depth {bits} in {}", path.display()));
-            }
-            let scale = 1.0 / (1u64 << (bits - 1)) as f32;
+            let scale = 1.0 / (1u64 << (spec.bits_per_sample - 1)) as f32;
             reader
                 .samples::<i32>()
                 .map(|s| s.map(|v| v as f32 * scale))
@@ -137,6 +174,29 @@ mod tests {
                 assert!((data.resampler_input[1][0] + 0.25).abs() < tol);
             }
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn probe_accepts_playable_files_and_rejects_others() {
+        let dir = std::env::temp_dir().join(format!("regxis_probe_test_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let ok = dir.join("ok.wav");
+        let spec = WavSpec { channels: 2, sample_rate: 48_000, bits_per_sample: 24, sample_format: SampleFormat::Int };
+        write(&ok, spec, &[[0.1, 0.2], [0.3, 0.4]]);
+        assert_eq!(
+            probe_wav(&ok).unwrap(),
+            WavInfo { sample_rate: 48_000, channels: 2, bits_per_sample: 24, is_float: false, frames: 2 }
+        );
+
+        let not_wav = dir.join("song.mp3");
+        std::fs::write(&not_wav, b"ID3\x03\x00 definitely not a wav").unwrap();
+        let err = probe_wav(&not_wav).unwrap_err().to_string();
+        assert!(err.contains("Not a readable WAV"), "{err}");
+        assert!(load_wav(&not_wav).is_err());
+
+        assert!(probe_wav(&dir.join("missing.wav")).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

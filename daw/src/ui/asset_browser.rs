@@ -12,13 +12,17 @@ impl AssetBrowser {
         egui::SidePanel::left("side_panel").show(ctx, |ui| {
             ui.heading("Assets");
 
-            // Import File button
+            // Import File button (WAV is the only format the engine can decode)
             if ui.button("Import File").clicked() {
-                if let Some(path) = rfd::FileDialog::new()
-                    .add_filter("Audio", &["wav", "flac", "mp3"])
-                    .pick_file()
+                if let Some(paths) = rfd::FileDialog::new()
+                    .add_filter("WAV audio", &["wav", "WAV"])
+                    .pick_files()
                 {
-                    state.imported_assets.push(path.display().to_string());
+                    for path in paths {
+                        if let Err(msg) = Self::import(state, &path) {
+                            state.status_message = Some(msg);
+                        }
+                    }
                 }
             }
 
@@ -46,6 +50,16 @@ impl AssetBrowser {
                 }
             }
         });
+    }
+
+    /// Add a file to the asset list if the engine can play it. Returns a user-facing error otherwise.
+    pub fn import(state: &mut DawState, path: &std::path::Path) -> Result<(), String> {
+        runtime::asset_manager::probe_wav(path).map_err(|e| format!("Cannot import: {e}"))?;
+        let asset_id = path.display().to_string();
+        if !state.imported_assets.contains(&asset_id) {
+            state.imported_assets.push(asset_id);
+        }
+        Ok(())
     }
 
     fn draw_asset_item(
@@ -82,5 +96,32 @@ impl AssetBrowser {
         );
 
         response
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn import_accepts_wav_rejects_others_and_skips_duplicates() {
+        let dir = std::env::temp_dir().join(format!("regxis_import_test_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let wav = dir.join("kick.wav");
+        let spec = hound::WavSpec { channels: 1, sample_rate: 44_100, bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
+        let mut w = hound::WavWriter::create(&wav, spec).unwrap();
+        w.write_sample(0i16).unwrap();
+        w.finalize().unwrap();
+        let mp3 = dir.join("song.mp3");
+        std::fs::write(&mp3, b"ID3 not audio we can decode").unwrap();
+
+        let mut state = DawState::new(48_000);
+        AssetBrowser::import(&mut state, &wav).unwrap();
+        AssetBrowser::import(&mut state, &wav).unwrap();
+        assert_eq!(state.imported_assets.len(), 1, "duplicates are not added twice");
+
+        let err = AssetBrowser::import(&mut state, &mp3).unwrap_err();
+        assert!(err.starts_with("Cannot import"), "{err}");
+        assert_eq!(state.imported_assets.len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

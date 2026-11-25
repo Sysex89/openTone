@@ -48,7 +48,7 @@ impl AssetBrowser {
 
     /// Add a file to the asset list if the engine can play it. Returns a user-facing error otherwise.
     pub fn import(state: &mut DawState, path: &std::path::Path) -> Result<(), String> {
-        runtime::asset_manager::probe_wav(path).map_err(|e| format!("Cannot import: {e}"))?;
+        runtime::assets::probe_wav(path).map_err(|e| format!("Cannot import: {e}"))?;
         let asset_id = path.display().to_string();
         if !state.imported_assets.contains(&asset_id) {
             state.imported_assets.push(asset_id);

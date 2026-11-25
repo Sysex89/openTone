@@ -3,8 +3,7 @@
 
 use std::time::{Duration, Instant};
 
-use runtime::engine::UIEvent;
-use runtime::{EngineMessage, LoadPriority, start_audio_engine};
+use runtime::{EngineMessage, LoadPriority, UIEvent, start_audio_engine};
 
 /// Pop events until `pred` matches one or `timeout` passes. Returns every event seen.
 fn wait_for(
@@ -15,7 +14,7 @@ fn wait_for(
     let deadline = Instant::now() + timeout;
     let mut seen = Vec::new();
     while Instant::now() < deadline {
-        while let Some(ev) = handle.receiver.pop() {
+        for ev in handle.poll_events() {
             let hit = pred(&ev);
             seen.push(ev);
             if hit {

@@ -26,6 +26,7 @@ impl Default for GlobalSettings {
 }
 
 /// Represents a complete audio project/session
+#[derive(Clone, Debug)]
 pub struct Session {
     pub id: SessionId,
     pub name: String,

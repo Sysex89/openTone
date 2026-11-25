@@ -1,0 +1,642 @@
+//! The engine driven through its handle, as the editor uses it, checked on the rendered audio.
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use runtime::{
+    AudioData, AudioEngine, AudioEngineHandle, Clip, ElementType, EngineMessage, LoadPriority,
+    Session, SessionInfo, UIEvent, create_engine,
+};
+
+const SR: u32 = 48_000;
+const BLOCK: usize = 512;
+
+struct Rig {
+    handle: AudioEngineHandle,
+    engine: AudioEngine,
+    events: Vec<UIEvent>,
+}
+
+impl Rig {
+    fn new() -> Self {
+        let (handle, engine) = create_engine(SR, 2);
+        Self {
+            handle,
+            engine,
+            events: Vec::new(),
+        }
+    }
+
+    fn send(&mut self, m: EngineMessage) {
+        self.handle.send(m);
+    }
+
+    /// Render `frames` frames; returns interleaved stereo output.
+    fn render(&mut self, frames: usize) -> Vec<f32> {
+        self.events.extend(self.handle.poll_events());
+        let mut buf = vec![0.0f32; frames * 2];
+        self.engine.process_block(&mut buf);
+        self.events.extend(self.handle.poll_events());
+        buf
+    }
+
+    fn block(&mut self) -> Vec<f32> {
+        self.render(BLOCK)
+    }
+
+    fn last_session(&mut self) -> Option<SessionInfo> {
+        self.events.extend(self.handle.poll_events());
+        self.events.iter().rev().find_map(|e| match e {
+            UIEvent::SessionUpdated(s) => Some(s.clone()),
+            _ => None,
+        })
+    }
+
+    fn last_playhead(&self) -> Option<u64> {
+        self.events.iter().rev().find_map(|e| match e {
+            UIEvent::UpdatePlayhead(p) => Some(*p),
+            _ => None,
+        })
+    }
+
+    fn add_layer(&mut self) {
+        self.send(EngineMessage::AddLayerToCue {
+            bank_id: 0,
+            cue_id: 0,
+        });
+    }
+
+    fn add_element(&mut self, layer_id: u64, element_type: ElementType, start: u64, dur: u64) {
+        self.send(EngineMessage::AddElementToCue {
+            bank_id: 0,
+            cue_id: 0,
+            layer_id,
+            element_type,
+            name: "e".into(),
+            start_time_samples: start,
+            duration_samples: dur,
+        });
+    }
+
+    /// Layer 0 with one element (id 0) spanning `[start, start+dur)`.
+    fn with_element(mut self, element_type: ElementType, start: u64, dur: u64) -> Self {
+        self.add_layer();
+        self.add_element(0, element_type, start, dur);
+        self
+    }
+
+    fn add_clip(&mut self, element_id: u64, clip: Clip) {
+        self.send(EngineMessage::AddClip {
+            bank_id: 0,
+            cue_id: 0,
+            element_id,
+            clip,
+        });
+    }
+
+    fn set_loop(&mut self, start: u64, end: u64) {
+        self.send(EngineMessage::SetLoopEnabled { enabled: true });
+        self.send(EngineMessage::SetLoopRange { start, end });
+    }
+
+    fn set_layer_mix(&mut self, layer_id: u64, volume: f32, pan: f32, mute: bool, solo: bool) {
+        self.send(EngineMessage::SetLayerMix {
+            bank_id: 0,
+            cue_id: 0,
+            layer_id,
+            volume,
+            pan,
+            mute,
+            solo,
+        });
+    }
+}
+
+fn audio(channels: Vec<Vec<f32>>) -> Arc<AudioData> {
+    Arc::new(AudioData::new("test", "test.wav", SR, channels).unwrap())
+}
+
+/// A clip holding a constant (DC) signal.
+fn dc_clip(channels: usize, frames: usize, value: f32) -> Clip {
+    Clip::new(audio(vec![vec![value; frames]; channels]), 0)
+}
+
+/// A mono clip whose sample `i` is `i / 1e6`, so the output shows which frame played.
+fn ramp_clip(frames: usize) -> Clip {
+    Clip::new(
+        audio(vec![(0..frames).map(|i| i as f32 / 1e6).collect()]),
+        0,
+    )
+}
+
+fn left(buf: &[f32]) -> Vec<f32> {
+    buf.iter().step_by(2).copied().collect()
+}
+
+fn peak(buf: &[f32]) -> f32 {
+    buf.iter().fold(0.0, |a, b| a.max(b.abs()))
+}
+
+/// Frame index a ramp clip sample stands for.
+fn frame_of(sample: f32) -> i64 {
+    (sample * 1e6).round() as i64
+}
+
+#[test]
+fn mono_clip_plays_on_both_channels() {
+    let mut rig = Rig::new().with_element(ElementType::Sequential, 0, SR as u64);
+    rig.add_clip(0, dc_clip(1, SR as usize, 0.5));
+    rig.send(EngineMessage::Play);
+    let out = rig.block();
+    let right: Vec<f32> = out.iter().skip(1).step_by(2).copied().collect();
+    assert_eq!(peak(&left(&out)), 0.5);
+    assert_eq!(peak(&right), 0.5);
+}
+
+#[test]
+fn add_clip_publishes_session_update() {
+    let mut rig = Rig::new().with_element(ElementType::Sequential, 0, SR as u64);
+    rig.add_clip(0, dc_clip(2, 1000, 0.5));
+    let session = rig.last_session().expect("SessionUpdated after AddClip");
+    let clip = &session.banks[0].cue_infos[0].layers[0].elements[0].clips[0];
+    assert_eq!(clip.length_samples, 1000);
+    assert_eq!(session.active_cue, Some((0, 0)));
+}
+
+#[test]
+fn clip_timing_is_sample_exact() {
+    let mut rig = Rig::new().with_element(ElementType::Sequential, 100, SR as u64);
+    let mut clip = ramp_clip(1500);
+    clip.element_offset_samples = 50;
+    rig.add_clip(0, clip);
+    rig.send(EngineMessage::Play);
+    let out = left(&rig.render(4 * BLOCK));
+    assert_eq!(peak(&out[..150]), 0.0, "silent before the clip starts");
+    for t in [150, 151, 700, 1649] {
+        assert_eq!(frame_of(out[t]), t as i64 - 150, "timeline frame {t}");
+    }
+    assert_eq!(peak(&out[1650..]), 0.0, "silent after the clip ends");
+}
+
+#[test]
+fn element_end_cuts_the_clip_off() {
+    let mut rig = Rig::new().with_element(ElementType::Sequential, 0, 300);
+    rig.add_clip(0, dc_clip(1, 1000, 0.5));
+    rig.send(EngineMessage::Play);
+    let out = left(&rig.block());
+    assert_eq!(out[299], 0.5);
+    assert_eq!(out[300], 0.0);
+}
+
+#[test]
+fn loop_wraps_on_the_exact_frame() {
+    // A loop length that is not a multiple of the block size: the wrap lands mid-block.
+    let mut rig = Rig::new().with_element(ElementType::Sequential, 0, SR as u64);
+    rig.add_clip(0, ramp_clip(SR as usize));
+    rig.set_loop(200, 1000);
+    rig.send(EngineMessage::Play);
+    let out = left(&rig.render(4 * BLOCK));
+    // Frames 0..1000 play straight; then each pass plays 200..1000 again.
+    let expected: Vec<i64> = (0..1000)
+        .chain((0..).flat_map(|_| 200..1000))
+        .take(out.len())
+        .collect();
+    let got: Vec<i64> = out.iter().map(|&s| frame_of(s)).collect();
+    assert_eq!(got, expected);
+}
+
+#[test]
+fn loop_wraps_with_any_block_size() {
+    for block in [1, 7, 333, 1000, 5000, 10_000] {
+        let mut rig = Rig::new().with_element(ElementType::Sequential, 0, SR as u64);
+        rig.add_clip(0, ramp_clip(SR as usize));
+        rig.set_loop(100, 900);
+        rig.send(EngineMessage::Play);
+        let mut got = Vec::new();
+        while got.len() < 4000 {
+            got.extend(left(&rig.render(block)).iter().map(|&s| frame_of(s)));
+        }
+        let expected: Vec<i64> = (0..900)
+            .chain((0..).flat_map(|_| 100..900))
+            .take(got.len())
+            .collect();
+        assert_eq!(got, expected, "block size {block}");
+    }
+}
+
+#[test]
+fn round_robin_advances_each_loop_pass() {
+    let mut rig = Rig::new().with_element(ElementType::RoundRobin, 0, 1000);
+    rig.add_clip(0, dc_clip(1, 1000, 0.25));
+    rig.add_clip(0, dc_clip(1, 1000, 0.5));
+    rig.set_loop(0, 1000);
+    rig.send(EngineMessage::Play);
+    let out = left(&rig.render(4000));
+    let per_pass: Vec<f32> = out.chunks(1000).map(|pass| pass[500]).collect();
+    assert_eq!(per_pass, [0.25, 0.5, 0.25, 0.5]);
+}
+
+#[test]
+fn sequential_restarts_after_stop() {
+    let mut rig = Rig::new().with_element(ElementType::Sequential, 0, 1000);
+    rig.add_clip(0, dc_clip(1, 1000, 0.25));
+    rig.add_clip(0, dc_clip(1, 1000, 0.5));
+    rig.set_loop(0, 1000);
+    rig.send(EngineMessage::Play);
+    let out = left(&rig.render(3000));
+    assert_eq!(out[2500], 0.5, "second pass onwards holds the last clip");
+    rig.send(EngineMessage::Stop);
+    rig.send(EngineMessage::Play);
+    assert_eq!(
+        left(&rig.block())[10],
+        0.25,
+        "stop rewinds the behavior too"
+    );
+}
+
+#[test]
+fn edits_during_playback_do_not_interrupt_it() {
+    let mut rig = Rig::new().with_element(ElementType::RoundRobin, 0, 1000);
+    rig.add_clip(0, dc_clip(1, 1000, 0.25));
+    rig.add_clip(0, dc_clip(1, 1000, 0.5));
+    rig.set_loop(0, 1000);
+    rig.send(EngineMessage::Play);
+    rig.render(1500); // into the second pass, which plays clip 1
+    // Unrelated edits: a new layer and element.
+    rig.add_layer();
+    rig.add_element(1, ElementType::Sequential, 5000, 100);
+    let out = left(&rig.render(100));
+    assert_eq!(rig.last_playhead(), Some(600), "the playhead kept going");
+    assert_eq!(out[0], 0.5, "the element kept its place in its round robin");
+}
+
+#[test]
+fn seek_plays_from_the_new_position() {
+    let mut rig = Rig::new().with_element(ElementType::Sequential, 0, SR as u64);
+    rig.add_clip(0, ramp_clip(SR as usize));
+    rig.send(EngineMessage::Seek(12_345));
+    rig.send(EngineMessage::Play);
+    let out = left(&rig.block());
+    assert_eq!(frame_of(out[0]), 12_345);
+    assert_eq!(frame_of(out[BLOCK - 1]), 12_345 + BLOCK as i64 - 1);
+}
+
+#[test]
+fn layer_volume_mute_and_solo_glide_without_steps() {
+    let mut rig = Rig::new().with_element(ElementType::Sequential, 0, SR as u64);
+    rig.add_clip(0, dc_clip(2, SR as usize, 0.5));
+    rig.send(EngineMessage::Play);
+    assert_eq!(peak(&rig.block()), 0.5);
+
+    rig.set_layer_mix(0, 0.5, 0.0, false, false);
+    let glide = left(&rig.block());
+    assert!(
+        glide.windows(2).all(|w| (w[0] - w[1]).abs() < 0.01),
+        "the change is smoothed, not a step"
+    );
+    rig.render(SR as usize / 10);
+    assert!(
+        (peak(&rig.block()) - 0.25).abs() < 1e-4,
+        "settles at half volume"
+    );
+
+    rig.set_layer_mix(0, 1.0, 0.0, true, false);
+    rig.render(SR as usize / 10);
+    assert_eq!(peak(&rig.block()), 0.0, "muted layer is silent");
+
+    // Soloing another layer silences this one.
+    rig.set_layer_mix(0, 1.0, 0.0, false, false);
+    rig.add_layer();
+    rig.set_layer_mix(1, 1.0, 0.0, false, true);
+    rig.render(SR as usize / 10);
+    assert_eq!(peak(&rig.block()), 0.0, "non-soloed layer is silent");
+}
+
+#[test]
+fn hard_pan_left_silences_right() {
+    let mut rig = Rig::new().with_element(ElementType::Sequential, 0, SR as u64);
+    rig.add_clip(0, dc_clip(2, SR as usize, 0.5));
+    rig.set_layer_mix(0, 1.0, -1.0, false, false);
+    rig.send(EngineMessage::Play);
+    let out = rig.block();
+    let right: Vec<f32> = out.iter().skip(1).step_by(2).copied().collect();
+    assert_eq!(peak(&out), 0.5);
+    assert_eq!(peak(&right), 0.0);
+}
+
+#[test]
+fn crossfade_blends_smoothly_across_the_element() {
+    let mut rig = Rig::new().with_element(ElementType::Crossfade, 0, 4096);
+    rig.add_clip(0, dc_clip(1, 4096, 0.0));
+    rig.add_clip(0, dc_clip(1, 4096, 1.0));
+    rig.send(EngineMessage::Play);
+    let out = left(&rig.render(4096));
+    assert_eq!(out[0], 0.0);
+    assert!(
+        (out[1024] - 0.5).abs() < 1e-3,
+        "a quarter in: half way to clip 1"
+    );
+    assert!((out[2048] - 1.0).abs() < 1e-3, "half way: all clip 1");
+    let max_step = out
+        .windows(2)
+        .map(|w| (w[1] - w[0]).abs())
+        .fold(0.0, f32::max);
+    assert!(
+        max_step < 1e-3,
+        "weights change per sample, not per block ({max_step})"
+    );
+}
+
+#[test]
+fn element_starting_mid_block_is_not_skipped() {
+    let mut rig = Rig::new().with_element(ElementType::Sequential, 100, SR as u64);
+    rig.add_clip(0, dc_clip(2, SR as usize, 0.5));
+    rig.send(EngineMessage::Play);
+    let first = left(&rig.block());
+    assert_eq!(peak(&first[..100]), 0.0, "nothing before the element start");
+    assert_eq!(first[100], 0.5);
+}
+
+#[test]
+fn duplicating_an_element_copies_its_clips() {
+    let mut rig = Rig::new().with_element(ElementType::Sequential, 0, 1000);
+    rig.add_clip(0, dc_clip(1, 1000, 0.25));
+    rig.send(EngineMessage::DuplicateElementInCue {
+        bank_id: 0,
+        cue_id: 0,
+        element_id: 0,
+    });
+    let session = rig.last_session().unwrap();
+    let elements = &session.banks[0].cue_infos[0].layers[0].elements;
+    assert_eq!(elements.len(), 2);
+    assert_eq!(elements[1].clips.len(), 1);
+    assert_ne!(elements[1].clips[0].id, elements[0].clips[0].id);
+    rig.send(EngineMessage::Play);
+    assert_eq!(left(&rig.block())[0], 0.5, "both copies play");
+}
+
+#[test]
+fn bank_and_cue_ids_are_not_reused() {
+    let mut rig = Rig::new();
+    for name in ["A", "B"] {
+        rig.send(EngineMessage::CreateBank {
+            name: name.into(),
+            load_priority: LoadPriority::OnDemand,
+        });
+    }
+    rig.send(EngineMessage::DeleteBank(1));
+    rig.send(EngineMessage::CreateBank {
+        name: "C".into(),
+        load_priority: LoadPriority::OnDemand,
+    });
+    rig.send(EngineMessage::CreateCue {
+        bank_id: 0,
+        name: "c1".into(),
+    });
+    rig.send(EngineMessage::DeleteCue {
+        bank_id: 0,
+        cue_id: 1,
+    });
+    rig.send(EngineMessage::CreateCue {
+        bank_id: 0,
+        name: "c2".into(),
+    });
+    let s = rig.last_session().unwrap();
+    let banks: Vec<(u64, &str)> = s.banks.iter().map(|b| (b.id, b.name.as_str())).collect();
+    assert_eq!(banks, vec![(0, "Default Bank"), (2, "B"), (3, "C")]);
+    let cues: Vec<(u64, &str)> = s.banks[0]
+        .cue_infos
+        .iter()
+        .map(|c| (c.id, c.name.as_str()))
+        .collect();
+    assert_eq!(cues, vec![(0, "Default Cue"), (2, "c2")]);
+}
+
+#[test]
+fn deleting_the_active_cue_stops_playback() {
+    let mut rig = Rig::new().with_element(ElementType::Sequential, 0, SR as u64);
+    rig.add_clip(0, dc_clip(1, SR as usize, 0.5));
+    rig.send(EngineMessage::Play);
+    assert!(peak(&rig.block()) > 0.0);
+    rig.send(EngineMessage::DeleteCue {
+        bank_id: 0,
+        cue_id: 0,
+    });
+    assert_eq!(peak(&rig.block()), 0.0);
+    assert_eq!(rig.last_session().unwrap().active_cue, None);
+    assert!(!rig.handle.is_playing());
+}
+
+#[test]
+fn selecting_another_cue_stops_and_rewinds() {
+    let mut rig = Rig::new().with_element(ElementType::Sequential, 0, SR as u64);
+    rig.add_clip(0, dc_clip(1, SR as usize, 0.5));
+    rig.send(EngineMessage::Play);
+    rig.render(2000);
+    rig.send(EngineMessage::CreateCue {
+        bank_id: 0,
+        name: "other".into(),
+    });
+    rig.send(EngineMessage::SelectCue {
+        bank_id: 0,
+        cue_id: 1,
+    });
+    assert_eq!(peak(&rig.block()), 0.0);
+    assert_eq!(rig.last_playhead(), Some(0));
+}
+
+#[test]
+fn replace_session_plays_the_new_session() {
+    let mut rig = Rig::new();
+    let mut session = Session::new("Loaded".into());
+    let mut bank = runtime::Bank::new(5, "Loaded Bank".into(), LoadPriority::Essential);
+    let mut cue = runtime::Cue::new(7, "Loaded Cue".into(), SR);
+    let mut layer = runtime::Layer::new(cue.next_layer_id(), "L".into());
+    let mut element = runtime::Element::new(
+        cue.next_element_id(),
+        0,
+        ElementType::Sequential,
+        "E".into(),
+        0,
+        1000,
+    );
+    element.add_clip(dc_clip(1, 1000, 0.75));
+    layer.add_element(element);
+    cue.add_layer(layer);
+    bank.add_cue(cue);
+    session.add_bank(bank);
+    rig.handle.replace_session(session, Some((5, 7)));
+    let s = rig.last_session().unwrap();
+    assert_eq!(s.name, "Loaded");
+    assert_eq!(s.active_cue, Some((5, 7)));
+    rig.send(EngineMessage::Play);
+    assert_eq!(left(&rig.block())[0], 0.75);
+}
+
+#[test]
+fn device_buffers_larger_than_the_internal_block_are_rendered_whole() {
+    let mut rig = Rig::new().with_element(ElementType::Sequential, 0, SR as u64);
+    rig.add_clip(0, ramp_clip(SR as usize));
+    rig.send(EngineMessage::Play);
+    let out = left(&rig.render(runtime::engine::MAX_BLOCK_FRAMES * 3 + 17));
+    assert!(
+        out.iter()
+            .enumerate()
+            .all(|(i, &s)| frame_of(s) == i as i64)
+    );
+}
+
+#[test]
+fn non_stereo_devices_are_supported() {
+    for channels in [1usize, 6] {
+        let (mut handle, mut engine) = create_engine(SR, channels);
+        handle.send(EngineMessage::AddLayerToCue {
+            bank_id: 0,
+            cue_id: 0,
+        });
+        handle.send(EngineMessage::AddElementToCue {
+            bank_id: 0,
+            cue_id: 0,
+            layer_id: 0,
+            element_type: ElementType::Sequential,
+            name: "e".into(),
+            start_time_samples: 0,
+            duration_samples: 1000,
+        });
+        handle.send(EngineMessage::AddClip {
+            bank_id: 0,
+            cue_id: 0,
+            element_id: 0,
+            clip: dc_clip(1, 1000, 0.5),
+        });
+        handle.send(EngineMessage::Play);
+        let mut buf = vec![1.0f32; 256 * channels];
+        engine.process_block(&mut buf);
+        for frame in buf.chunks(channels) {
+            assert_eq!(frame[0], 0.5, "{channels} channels");
+            if channels > 1 {
+                assert_eq!(frame[1], 0.5);
+                assert!(
+                    frame[2..].iter().all(|&s| s == 0.0),
+                    "extra channels are silent"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn many_edits_while_the_engine_is_not_running_are_not_lost() {
+    let mut rig = Rig::new().with_element(ElementType::Sequential, 0, SR as u64);
+    // Far more graphs than may be in flight, with no audio thread consuming them.
+    for i in 0..200 {
+        rig.handle.send(EngineMessage::MoveElementInCue {
+            bank_id: 0,
+            cue_id: 0,
+            element_id: 0,
+            new_layer_id: 0,
+            new_start_time_samples: i,
+            new_duration_samples: SR as u64,
+        });
+    }
+    rig.add_clip(0, dc_clip(1, SR as usize, 0.5));
+    rig.send(EngineMessage::Play);
+    for _ in 0..20 {
+        rig.block(); // the engine catches up
+    }
+    rig.send(EngineMessage::Stop);
+    rig.send(EngineMessage::Play);
+    let out = left(&rig.block());
+    assert_eq!(peak(&out[..199]), 0.0, "the last move (start 199) won");
+    assert_eq!(out[199], 0.5);
+}
+
+/// Write a mono 16-bit WAV of `frames` frames at `rate`.
+fn temp_wav(name: &str, rate: u32, frames: usize) -> String {
+    let dir = std::env::temp_dir().join(format!("opentone_engine_test_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(name);
+    let spec = hound::WavSpec {
+        channels: 1,
+        sample_rate: rate,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let mut w = hound::WavWriter::create(&path, spec).unwrap();
+    for _ in 0..frames {
+        w.write_sample(16_384i16).unwrap();
+    }
+    w.finalize().unwrap();
+    path.to_string_lossy().into_owned()
+}
+
+/// Poll until `pred` holds or a few seconds pass.
+fn wait_until(rig: &mut Rig, mut pred: impl FnMut(&[UIEvent]) -> bool) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
+        rig.events.extend(rig.handle.poll_events());
+        if pred(&rig.events) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    false
+}
+
+#[test]
+fn clips_load_in_the_background() {
+    let path = temp_wav("bg.wav", 44_100, 4410);
+    let mut rig = Rig::new().with_element(ElementType::Sequential, 0, SR as u64);
+    rig.handle.load_clip(0, 0, 0, &path, 0);
+    assert_eq!(rig.handle.loads_in_progress(), 1);
+    let loaded = wait_until(&mut rig, |events| {
+        events.iter().any(|e| {
+            matches!(e, UIEvent::SessionUpdated(s)
+            if s.banks[0].cue_infos[0].layers.first()
+                .and_then(|l| l.elements.first())
+                .is_some_and(|el| el.clips.len() == 1))
+        })
+    });
+    assert!(loaded, "the clip never arrived");
+    assert_eq!(rig.handle.loads_in_progress(), 0);
+    let clip = &rig.last_session().unwrap().banks[0].cue_infos[0].layers[0].elements[0].clips[0];
+    assert_eq!(clip.length_samples, 4800, "converted to the engine rate");
+    rig.send(EngineMessage::Play);
+    assert!((left(&rig.block())[100] - 0.5).abs() < 1e-3);
+}
+
+#[test]
+fn failed_background_loads_are_reported() {
+    let mut rig = Rig::new().with_element(ElementType::Sequential, 0, SR as u64);
+    rig.handle.load_clip(0, 0, 0, "/definitely/missing.wav", 0);
+    let failed = wait_until(&mut rig, |events| {
+        events.iter().any(|e| {
+            matches!(e, UIEvent::ClipLoadFailed { path, .. }
+            if path == "/definitely/missing.wav")
+        })
+    });
+    assert!(failed);
+    assert_eq!(rig.handle.loads_in_progress(), 0);
+}
+
+#[test]
+fn loads_aimed_at_a_replaced_session_are_dropped() {
+    let path = temp_wav("stale.wav", SR, 100);
+    let mut rig = Rig::new().with_element(ElementType::Sequential, 0, SR as u64);
+    rig.handle.load_clip(0, 0, 0, &path, 0);
+    rig.send(EngineMessage::NewProject {
+        name: "New".into(),
+        sample_rate: None,
+    });
+    rig.add_layer();
+    rig.add_element(0, ElementType::Sequential, 0, SR as u64);
+    std::thread::sleep(Duration::from_millis(300));
+    let s = rig.last_session().unwrap();
+    assert_eq!(s.name, "New");
+    assert!(
+        s.banks[0].cue_infos[0].layers[0].elements[0]
+            .clips
+            .is_empty(),
+        "the old session's clip must not land in the new session's element 0"
+    );
+}

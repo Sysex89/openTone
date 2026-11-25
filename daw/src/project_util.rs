@@ -4,9 +4,8 @@ use crate::state::DawState;
 use file_format::behavior::{behavior_from_params, behavior_params};
 use file_format::project::model::*;
 use runtime::element::Element;
-use runtime::element::SoundClip;
 use runtime::layer::Layer;
-use runtime::{Bank, BankId, Cue, CueId, ElementType, LoadPriority, Session};
+use runtime::{Bank, BankId, Clip, Cue, CueId, ElementType, LoadPriority, Session};
 
 fn element_type_name(t: ElementType) -> &'static str {
     match t {
@@ -119,6 +118,12 @@ pub fn build_project_from_state(state: &DawState) -> Option<Project> {
     Some(project)
 }
 
+/// A project file and the session built from it, ready to hand to the engine.
+pub struct ProjectLoad {
+    pub project: Project,
+    pub loaded: LoadedSession,
+}
+
 /// Result of turning a saved project into a runtime session.
 pub struct LoadedSession {
     pub session: Session,
@@ -128,15 +133,16 @@ pub struct LoadedSession {
 }
 
 /// Build a runtime [`Session`] from a project. `build_clip(path, element_offset)` loads audio
-/// and builds a clip at the engine rate (normally `AudioEngineHandle::build_clip`).
-/// Runs on the UI thread; the result is handed to the engine with `replace_session`.
+/// and builds a clip at the engine rate (normally `AssetLoader::clip`). Loading audio takes a
+/// while, so the editor runs this on a background thread and hands the result to the engine
+/// with `replace_session`.
 ///
 /// Sample positions are stored at the project's sample rate and rescaled to `engine_rate`.
 pub fn build_session_from_project(
     project: &Project,
     engine_rate: u32,
     path: Option<PathBuf>,
-    mut build_clip: impl FnMut(&str, u64) -> anyhow::Result<SoundClip>,
+    mut build_clip: impl FnMut(&str, u64) -> anyhow::Result<Clip>,
 ) -> LoadedSession {
     let project_rate = if project.session.sample_rate == 0 {
         engine_rate
@@ -240,7 +246,6 @@ pub fn build_session_from_project(
 mod tests {
     use super::*;
     use runtime::SessionInfo;
-    use std::sync::Arc;
 
     const ENGINE_RATE: u32 = 48_000;
 
@@ -263,14 +268,9 @@ mod tests {
         path.to_string_lossy().into_owned()
     }
 
-    fn clip_builder(engine_rate: u32) -> impl FnMut(&str, u64) -> anyhow::Result<SoundClip> {
-        move |path, offset| {
-            let shared = Arc::new(runtime::asset_manager::load_wav(std::path::Path::new(
-                path,
-            ))?);
-            SoundClip::new(0, 0, path.to_string(), shared, offset, engine_rate)
-                .map_err(anyhow::Error::msg)
-        }
+    fn clip_builder(engine_rate: u32) -> impl FnMut(&str, u64) -> anyhow::Result<Clip> {
+        let loader = runtime::AssetLoader::new(engine_rate);
+        move |path, offset| loader.clip(path, offset)
     }
 
     fn sample_project(wav: &str, clip_len: u64) -> Project {
@@ -435,7 +435,7 @@ mod tests {
         let el = &cue.layers[0].elements[1];
         assert_eq!(el.start_time_samples, 48_000, "one second stays one second");
         assert_eq!(
-            el.clips[0].output_len(),
+            el.clips[0].len_samples(),
             4800,
             "clip length is reported at the engine rate"
         );

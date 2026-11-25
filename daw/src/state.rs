@@ -2,7 +2,7 @@ use crate::config::{DawConfig, Theme};
 use crate::ui::bank_browser::BankBrowserState;
 use eframe::egui;
 use runtime::{BankId, BankInfo, CueId, CueInfo, SessionInfo};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 /// Main application state
 #[derive(Debug)]
@@ -32,9 +32,6 @@ pub struct DawState {
     // Interaction state
     pub interaction: InteractionState,
 
-    // Audio feedback
-    pub clip_volumes: HashMap<u64, f32>,
-
     // Configuration
     pub config: DawConfig,
     pub theme: Theme,
@@ -52,6 +49,15 @@ pub struct DawState {
     pub status_message: Option<String>,
     /// Why audio output is unavailable, if it is (the engine then runs silently).
     pub audio_output_error: Option<String>,
+    /// A project whose audio is being loaded on a background thread.
+    pub pending_project: Option<PendingProjectLoad>,
+}
+
+/// A project being loaded on a background thread; decoding its audio can take a while.
+#[derive(Debug)]
+pub struct PendingProjectLoad {
+    pub path: std::path::PathBuf,
+    pub result: std::sync::mpsc::Receiver<crate::project_util::ProjectLoad>,
 }
 
 /// An asset dropped where no element exists yet. The engine assigns IDs, so we wait for the
@@ -167,7 +173,6 @@ impl DawState {
                 resizing_element: None,
                 context_menu: None,
             },
-            clip_volumes: HashMap::new(),
             config: DawConfig::default(),
             theme: Theme::default(),
             bank_browser_state: BankBrowserState::default(),
@@ -176,6 +181,7 @@ impl DawState {
             pending_drops: Vec::new(),
             status_message: None,
             audio_output_error: None,
+            pending_project: None,
         }
     }
 
@@ -216,6 +222,7 @@ impl DawState {
         self.current_cue_id = None;
         self.playhead_position = 0;
         self.pending_drops.clear();
+        self.pending_project = None;
         self.clear_selection();
         self.selection.selected_element_ids.clear();
         self.interaction.dragging_clip = None;

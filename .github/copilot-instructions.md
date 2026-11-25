@@ -8,62 +8,59 @@ Rust cargo workspace (root `Cargo.toml`) with 3 crates:
 - `daw/`: egui/eframe desktop authoring tool driving the engine by sending `EngineMessage`s and reacting to `UIEvent`s.
 - `file_format/`: editable project format (`.rgxproj`, JSON, versioned with migrations) and the optimized runtime export (`.otex`, bincode) plus export diagnostics.
 
-Always keep the engine thread real-time safe: no disk IO, no blocking, and avoid allocation inside the audio callback.
+Always keep the audio thread real-time safe: no disk IO, no blocking, no allocating or freeing memory. `runtime/tests/realtime.rs` enforces this with a counting allocator; extend its scenario when you add an engine path.
 
 ## 2. Core Runtime Architecture
-Primary file: `runtime/src/engine.rs`.
-- `EngineMessage` (UI -> engine) and `UIEvent` (engine -> UI) travel over lock-free ring buffers (`HeapRb`). A third ring returns retired objects (`Garbage`, e.g. a replaced `Session`) so they are freed on the UI thread (`AudioEngineHandle::collect_garbage`, called once per UI frame).
-- Hierarchy: `Session` → `Bank` → `Cue` → `Layer` → `Element` → `SoundClip`. UI mirrors: `SessionInfo`, `BankInfo`, `CueInfo`, `LayerInfo`, `ElementInfo`, `ClipInfo`. `SessionInfo::active_cue` is the cue the engine plays/edits.
-- The engine renders stereo into a reusable mix buffer, then maps it to the device's channel count and sample format (`process_block_typed`).
+Two sides, connected by lock-free ring buffers (`HeapRb`):
+- **Handle** (`runtime/src/handle.rs`, `AudioEngineHandle`, lives on the UI thread): owns the editable model `Session` → `Bank` → `Cue` → `Layer` → `Element` → `Clip`. `send(EngineMessage)` applies edits to it immediately and queues `UIEvent::SessionUpdated` (UI mirrors: `SessionInfo`, `BankInfo`, `CueInfo`, `LayerInfo`, `ElementInfo`, `ClipInfo`; `SessionInfo::active_cue` is the cue being played and edited). After each edit it compiles the active cue into a `CueGraph` and sends it to the audio thread. `poll_events()` (once per UI frame) returns `UIEvent`s, adds finished background loads, frees retired graphs and flushes queued commands.
+- **Audio thread** (`runtime/src/engine.rs`, `AudioEngine`): plays the current `CueGraph`. Commands: `SetGraph`, `ClearGraph`, `Play`, `Pause`, `Stop`, `Seek`. Sends `EngineEvent::Playhead`. Replaced graphs go back through a garbage ring to be freed by the handle; the handle keeps at most `MAX_GRAPHS_IN_FLIGHT` graphs out so that ring never fills, and coalesces unsent graphs under backpressure.
+- **Render graph** (`runtime/src/graph.rs`): flat arrays of layer, element and clip nodes plus per-element playback state (`ElementState`: current clip, pass count, RNG) and smoothed layer gains. A new graph of the same cue adopts the old one's state by ID (`adopt_state`), so edits never interrupt playback; a different cue (or `reset`) stops and rewinds.
 
-Per block (`render`):
-1. Drain `EngineMessage`s; structural changes set a flag and one `SessionUpdated` snapshot is sent at the end.
-2. For each layer (gain from volume/pan, silenced by mute or another layer's solo) and element, `Element::prepare_mix_set` picks the active clip(s) and weights; `SoundClip::render_into` resamples and mixes without allocating.
-3. Advance the playhead, wrap the cue loop (marking a new element pass), push `UpdatePlayhead` and `VolumeUpdate`.
+Per block (`AudioEngine::render`, at most `MAX_BLOCK_FRAMES` per step): apply commands; split the block at the loop end so the loop wraps on the exact frame (`CueGraph::wrap` marks a new element pass); for each layer, each element picks its clip(s) (`ElementState::select`), clips are summed into a layer bus, and the bus is mixed in at the layer gain, which glides (5 ms one-pole) towards its target. Clips are plain reads from audio already at the engine rate: no per-clip state. Output is mapped to the device's channel count and sample format (`process_block_typed`).
 
-Anything heavy happens on the UI thread via `AudioEngineHandle`:
-- `build_clip` / `load_clip` decode audio (cached by `AssetManager`) and build the clip + resampler, then send `EngineMessage::AddClip`.
-- `replace_session` swaps in a fully built `Session` (project load).
+`create_engine(rate, channels)` returns a handle and an engine without starting a thread or device; tests and offline rendering call `AudioEngine::process_block` directly.
 
 ## 3. DAW (egui) Structure
 Entry: `daw/src/main.rs` → `DawApp` (`daw/src/app.rs`). Update loop:
-1. `handle_engine_events` updates `DawState`, advances pending asset drops, collects garbage.
+1. `handle_engine_events` polls the handle, updates `DawState`, advances pending asset drops and finishes a background project load (`finish_project_load`).
 2. Panels: `StatusPanel` (new/save/load/export, snap, status message), `BankBrowser`, `AssetBrowser`, `ContextMenu`, `TransportControls`, `LayerMixer` (per-track M/S/volume/pan), `Timeline`.
 
 Selection: `DawState.current_bank_id/current_cue_id`. When the UI selects a cue it sends `SelectCue`. `DawState::update_session` keeps a still-valid UI selection, otherwise adopts `SessionInfo::active_cue`; loop settings always mirror the selected cue.
 
-Asset drops: onto an element → `load_clip` into it. Onto empty space → `AddElementToCue` (and `AddLayerToCue` if needed) and a `PendingDrop` that loads the clip once a `SessionUpdated` shows the new element (IDs are engine-assigned; never predict them).
+Asset drops: onto an element → `load_clip` into it (loads in the background; failures arrive as `UIEvent::ClipLoadFailed`). Onto empty space → `AddElementToCue` (and `AddLayerToCue` if needed) and a `PendingDrop` that loads the clip once a `SessionUpdated` shows the new element (IDs are engine-assigned; never predict them).
 
-Project IO lives in `daw/src/project_util.rs` (`build_project_from_state`, `build_session_from_project`) and `daw/src/ui/status_panel.rs`.
+Project IO lives in `daw/src/project_util.rs` (`build_project_from_state`, `build_session_from_project`) and `daw/src/ui/status_panel.rs`. Loading parses the file on the UI thread, builds the session on a background thread with `AudioEngineHandle::loader()`, and hands it over with `replace_session`.
 
 ## 4. Message/Event Workflow
 When adding features:
-- Add an `EngineMessage` variant and handle it in `AudioEngine::handle_messages`. If it needs heavy preparation, build the data on the UI side (see `AddClip`, `ReplaceSession`) and send it ready to use.
-- For structural changes set `needs_session_update = true` so the UI gets a fresh `SessionInfo` (single source of truth for UI lists). Avoid fine-grained events unless performance requires them.
+- Add an `EngineMessage` variant and handle it in `AudioEngineHandle::apply_edit` (edits) or map it to a `Command` (transport). Anything the audio thread needs must be in the `CueGraph`, built in `CueGraph::build`.
+- Edits queue one `SessionUpdated` (single source of truth for UI lists). Avoid fine-grained events unless performance requires them.
 
 Transport semantics:
-- `Play` resumes from a paused/seeked position, otherwise restarts the cue; `Pause`; `Stop` resets playhead and element state.
-- `Seek(position)` retimes clip resampler positions.
-- `SelectCue` stops the previous cue.
+- `Play` continues from the current playhead (after `Pause`, `Seek` or `Stop`); `Pause`; `Stop` rewinds to 0 and resets element state.
+- `Seek(position)` moves the playhead; landing inside an element does not start a new pass.
+- `SelectCue`, `ReplaceSession` and `NewProject` stop and rewind.
+- With looping on, a playhead at or past the loop end jumps to the loop start.
 
 ## 5. Element & Clip Semantics
 `ElementType`: Sequential (advance, hold last), RoundRobin (wrap), Random (no immediate repeat), Crossfade (weighted mix of adjacent clips over the element span), Conditional (rules compiled from `behavior_params`).
 
-Clip choice advances once per *pass*: when the playhead enters the element after having played it, including when the cue loop wraps (`Element::begin_new_pass`). Seeks inside an element do not advance it. `Element::behavior_params` keeps the export-format JSON so the editor can round-trip it (`file_format::behavior`).
+Clip choice advances once per *pass*: when the playhead enters the element after having played it, including when the cue loop wraps (`CueGraph::wrap`). Seeks inside an element do not advance it. `Element::behavior_params` keeps the export-format JSON so the editor can round-trip it (`file_format::behavior`); `set_behavior_params` compiles conditional rules and the crossfade `curve` (`Linear` or `EqualPower`). Crossfade weights are computed per sample.
 
-Clip time math: absolute clip start = `element.start_time_samples + clip.element_offset_samples`; output length = `SoundClip::output_len()` (at the engine rate). Clips are cut at the element end.
+Clip time math: absolute clip start = `element.start_time_samples + clip.element_offset_samples`; length = `Clip::len_samples()` (at the engine rate). Clips are cut at the element end.
 
 ## 6. Adding Audio Features Safely
-- Preallocate per-clip/element/layer buffers (see `SoundClip::scratch` / `resampled_buffer`), never `unwrap` in the callback.
-- For new metering, accumulate during mixing and extend `VolumeUpdate` or add an event.
+- Size every buffer the audio thread uses when the graph or engine is built; render code may only index and write into them. Never `unwrap` in the callback.
+- Audio-thread state that must survive edits belongs in the graph next to `ElementState` / `layer_gains` and must be carried over in `adopt_state`.
+- Values the UI needs from the audio thread go out as small `EngineEvent`s (no heap data).
 
 ## 7. Asset Handling
-`AssetManager` (owned by `AudioEngineHandle`) caches decoded WAVs by path as `Arc<SharedClipData>`: de-interleaved f32 (8/16/24/32-bit int, 32-bit float; up to `MAX_CLIP_CHANNELS`). New formats should produce the same structure.
+`runtime/src/assets.rs`. `AudioData` is de-interleaved f32 at the engine rate, one or two channels (sources with more keep their first two). `load_wav` decodes 8/16/24/32-bit integer and 32-bit float WAV and converts the rate once, offline, with rubato's `FftFixedIn` (delay-compensated, exact length `converted_len`); same-rate audio is untouched. `AssetLoader` (cheap to clone, any thread) shares loaded audio by path through weak references, so audio is freed once no clip uses it. `LoadQueue` runs loads on up to four worker threads for `AudioEngineHandle::load_clip`. New formats should produce `AudioData`.
 
 ## 8. Conventions & Patterns
 - UI never mutates engine structs directly; always `AudioEngineHandle::send` (or the handle helpers above).
 - IDs are `u64`. Bank IDs (per session) and cue IDs (per bank) come from counters and are never reused; layer/element/clip IDs come from per-cue counters.
-- Duplicating an element copies structure and behavior params but not clips.
+- Duplicating an element copies its clips too (they share audio).
 - Project files store sample positions at the project sample rate; loading rescales to the device rate.
 
 ## 9. Commits & Pull Requests

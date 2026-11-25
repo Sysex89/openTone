@@ -1,6 +1,6 @@
 use crate::{AudioEngineHandle, state::DawState};
 use eframe::egui;
-use runtime::engine::EngineMessage;
+use runtime::EngineMessage;
 
 /// Transport controls (play, pause, stop, etc.)
 pub struct TransportControls;

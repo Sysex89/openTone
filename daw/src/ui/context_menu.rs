@@ -4,7 +4,7 @@ use crate::{
     state::{ContextMenuState, DawState},
 };
 use eframe::egui;
-use runtime::engine::EngineMessage;
+use runtime::EngineMessage;
 
 /// Context menu for right-click operations
 pub struct ContextMenu;

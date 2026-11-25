@@ -1,5 +1,5 @@
-use crate::project_util::{build_project_from_state, build_session_from_project};
-use crate::state::DawState;
+use crate::project_util::{ProjectLoad, build_project_from_state, build_session_from_project};
+use crate::state::{DawState, PendingProjectLoad};
 use crate::utils::time_format::format_time;
 use anyhow::Result;
 use eframe::egui;
@@ -53,11 +53,9 @@ impl StatusPanel {
                     && let Some(path) = rfd::FileDialog::new()
                         .add_filter("Regxis Project", &["rgxproj"])
                         .pick_file()
+                    && let Err(e) = start_project_load(state, engine_handle, path)
                 {
-                    match load_project_logic(state, engine_handle, path) {
-                        Ok(msg) => state.status_message = Some(msg),
-                        Err(e) => state.status_message = Some(format!("Load failed: {e}")),
-                    }
+                    state.status_message = Some(format!("Load failed: {e}"));
                 }
                 if ui.button("Export Runtime").clicked() {
                     match attempt_export(state) {
@@ -89,6 +87,11 @@ impl StatusPanel {
                         "No audio output: playback is silent",
                     )
                     .on_hover_text(reason);
+                }
+                let loading = engine_handle.loads_in_progress();
+                if loading > 0 {
+                    ui.separator();
+                    ui.label(format!("Loading {loading} audio file(s)..."));
                 }
                 if let Some(msg) = &state.status_message {
                     ui.separator();
@@ -167,23 +170,53 @@ fn save_project_logic(
     Ok(Some(path))
 }
 
-/// Parse a project file (with migrations), build the runtime session on this thread and
-/// hand it to the engine. Restores the editor state saved alongside it.
-fn load_project_logic(
+/// Parse a project file (with migrations) and start building its runtime session on a
+/// background thread; [`finish_project_load`] hands it to the engine when it is ready.
+fn start_project_load(
     state: &mut DawState,
-    engine_handle: &mut runtime::AudioEngineHandle,
+    engine_handle: &runtime::AudioEngineHandle,
     path: PathBuf,
-) -> Result<String> {
+) -> Result<()> {
     let file = fs::File::open(&path)?;
     let project = load_project_from_reader(std::io::BufReader::new(file))?;
-    let engine_rate = engine_handle.sample_rate;
-    let loaded = build_session_from_project(
-        &project,
-        engine_rate,
-        Some(path.clone()),
-        |asset, offset| engine_handle.build_clip(asset, offset),
-    );
+    let loader = engine_handle.loader();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let thread_path = path.clone();
+    std::thread::Builder::new()
+        .name("project-loader".into())
+        .spawn(move || {
+            let loaded = build_session_from_project(
+                &project,
+                loader.sample_rate(),
+                Some(thread_path),
+                |asset, offset| loader.clip(asset, offset),
+            );
+            let _ = tx.send(ProjectLoad { project, loaded });
+        })?;
+    state.status_message = Some(format!("Loading {}...", path.display()));
+    state.pending_project = Some(PendingProjectLoad { path, result: rx });
+    Ok(())
+}
 
+/// If a project started by "Load Project" has finished loading, switch to it and restore the
+/// editor state saved alongside it.
+pub fn finish_project_load(state: &mut DawState, engine_handle: &mut runtime::AudioEngineHandle) {
+    let Some(pending) = &state.pending_project else {
+        return;
+    };
+    let ProjectLoad { project, loaded } = match pending.result.try_recv() {
+        Ok(done) => done,
+        Err(std::sync::mpsc::TryRecvError::Empty) => return,
+        Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+            state.status_message = Some(format!(
+                "Load failed: {} could not be read",
+                pending.path.display()
+            ));
+            state.pending_project = None;
+            return;
+        }
+    };
+    let path = pending.path.clone();
     state.reset_for_new_session();
     state.imported_assets = project.assets.iter().map(|a| a.path.clone()).collect();
     if let Some(ui) = &project.ui_state {
@@ -205,12 +238,12 @@ fn load_project_logic(
     for w in &loaded.warnings {
         eprintln!("Load warning: {w}");
     }
-    Ok(match loaded.warnings.len() {
+    state.status_message = Some(match loaded.warnings.len() {
         0 => format!("Loaded {}", path.display()),
         n => format!(
             "Loaded {} with {n} problem(s), e.g. {}",
             path.display(),
             loaded.warnings[0]
         ),
-    })
+    });
 }

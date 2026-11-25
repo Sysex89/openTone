@@ -1,0 +1,229 @@
+//! A project exported by the editor's pipeline (`build_export` → `bundle_assets` →
+//! `serialize_runtime`) loads in the runtime and plays what the project describes.
+
+use std::path::{Path, PathBuf};
+
+use file_format::export::build::{ExportOptions, build_export};
+use file_format::export::bundle::bundle_assets;
+use file_format::export::serialize::{deserialize_runtime, serialize_runtime};
+use file_format::project::model::*;
+use runtime::{EngineMessage, create_engine, load_export};
+
+fn temp_dir(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("opentone_export_{tag}_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// Write a mono 16-bit WAV holding a constant `level`.
+fn write_wav(path: &Path, rate: u32, frames: usize, level: f32) {
+    let spec = hound::WavSpec {
+        channels: 1,
+        sample_rate: rate,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let mut w = hound::WavWriter::create(path, spec).unwrap();
+    for _ in 0..frames {
+        w.write_sample((level * 32_768.0) as i16).unwrap();
+    }
+    w.finalize().unwrap();
+}
+
+fn clip(path: &Path, offset: u64, length: u64, gain_db: Option<f32>) -> ProjectClip {
+    ProjectClip {
+        name: path.file_name().unwrap().to_string_lossy().into_owned(),
+        asset_path: path.to_string_lossy().into_owned(),
+        element_offset_samples: offset,
+        length_samples: length,
+        gain_db,
+    }
+}
+
+/// One bank "Music" with a cue "Theme" at `rate`:
+/// - layer 0 (volume 0.5): a Sequential element at 1 s holding a 0.5 clip at -6 dB;
+/// - layer 1: a Conditional element at 0 s for 1 s: clip `b` (0.25) when the parameter
+///   `tension` is above 0.5, else clip `a` (0.5).
+fn project(dir: &Path, rate: u32) -> Project {
+    let (a, b) = (dir.join("a.wav"), dir.join("b.wav"));
+    let len = rate as usize / 2;
+    write_wav(&a, rate, len, 0.5);
+    write_wav(&b, rate, len, 0.25);
+    let second = rate as u64;
+    Project {
+        version: file_format::CURRENT_PROJECT_VERSION,
+        session: ProjectSession {
+            sample_rate: rate,
+            banks: vec![ProjectBank {
+                name: "Music".into(),
+                cues: vec![ProjectCue {
+                    name: "Theme".into(),
+                    layers: vec![
+                        ProjectLayer {
+                            name: Some("Low".into()),
+                            volume: Some(0.5),
+                            elements: vec![ProjectElement {
+                                name: "Late".into(),
+                                behavior: ElementPlaybackMode::Sequential,
+                                start_time_samples: second,
+                                duration_samples: second,
+                                clips: vec![clip(&a, 0, len as u64, Some(-6.0))],
+                            }],
+                            ..Default::default()
+                        },
+                        ProjectLayer {
+                            elements: vec![ProjectElement {
+                                name: "Choice".into(),
+                                behavior: ElementPlaybackMode::Conditional(ConditionalSpec {
+                                    strategy: ConditionStrategy::FirstMatch,
+                                    default_clip: Some(0),
+                                    rules: vec![ConditionRule {
+                                        predicate: ConditionPredicate::ExternalParamCmp {
+                                            key: "tension".into(),
+                                            op: CmpOp::Gt,
+                                            value: 0.5,
+                                        },
+                                        target_clip: 1,
+                                        weight: None,
+                                        priority: None,
+                                    }],
+                                }),
+                                start_time_samples: 0,
+                                duration_samples: second,
+                                clips: vec![
+                                    clip(&a, 0, len as u64, None),
+                                    clip(&b, 0, len as u64, None),
+                                ],
+                            }],
+                            ..Default::default()
+                        },
+                    ],
+                    loop_enabled: Some(true),
+                    loop_start: Some(0),
+                    loop_end: Some(2 * second),
+                }],
+            }],
+        },
+        ui_state: None,
+        metadata: None,
+        assets: vec![],
+        extras: None,
+    }
+}
+
+/// Export `project` to `<dir>/out/music.otex` with its audio bundled.
+fn export(project: &Project, dir: &Path) -> PathBuf {
+    let out = dir.join("out");
+    std::fs::create_dir_all(&out).unwrap();
+    let path = out.join("music.otex");
+    let mut artifact = build_export(
+        project,
+        &ExportOptions {
+            target_sample_rate: project.session.sample_rate,
+            ..ExportOptions::default()
+        },
+    )
+    .unwrap();
+    let problems = bundle_assets(&mut artifact.session, &path);
+    assert!(problems.is_empty(), "{problems:?}");
+    std::fs::write(&path, serialize_runtime(&artifact.session).unwrap()).unwrap();
+    path
+}
+
+#[test]
+fn an_export_loads_and_plays_after_being_moved() {
+    const SR: u32 = 48_000;
+    let dir = temp_dir("plays");
+    let path = export(&project(&dir, SR), &dir);
+    // The export must stand on its own: remove the source audio and move the export.
+    std::fs::remove_file(dir.join("a.wav")).unwrap();
+    std::fs::remove_file(dir.join("b.wav")).unwrap();
+    let moved = dir.join("shipped");
+    std::fs::rename(dir.join("out"), &moved).unwrap();
+    let path = moved.join(path.file_name().unwrap());
+
+    let (mut handle, mut engine) = create_engine(SR, 2);
+    let loaded = load_export(&path, &handle.loader()).unwrap();
+    assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+    assert_eq!(loaded.session.name, "music");
+    let cue = loaded.cue("Music", "Theme");
+    assert_eq!(cue, Some((0, 0)));
+    assert_eq!(loaded.first_cue, cue);
+    handle.replace_session(loaded.session, cue);
+    handle.send(EngineMessage::Play);
+
+    let mut render = |handle: &mut runtime::AudioEngineHandle, frames: usize| -> Vec<f32> {
+        let mut buf = vec![0.0f32; frames * 2];
+        handle.poll_events().for_each(drop);
+        engine.process_block(&mut buf);
+        buf.iter().step_by(2).copied().collect()
+    };
+    let near = |a: f32, b: f32| (a - b).abs() < 1e-3;
+
+    // First second: the conditional element; `tension` is unset, so the default clip.
+    let out = render(&mut handle, SR as usize);
+    assert!(near(out[100], 0.5), "{}", out[100]);
+    assert_eq!(out[30_000], 0.0, "the half-second clip has ended");
+    // Second second: the late element, clip at -6 dB on a layer at volume 0.5.
+    let out = render(&mut handle, SR as usize);
+    let expected = 0.5 * 10f32.powf(-6.0 / 20.0) * 0.5;
+    assert!(near(out[100], expected), "{} vs {expected}", out[100]);
+    // The loop wraps to the start; with the parameter raised the rule picks the other clip.
+    handle.set_parameter("tension", 0.9);
+    let out = render(&mut handle, SR as usize);
+    assert!(near(out[100], 0.25), "{}", out[100]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn positions_follow_the_engine_rate() {
+    // A 44.1 kHz project played by a 48 kHz engine: one second stays one second.
+    let dir = temp_dir("rates");
+    let path = export(&project(&dir, 44_100), &dir);
+    let (handle, _engine) = create_engine(48_000, 2);
+    let loaded = load_export(&path, &handle.loader()).unwrap();
+    assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+    let cue = loaded.session.get_bank(0).unwrap().get_cue(0).unwrap();
+    assert_eq!((cue.loop_start, cue.loop_end), (0, 96_000));
+    let late = &cue.layers[0].elements[0];
+    assert_eq!(
+        (late.start_time_samples, late.duration_samples),
+        (48_000, 48_000)
+    );
+    assert_eq!(late.clips[0].len_samples(), 24_000);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn missing_audio_and_bad_files_are_reported() {
+    let dir = temp_dir("missing");
+    let path = export(&project(&dir, 48_000), &dir);
+    std::fs::remove_dir_all(dir.join("out/music_assets")).unwrap();
+    let (handle, _engine) = create_engine(48_000, 2);
+    let loaded = load_export(&path, &handle.loader()).unwrap();
+    assert_eq!(
+        loaded.warnings.len(),
+        3,
+        "one per clip: {:?}",
+        loaded.warnings
+    );
+    let cue = loaded.session.get_bank(0).unwrap().get_cue(0).unwrap();
+    assert_eq!(cue.layers.len(), 2, "the structure survives");
+
+    let not_export = dir.join("notes.otex");
+    std::fs::write(&not_export, b"just some text").unwrap();
+    let err = load_export(&not_export, &handle.loader()).err().unwrap();
+    assert!(
+        format!("{err:#}").contains("not a runtime export"),
+        "{err:#}"
+    );
+    assert!(load_export(&dir.join("absent.otex"), &handle.loader()).is_err());
+
+    // A file from a newer major version of the format is refused, not misread.
+    let mut bytes = std::fs::read(&path).unwrap();
+    bytes[4] = bytes[4].wrapping_add(1);
+    let err = deserialize_runtime(&bytes).unwrap_err().to_string();
+    assert!(err.contains("cannot be read"), "{err}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -7,7 +7,8 @@
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, Sample, SizedSample};
-use ringbuf::{HeapConsumer, HeapProducer};
+use ringbuf::traits::{Consumer, Producer};
+use ringbuf::{HeapCons, HeapProd};
 
 use crate::graph::CueGraph;
 
@@ -33,6 +34,11 @@ pub(crate) enum Command {
     /// Pause and rewind to the start.
     Stop,
     Seek(u64),
+    /// An engine parameter changed (see `CueGraph::set_param`).
+    SetParam {
+        id: u32,
+        value: f32,
+    },
 }
 
 /// Events from the audio thread to the handle.
@@ -44,9 +50,9 @@ pub(crate) enum EngineEvent {
 
 /// The engine as it runs on the audio thread.
 pub struct AudioEngine {
-    commands: HeapConsumer<Command>,
-    events: HeapProducer<EngineEvent>,
-    garbage: HeapProducer<Box<CueGraph>>,
+    commands: HeapCons<Command>,
+    events: HeapProd<EngineEvent>,
+    garbage: HeapProd<Box<CueGraph>>,
     graph: Option<Box<CueGraph>>,
     playing: bool,
     playhead: u64,
@@ -61,9 +67,9 @@ pub struct AudioEngine {
 
 impl AudioEngine {
     pub(crate) fn new(
-        commands: HeapConsumer<Command>,
-        events: HeapProducer<EngineEvent>,
-        garbage: HeapProducer<Box<CueGraph>>,
+        commands: HeapCons<Command>,
+        events: HeapProd<EngineEvent>,
+        garbage: HeapProd<Box<CueGraph>>,
         sample_rate: u32,
         output_channels: usize,
     ) -> Self {
@@ -95,7 +101,9 @@ impl AudioEngine {
             }
             Err((mut engine, reason)) => {
                 eprintln!("Audio engine: {reason}; continuing without audio output");
-                let _ = engine.events.push(EngineEvent::OutputUnavailable(reason));
+                let _ = engine
+                    .events
+                    .try_push(EngineEvent::OutputUnavailable(reason));
                 *engine
             }
         };
@@ -204,14 +212,14 @@ impl AudioEngine {
             }
         }
         if playhead_moved {
-            let _ = self.events.push(EngineEvent::Playhead(self.playhead));
+            let _ = self.events.try_push(EngineEvent::Playhead(self.playhead));
         }
     }
 
     /// Apply queued commands. Returns whether the playhead moved.
     fn handle_commands(&mut self) -> bool {
         let mut moved = false;
-        while let Some(command) = self.commands.pop() {
+        while let Some(command) = self.commands.try_pop() {
             match command {
                 Command::SetGraph { mut graph, reset } => {
                     let same_cue = self.graph.as_ref().is_some_and(|g| g.key == graph.key);
@@ -263,6 +271,11 @@ impl AudioEngine {
                     }
                     moved = true;
                 }
+                Command::SetParam { id, value } => {
+                    if let Some(graph) = &mut self.graph {
+                        graph.set_param(id, value);
+                    }
+                }
             }
         }
         moved
@@ -272,7 +285,7 @@ impl AudioEngine {
     fn retire(&mut self, graph: Box<CueGraph>) {
         // The handle never has more graphs in flight than this queue holds, so this push
         // cannot fail; if it somehow did, freeing here is a glitch, not a leak.
-        let _ = self.garbage.push(graph);
+        let _ = self.garbage.try_push(graph);
     }
 
     /// Render `frames` (at most `MAX_BLOCK_FRAMES`) into `self.mix`, advancing the playhead.

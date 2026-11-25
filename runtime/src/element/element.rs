@@ -69,11 +69,17 @@ pub struct Clip {
     pub element_id: u64,
     /// Where the audio came from (its file path).
     pub asset_id: String,
-    pub data: Arc<AudioData>,
+    /// File name of the audio, for display.
+    pub name: String,
+    /// The audio, or `None` while the clip's bank is unloaded (the clip then plays silence
+    /// but keeps its place and length).
+    pub data: Option<Arc<AudioData>>,
     /// Position of the clip relative to its containing element (in samples)
     pub element_offset_samples: u64,
     /// Linear gain applied to this clip.
     pub gain: f32,
+    /// Length at the engine rate; kept while the audio is unloaded.
+    length_samples: u64,
 }
 
 impl Clip {
@@ -84,7 +90,9 @@ impl Clip {
             id: 0,
             element_id: 0,
             asset_id: data.path().to_string(),
-            data,
+            name: data.name().to_string(),
+            length_samples: data.frames() as u64,
+            data: Some(data),
             element_offset_samples,
             gain: 1.0,
         }
@@ -92,7 +100,33 @@ impl Clip {
 
     /// Length of the clip on the timeline, in samples at the engine rate.
     pub fn len_samples(&self) -> u64 {
-        self.data.frames() as u64
+        self.length_samples
+    }
+
+    /// Give the clip its audio (back).
+    pub fn set_data(&mut self, data: Arc<AudioData>) {
+        self.length_samples = data.frames() as u64;
+        self.data = Some(data);
+    }
+
+    /// Gain in decibels (negative infinity for a gain of zero).
+    pub fn gain_db(&self) -> f32 {
+        if self.gain > 0.0 {
+            20.0 * self.gain.log10()
+        } else {
+            f32::NEG_INFINITY
+        }
+    }
+
+    /// Set the gain in decibels.
+    pub fn set_gain_db(&mut self, gain_db: f32) {
+        self.gain = if gain_db.is_finite() {
+            10f32.powf(gain_db / 20.0)
+        } else if gain_db > 0.0 {
+            1.0
+        } else {
+            0.0
+        };
     }
 }
 
@@ -202,6 +236,17 @@ impl Element {
         Some(self.clips.remove(pos))
     }
 
+    /// Names of the engine parameters this element's conditional rules read.
+    pub fn parameter_keys(&self) -> impl Iterator<Item = &str> {
+        self.compiled_conditional
+            .iter()
+            .flat_map(|c| c.rules.iter())
+            .filter_map(|r| match &r.predicate {
+                CompiledPredicate::ExternalParamCmp { key, .. } => Some(key.as_str()),
+                _ => None,
+            })
+    }
+
     /// Find a clip by ID
     pub fn find_clip_mut(&mut self, clip_id: u64) -> Option<&mut Clip> {
         self.clips.iter_mut().find(|c| c.id == clip_id)
@@ -221,6 +266,8 @@ pub struct ClipInfo {
     pub length_samples: u64,
     /// Clip gain in decibels
     pub gain_db: f32,
+    /// False while the clip's bank is unloaded (no audio in memory).
+    pub is_loaded: bool,
 }
 
 /// Information about an element, sent to the UI for rendering.
@@ -245,14 +292,11 @@ impl From<&Clip> for ClipInfo {
             id: clip.id,
             element_id: clip.element_id,
             asset_id: clip.asset_id.clone(),
-            name: clip.data.name().to_string(),
+            name: clip.name.clone(),
             element_offset_samples: clip.element_offset_samples,
             length_samples: clip.len_samples(),
-            gain_db: if clip.gain > 0.0 {
-                20.0 * clip.gain.log10()
-            } else {
-                f32::NEG_INFINITY
-            },
+            gain_db: clip.gain_db(),
+            is_loaded: clip.data.is_some(),
         }
     }
 }
@@ -302,10 +346,23 @@ pub struct CompiledRule {
 #[derive(Debug, Clone)]
 pub enum CompiledPredicate {
     Always,
-    PlayheadRange { start: u64, end: u64 },
-    LoopCountModulo { modulo: u32, equals: u32 },
-    RandomChance { probability: f32 },
-    ExternalParamCmp { key: String, op: CmpOp, value: f32 }, // placeholder (no param store yet)
+    PlayheadRange {
+        start: u64,
+        end: u64,
+    },
+    LoopCountModulo {
+        modulo: u32,
+        equals: u32,
+    },
+    RandomChance {
+        probability: f32,
+    },
+    /// Compares the engine parameter `key` (see `EngineMessage::SetParameter`) with `value`.
+    ExternalParamCmp {
+        key: String,
+        op: CmpOp,
+        value: f32,
+    },
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -402,8 +459,10 @@ impl CompiledPredicate {
         }
     }
 
-    /// Evaluate at `playhead` on pass `loop_count`. `rng` is the element's xorshift state.
-    pub fn evaluate(&self, playhead: u64, loop_count: u32, rng: &mut u32) -> bool {
+    /// Evaluate at `playhead` on pass `loop_count`. `chance` is this rule's random draw for
+    /// the pass, uniform in `[0, 1)`; `param` is the current value of the parameter an
+    /// `ExternalParamCmp` names (parameters that were never set read as 0).
+    pub fn evaluate(&self, playhead: u64, loop_count: u32, chance: f32, param: f32) -> bool {
         match self {
             CompiledPredicate::Always => true,
             CompiledPredicate::PlayheadRange { start, end } => {
@@ -412,15 +471,21 @@ impl CompiledPredicate {
             CompiledPredicate::LoopCountModulo { modulo, equals } => {
                 *modulo != 0 && loop_count % *modulo == *equals
             }
-            CompiledPredicate::RandomChance { probability } => {
-                let mut s = *rng;
-                s ^= s << 13;
-                s ^= s >> 17;
-                s ^= s << 5;
-                *rng = s;
-                (s as f32 / u32::MAX as f32) < *probability
-            }
-            CompiledPredicate::ExternalParamCmp { .. } => false, // not implemented yet
+            CompiledPredicate::RandomChance { probability } => chance < *probability,
+            CompiledPredicate::ExternalParamCmp { op, value, .. } => op.compare(param, *value),
+        }
+    }
+}
+
+impl CmpOp {
+    pub fn compare(self, a: f32, b: f32) -> bool {
+        match self {
+            CmpOp::Lt => a < b,
+            CmpOp::Le => a <= b,
+            CmpOp::Eq => a == b,
+            CmpOp::Ge => a >= b,
+            CmpOp::Gt => a > b,
+            CmpOp::Ne => a != b,
         }
     }
 }

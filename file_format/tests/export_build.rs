@@ -69,3 +69,73 @@ fn export_build_basic() {
             .any(|d| d.code == "CLIP_TRIMMED")
     );
 }
+
+#[test]
+fn export_survives_the_file_encoding() {
+    use file_format::export::serialize::{deserialize_runtime, serialize_runtime};
+    let mut project = demo_project();
+    project.session.banks[0].cues[0].layers[0].elements[0].behavior =
+        ElementPlaybackMode::Crossfade(CrossfadeSpec {
+            curve: Some("EqualPower".into()),
+        });
+    project.session.banks[0].cues[0].layers[0].pan = Some(-0.5);
+    let session = build_export(&project, &ExportOptions::default())
+        .expect("export")
+        .session;
+    let bytes = serialize_runtime(&session).expect("encode");
+    assert_eq!(&bytes[..4], b"OTEX");
+    let decoded = deserialize_runtime(&bytes).expect("decode");
+    assert_eq!(format!("{session:?}"), format!("{decoded:?}"));
+    let element = &decoded.cues[0].layers[0].elements[0];
+    assert_eq!(
+        element.params.as_ref().and_then(|p| p.get("curve")),
+        Some(&serde_json::json!("EqualPower"))
+    );
+    assert_eq!(decoded.cues[0].name.as_deref(), Some("Cue1"));
+    assert_eq!(decoded.cues[0].layers[0].pan, -0.5);
+    assert_eq!(decoded.assets.len(), 2);
+    assert!(decoded.assets.iter().any(|a| a.path == "assets/a.wav"));
+
+    assert!(deserialize_runtime(b"RIFF....WAVE").is_err());
+    assert!(deserialize_runtime(&bytes[..bytes.len() / 2]).is_err());
+}
+
+#[test]
+fn export_converts_positions_to_the_target_rate() {
+    let mut project = demo_project();
+    project.session.sample_rate = 24_000;
+    let cue = &mut project.session.banks[0].cues[0];
+    cue.loop_start = Some(12_000);
+    cue.loop_end = Some(24_000);
+    cue.layers[0].elements[0].behavior = ElementPlaybackMode::Conditional(ConditionalSpec {
+        strategy: ConditionStrategy::FirstMatch,
+        default_clip: None,
+        rules: vec![ConditionRule {
+            predicate: ConditionPredicate::PlayheadRange {
+                start: 100,
+                end: 200,
+            },
+            target_clip: 0,
+            weight: None,
+            priority: None,
+        }],
+    });
+    let session = build_export(&project, &ExportOptions::default())
+        .expect("export")
+        .session;
+    assert_eq!(session.sample_rate, 48_000);
+    let cue = &session.cues[0];
+    assert_eq!((cue.loop_start, cue.loop_end), (24_000, 48_000));
+    let element = &cue.layers[0].elements[0];
+    assert_eq!(element.duration_samples, 96_000);
+    assert_eq!(element.clips[1].element_offset_samples, 48_000);
+    assert_eq!(
+        element.clips[1].length_samples, 48_000,
+        "cut at the element end"
+    );
+    let predicate = &element.params.as_ref().unwrap()["rules"][0]["predicate"];
+    assert_eq!(
+        (predicate["start"].as_u64(), predicate["end"].as_u64()),
+        (Some(200), Some(400))
+    );
+}

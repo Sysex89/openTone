@@ -3,7 +3,8 @@
 An adaptive-audio toolkit in Rust:
 
 - `runtime/`: a real-time audio engine (sessions → banks → cues → layers → elements → clips)
-  with interactive clip behaviors, built on cpal.
+  with interactive clip behaviors, built on cpal. Plays sessions built in code, by the
+  editor, or loaded from a runtime export.
 - `daw/`: an egui desktop editor that drives the engine.
 - `file_format/`: the editable project format (`.rgxproj`) and the runtime export (`.otex`).
 
@@ -23,6 +24,28 @@ cargo test --workspace         # run the tests
 ```
 
 The editor also runs without an audio device; playback is then silent.
+
+## Playing an export
+
+"Export Runtime" in the editor writes an `.otex` file and, beside it, a `<name>_assets`
+directory with the audio it uses; keep the two together. The runtime loads it with
+`runtime::load_export`:
+
+```rust
+let mut engine = runtime::start_audio_engine();
+let export = runtime::load_export("music.otex".as_ref(), &engine.loader())?;
+let cue = export.cue("Level 1", "Theme").or(export.first_cue);
+engine.replace_session(export.session, cue);
+engine.send(runtime::EngineMessage::Play);
+engine.set_parameter("tension", 0.8); // read by conditional rules
+```
+
+Call `engine.poll_events()` regularly (e.g. once per frame). To try an export from the
+command line:
+
+```sh
+cargo run -p runtime --release --example play_export -- music.otex ["Bank name" "Cue name"]
+```
 
 ## Checks (CI)
 

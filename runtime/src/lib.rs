@@ -1,8 +1,10 @@
 use cpal::traits::{DeviceTrait, HostTrait};
 use ringbuf::HeapRb;
+use ringbuf::traits::Split;
 
 pub mod assets;
 pub mod engine;
+pub mod export;
 mod graph;
 pub mod handle;
 
@@ -18,6 +20,7 @@ pub use bank::{Bank, BankCategory, BankId, BankInfo, LoadPriority};
 pub use cue::{Cue, CueId, CueInfo, TriggerParameters};
 pub use element::{Clip, ClipInfo, CrossfadeCurve, Element, ElementInfo, ElementType};
 pub use engine::AudioEngine;
+pub use export::{LoadedExport, load_export, session_from_export};
 pub use handle::{AudioEngineHandle, EngineMessage, UIEvent};
 pub use layer::{Layer, LayerId, LayerInfo};
 pub use session::{GlobalSettings, Session, SessionId, SessionInfo};

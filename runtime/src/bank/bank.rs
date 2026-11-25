@@ -1,5 +1,8 @@
+use crate::assets::AudioData;
 use crate::cue::{Cue, CueId};
-use std::collections::HashMap;
+use crate::element::Clip;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 /// Unique identifier for a bank
 pub type BankId = u64;
@@ -26,11 +29,9 @@ pub struct Bank {
     pub description: String,
     pub cues: HashMap<CueId, Cue>,
     pub load_priority: LoadPriority,
-    pub memory_budget: Option<usize>, // Max memory in bytes
-
-    // Runtime state
+    /// Whether the bank's audio is (being) held in memory. Clips of an unloaded bank keep
+    /// their place and length but have no audio and play silence.
     pub is_loaded: bool,
-    pub memory_usage: usize,
 
     next_cue_id: CueId,
 }
@@ -44,9 +45,7 @@ impl Bank {
             description: String::new(),
             cues: HashMap::new(),
             load_priority,
-            memory_budget: None,
             is_loaded: false,
-            memory_usage: 0,
             next_cue_id: 0,
         }
     }
@@ -86,19 +85,57 @@ impl Bank {
         self.cues.values().find(|cue| cue.name == name)
     }
 
-    /// Check if bank can be loaded within memory budget
-    pub fn can_load(&self) -> bool {
-        match self.memory_budget {
-            Some(budget) => self.memory_usage <= budget,
-            None => true,
-        }
+    fn clips(&self) -> impl Iterator<Item = &Clip> {
+        self.cues
+            .values()
+            .flat_map(|cue| cue.layers.iter())
+            .flat_map(|layer| layer.elements.iter())
+            .flat_map(|element| element.clips.iter())
     }
 
-    /// Calculate total memory usage (estimated)
-    pub fn calculate_memory_usage(&self) -> usize {
-        // This would calculate actual memory usage based on loaded assets
-        // For now, return a placeholder
-        self.cues.len() * 1024 * 1024 // 1MB per cue estimate
+    fn clips_mut(&mut self) -> impl Iterator<Item = &mut Clip> {
+        self.cues
+            .values_mut()
+            .flat_map(|cue| cue.layers.iter_mut())
+            .flat_map(|layer| layer.elements.iter_mut())
+            .flat_map(|element| element.clips.iter_mut())
+    }
+
+    /// Bytes of audio the bank's clips hold in memory. Audio shared by several clips counts
+    /// once (audio shared with another bank counts in both).
+    pub fn memory_usage(&self) -> usize {
+        let mut seen = HashSet::new();
+        self.clips()
+            .filter_map(|clip| clip.data.as_ref())
+            .filter(|data| seen.insert(Arc::as_ptr(data)))
+            .map(|data| data.memory_bytes())
+            .sum()
+    }
+
+    /// Paths of the audio files whose clips have no audio in memory, each once.
+    pub fn missing_audio(&self) -> Vec<String> {
+        let mut seen = HashSet::new();
+        self.clips()
+            .filter(|clip| clip.data.is_none() && seen.insert(clip.asset_id.as_str()))
+            .map(|clip| clip.asset_id.clone())
+            .collect()
+    }
+
+    /// Drop the audio of every clip. It is freed once nothing else uses it.
+    pub fn release_audio(&mut self) {
+        self.clips_mut().for_each(|clip| clip.data = None);
+    }
+
+    /// Give `data` to every clip of `path` that has no audio. Returns whether any did.
+    pub fn attach_audio(&mut self, path: &str, data: &Arc<AudioData>) -> bool {
+        let mut attached = false;
+        for clip in self.clips_mut() {
+            if clip.data.is_none() && clip.asset_id == path {
+                clip.set_data(data.clone());
+                attached = true;
+            }
+        }
+        attached
     }
 
     /// Get all cue names for UI display

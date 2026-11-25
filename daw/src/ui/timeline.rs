@@ -520,6 +520,12 @@ impl Timeline {
             } else {
                 state.theme.clip_bg
             };
+            // Clips of an unloaded bank have no audio in memory: draw them faded.
+            let fill_color = if clip.is_loaded {
+                fill_color
+            } else {
+                fill_color.gamma_multiply(0.4)
+            };
 
             let stroke_color = if is_being_dragged {
                 state.theme.clip_dragging_stroke

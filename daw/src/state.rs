@@ -58,6 +58,9 @@ pub struct DawState {
 pub struct PendingProjectLoad {
     pub path: std::path::PathBuf,
     pub result: std::sync::mpsc::Receiver<crate::project_util::ProjectLoad>,
+    /// True for a bank file being imported into the current session, false for a project
+    /// replacing it.
+    pub import_banks: bool,
 }
 
 /// An asset dropped where no element exists yet. The engine assigns IDs, so we wait for the

@@ -256,6 +256,43 @@ fn the_audio_thread_never_allocates() {
     });
     rig.render(5, 512);
 
+    // Parameter rules, parameter changes, clip gain, undo and redo while playing.
+    rig.send(EngineMessage::SetElementBehaviorParams {
+        bank_id: 0,
+        cue_id: 0,
+        element_id: 3,
+        params: Some(json!({
+            "strategy": "AllPass",
+            "default_clip": 0,
+            "rules": [
+                {"target_clip": 1, "predicate":
+                    {"kind": "ExternalParamCmp", "key": "tension", "op": "Gt", "value": 0.5}},
+                {"target_clip": 2, "predicate":
+                    {"kind": "ExternalParamCmp", "key": "calm", "op": "Le", "value": 0.0}},
+                {"target_clip": 0, "predicate": {"kind": "RandomChance", "probability": 0.5}}
+            ]
+        })),
+    });
+    rig.render(5, 512);
+    for value in [0.9, 0.1, 0.7] {
+        rig.handle.set_parameter("tension", value);
+        rig.handle.set_parameter("unused", value);
+        rig.render(5, 512);
+    }
+    rig.send(EngineMessage::SetClipGain {
+        clip_id: 4,
+        gain_db: -9.0,
+    });
+    rig.render(3, 512);
+    for message in [
+        EngineMessage::Undo,
+        EngineMessage::Undo,
+        EngineMessage::Redo,
+    ] {
+        rig.send(message);
+        rig.render(3, 512);
+    }
+
     // A burst of edits between two blocks (more graphs than may be in flight).
     for i in 0..50 {
         rig.send(EngineMessage::MoveElementInCue {
@@ -299,6 +336,25 @@ fn the_audio_thread_never_allocates() {
     });
     rig.send(EngineMessage::Play);
     rig.render(5, 512);
+    rig.send(EngineMessage::DuplicateCue {
+        bank_id: 0,
+        cue_id: 0,
+    });
+    rig.send(EngineMessage::SelectCue {
+        bank_id: 0,
+        cue_id: 2,
+    });
+    rig.send(EngineMessage::Play);
+    rig.render(5, 512);
+    // Unloading a bank that is not playing, while another plays.
+    rig.send(EngineMessage::CreateBank {
+        name: "idle".into(),
+        load_priority: LoadPriority::OnDemand,
+    });
+    rig.send(EngineMessage::UnloadBank(1));
+    rig.render(3, 512);
+    rig.send(EngineMessage::LoadBank(1));
+    rig.render(3, 512);
     rig.send(EngineMessage::DeleteCue {
         bank_id: 0,
         cue_id: 1,

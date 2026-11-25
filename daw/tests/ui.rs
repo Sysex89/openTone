@@ -1,0 +1,405 @@
+//! The editor's panels driven without a window: controls are found by their labels and
+//! clicked, and the result is checked on the engine's session.
+
+use std::sync::Arc;
+
+use daw::app::draw_ui;
+use daw::state::DawState;
+use eframe::egui::{self, Key, Modifiers};
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
+use runtime::{
+    AudioData, AudioEngineHandle, Clip, Element, ElementType, EngineMessage, LoadPriority,
+    create_engine,
+};
+use serde_json::{Value, json};
+
+const SR: u32 = 48_000;
+
+struct App {
+    state: DawState,
+    engine: AudioEngineHandle,
+}
+
+fn clip(name: &str) -> Clip {
+    let data = AudioData::new(name, format!("/audio/{name}"), SR, vec![vec![0.5; 4800]]).unwrap();
+    Clip::new(Arc::new(data), 0)
+}
+
+/// The default session with one layer holding a Conditional element (id 0, clips "kick.wav"
+/// and "snare.wav", ids 0 and 1) and a Crossfade element (id 1).
+fn app() -> App {
+    let (mut engine, _audio_thread) = create_engine(SR, 2);
+    engine.send(EngineMessage::AddLayerToCue {
+        bank_id: 0,
+        cue_id: 0,
+    });
+    for (element_type, start) in [(ElementType::Conditional, 0), (ElementType::Crossfade, SR)] {
+        engine.send(EngineMessage::AddElementToCue {
+            bank_id: 0,
+            cue_id: 0,
+            layer_id: 0,
+            element_type,
+            name: format!("{element_type:?}"),
+            start_time_samples: start as u64,
+            duration_samples: SR as u64,
+        });
+    }
+    for name in ["kick.wav", "snare.wav"] {
+        engine.send(EngineMessage::AddClip {
+            bank_id: 0,
+            cue_id: 0,
+            element_id: 0,
+            clip: clip(name),
+        });
+    }
+    App {
+        state: DawState::new(SR),
+        engine,
+    }
+}
+
+fn harness(app: App) -> Harness<'static, App> {
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1600.0, 1000.0))
+        .build_state(
+            |ctx, app: &mut App| draw_ui(&mut app.state, &mut app.engine, ctx),
+            app,
+        );
+    harness.run_steps(3);
+    harness
+}
+
+fn element(harness: &Harness<'_, App>, id: u64) -> Element {
+    let bank = harness.state().engine.session().get_bank(0).unwrap();
+    bank.get_cue(0)
+        .unwrap()
+        .layers
+        .iter()
+        .flat_map(|l| l.elements.iter())
+        .find(|e| e.id == id)
+        .cloned()
+        .unwrap()
+}
+
+fn rules(harness: &Harness<'_, App>) -> Vec<Value> {
+    element(harness, 0)
+        .behavior_params
+        .and_then(|p| p.get("rules").and_then(Value::as_array).cloned())
+        .unwrap_or_default()
+}
+
+fn click(harness: &mut Harness<'_, App>, label: &str) {
+    harness.get_by_label(label).click();
+    harness.run_steps(3);
+}
+
+#[test]
+fn every_panel_draws_for_every_kind_of_selection() {
+    let mut harness = harness(app());
+    for label in [
+        "Banks",
+        "Assets",
+        "Inspector",
+        "Undo",
+        "Redo",
+        "Save",
+        "Save As",
+    ] {
+        harness.get_by_label(label);
+    }
+    harness.get_by_label("Select an element or a clip to edit its settings.");
+    for element_id in [0, 1] {
+        harness.state_mut().state.select_element(element_id);
+        harness.run_steps(2);
+    }
+    harness.get_by_label("Element: Crossfade");
+    harness.state_mut().state.select_clip(1);
+    harness.run_steps(2);
+    harness.get_by_label("Clip: snare.wav");
+}
+
+#[test]
+fn conditional_rules_are_edited_in_the_inspector() {
+    let mut harness = harness(app());
+    harness.state_mut().state.select_element(0);
+    harness.run_steps(2);
+    harness.get_by_label("Element: Conditional");
+    assert!(rules(&harness).is_empty());
+
+    click(&mut harness, "Add rule");
+    click(&mut harness, "Add rule");
+    let added = rules(&harness);
+    assert_eq!(added.len(), 2);
+    assert_eq!(added[0]["predicate"]["kind"], "Always");
+    harness.get_by_label("Rule 2");
+
+    // Remove the first rule (each rule has a remove button).
+    harness.get_all_by_label("✖").next().unwrap().click();
+    harness.run_steps(3);
+    assert_eq!(rules(&harness).len(), 1);
+    assert!(harness.query_by_label("Rule 2").is_none());
+}
+
+#[test]
+fn every_kind_of_rule_is_shown_and_parameters_are_listed() {
+    let mut harness = harness(app());
+    let params = json!({
+        "strategy": "Weighted",
+        "default_clip": 1,
+        "rules": [
+            {"target_clip": 0, "weight": 2.0, "predicate": {"kind": "Always"}},
+            {"target_clip": 1, "predicate": {"kind": "PlayheadRange", "start": 0, "end": 24000}},
+            {"target_clip": 0, "predicate": {"kind": "LoopCountModulo", "modulo": 3, "equals": 1}},
+            {"target_clip": 1, "predicate": {"kind": "RandomChance", "probability": 0.25}},
+            {"target_clip": 5, "predicate":
+                {"kind": "ExternalParamCmp", "key": "tension", "op": "Ge", "value": 0.5}}
+        ]
+    });
+    harness
+        .state_mut()
+        .engine
+        .send(EngineMessage::SetElementBehaviorParams {
+            bank_id: 0,
+            cue_id: 0,
+            element_id: 0,
+            params: Some(params),
+        });
+    harness.state_mut().state.select_element(0);
+    harness.run_steps(3);
+    harness.get_by_label("Rule 5");
+    harness.get_by_label("Parameters");
+    harness.get_by_label("tension");
+    // Drawing the rules must not rewrite them.
+    assert_eq!(rules(&harness).len(), 5);
+    assert_eq!(rules(&harness)[4]["target_clip"], 5);
+    assert_eq!(
+        harness.state().state.session.as_ref().unwrap().parameters,
+        [("tension".to_string(), 0.0)]
+    );
+}
+
+#[test]
+fn the_crossfade_curve_is_chosen_in_the_inspector() {
+    let mut harness = harness(app());
+    harness.state_mut().state.select_element(1);
+    harness.run_steps(2);
+    assert_eq!(
+        element(&harness, 1).crossfade_curve(),
+        runtime::CrossfadeCurve::Linear
+    );
+    harness
+        .get_by_role_and_label(egui::accesskit::Role::ComboBox, "Curve")
+        .click();
+    harness.run_steps(3);
+    click(&mut harness, "Equal power");
+    assert_eq!(
+        element(&harness, 1).crossfade_curve(),
+        runtime::CrossfadeCurve::EqualPower
+    );
+    assert_eq!(
+        element(&harness, 1).behavior_params,
+        Some(json!({"curve": "EqualPower"}))
+    );
+}
+
+#[test]
+fn clip_gain_is_edited_in_the_inspector() {
+    let mut harness = harness(app());
+    harness.state_mut().state.select_clip(0);
+    harness.run_steps(2);
+    let gain = |harness: &Harness<'_, App>| element(harness, 0).clips[0].gain;
+    assert_eq!(gain(&harness), 1.0);
+    click(&mut harness, "Silent");
+    assert_eq!(gain(&harness), 0.0);
+    click(&mut harness, "Silent");
+    assert_eq!(gain(&harness), 1.0);
+}
+
+#[test]
+fn undo_and_redo_buttons_and_shortcuts_work() {
+    let mut harness = harness(app());
+    harness.state_mut().state.select_element(0);
+    harness.run_steps(2);
+    click(&mut harness, "Add rule");
+    assert_eq!(rules(&harness).len(), 1);
+
+    click(&mut harness, "Undo");
+    assert!(rules(&harness).is_empty());
+    click(&mut harness, "Redo");
+    assert_eq!(rules(&harness).len(), 1);
+
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    harness.run_steps(3);
+    assert!(rules(&harness).is_empty(), "Ctrl+Z undoes");
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::Y);
+    harness.run_steps(3);
+    assert_eq!(rules(&harness).len(), 1, "Ctrl+Y redoes");
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    harness.run_steps(3);
+    harness.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z);
+    harness.run_steps(3);
+    assert_eq!(rules(&harness).len(), 1, "Ctrl+Shift+Z redoes");
+}
+
+#[test]
+fn cues_are_renamed_and_duplicated_from_their_menu() {
+    let mut harness = harness(app());
+    let cue_names = |harness: &Harness<'_, App>| -> Vec<String> {
+        let bank = harness.state().engine.session().get_bank(0).unwrap();
+        let mut cues: Vec<_> = bank.cues.values().collect();
+        cues.sort_by_key(|c| c.id);
+        cues.iter().map(|c| c.name.clone()).collect()
+    };
+    harness.get_by_label("🎵 Default Cue").click_secondary();
+    harness.run_steps(3);
+    click(&mut harness, "📋 Duplicate Cue");
+    assert_eq!(cue_names(&harness), ["Default Cue", "Default Cue Copy"]);
+
+    harness
+        .get_by_label("🎵 Default Cue Copy")
+        .click_secondary();
+    harness.run_steps(3);
+    click(&mut harness, "♾️ Rename Cue");
+    harness.get_by_label("Rename Cue");
+    harness.state_mut().state.bank_browser_state.rename_cue_name = "Battle".into();
+    click(&mut harness, "Rename");
+    assert_eq!(cue_names(&harness), ["Default Cue", "Battle"]);
+    assert!(
+        harness.query_by_label("Rename Cue").is_none(),
+        "the dialog closed"
+    );
+    harness.get_by_label("🎵 Battle");
+}
+
+#[test]
+fn only_banks_that_are_not_being_edited_can_be_unloaded() {
+    let mut harness = harness(app());
+    harness.state_mut().engine.send(EngineMessage::CreateBank {
+        name: "Other".into(),
+        load_priority: LoadPriority::OnDemand,
+    });
+    harness.run_steps(3);
+    let loaded = |harness: &Harness<'_, App>, bank_id: u64| {
+        harness.state().engine.session().is_bank_loaded(bank_id)
+    };
+    assert!(loaded(&harness, 0) && loaded(&harness, 1));
+    // Both banks show an unload button; the one for the bank being edited is disabled.
+    let buttons: Vec<_> = harness.get_all_by_label("📤").collect();
+    assert_eq!(buttons.len(), 2);
+    for button in buttons {
+        button.click();
+    }
+    harness.run_steps(3);
+    assert!(loaded(&harness, 0), "the bank being edited stays loaded");
+    assert!(!loaded(&harness, 1));
+    harness.get_by_label("Unloaded");
+    click(&mut harness, "💾");
+    assert!(loaded(&harness, 1));
+}
+
+// ---------- Files (the parts behind the file dialogs) ----------
+
+fn temp_dir(tag: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("opentone_daw_ui_{tag}_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// Add a clip loaded from a real WAV file in `dir` to element 0.
+fn add_file_clip(harness: &mut Harness<'_, App>, dir: &std::path::Path) {
+    let wav = dir.join("tone.wav");
+    let spec = hound::WavSpec {
+        channels: 1,
+        sample_rate: SR,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let mut writer = hound::WavWriter::create(&wav, spec).unwrap();
+    for _ in 0..480 {
+        writer.write_sample(8_000i16).unwrap();
+    }
+    writer.finalize().unwrap();
+    let engine = &mut harness.state_mut().engine;
+    let clip = engine.loader().clip(&wav.to_string_lossy(), 0).unwrap();
+    engine.send(EngineMessage::AddClip {
+        bank_id: 0,
+        cue_id: 0,
+        element_id: 1,
+        clip,
+    });
+    harness.run_steps(2);
+}
+
+#[test]
+fn save_writes_to_the_known_project_file_without_asking() {
+    let dir = temp_dir("save");
+    let mut harness = harness(app());
+    add_file_clip(&mut harness, &dir);
+    let path = dir.join("song.rgxproj");
+    // As after a first "Save As" or a load: the session knows its file.
+    harness
+        .state_mut()
+        .engine
+        .send(EngineMessage::SaveProject { path: path.clone() });
+    harness.run_steps(2);
+    click(&mut harness, "Save");
+    let saved = std::fs::File::open(&path).expect("Save wrote the project file");
+    let project = file_format::project::load::load_project_from_reader(saved).unwrap();
+    assert_eq!(project.session.banks[0].cues[0].layers[0].elements.len(), 2);
+    let message = harness.state().state.status_message.clone().unwrap();
+    assert!(message.starts_with("Saved "), "{message}");
+    assert!(
+        !dir.join("song.rgxproj.saving").exists(),
+        "no temporary file is left behind"
+    );
+
+    // Ctrl+S does the same.
+    std::fs::remove_file(&path).unwrap();
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::S);
+    harness.run_steps(3);
+    assert!(path.exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_bank_file_is_imported_as_a_new_bank() {
+    let dir = temp_dir("bank");
+    let mut harness = harness(app());
+    add_file_clip(&mut harness, &dir);
+    let path = dir.join("Default Bank.rgxbank");
+    let bank_file = daw::project_util::build_bank_project(&harness.state().state, 0).unwrap();
+    daw::ui::status_panel::write_project(&path, &bank_file).unwrap();
+
+    let app = harness.state_mut();
+    daw::ui::status_panel::start_project_load(&mut app.state, &app.engine, path, true).unwrap();
+    // The bank's audio loads on a background thread.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while harness.state().state.pending_project.is_some() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the import never finished"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        harness.run_steps(1);
+    }
+    harness.run_steps(2);
+
+    let session = harness.state().engine.session();
+    assert_eq!(
+        session.banks.len(),
+        2,
+        "the session keeps its bank and gains one"
+    );
+    let imported = session.get_bank(1).unwrap();
+    assert_eq!(imported.name, "Default Bank");
+    assert!(imported.is_loaded);
+    let cue = imported.cues.values().next().unwrap();
+    assert_eq!(cue.layers[0].elements.len(), 2);
+    assert_eq!(imported.memory_usage(), 480 * 4, "its audio was loaded");
+    let message = harness.state().state.status_message.clone().unwrap();
+    assert!(message.starts_with("Imported 1 bank(s)"), "{message}");
+    assert!(harness.state().engine.can_undo(), "an import can be undone");
+    let _ = std::fs::remove_dir_all(&dir);
+}

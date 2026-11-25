@@ -640,3 +640,487 @@ fn loads_aimed_at_a_replaced_session_are_dropped() {
         "the old session's clip must not land in the new session's element 0"
     );
 }
+
+// ---------- Conditional rules: parameters and chance ----------
+
+/// Element 0 with two DC clips (0.25, 0.5) and the given conditional rules, looping.
+fn conditional_rig(params: serde_json::Value) -> Rig {
+    let mut rig = Rig::new().with_element(ElementType::Conditional, 0, 1000);
+    rig.add_clip(0, dc_clip(1, 1000, 0.25));
+    rig.add_clip(0, dc_clip(1, 1000, 0.5));
+    rig.send(EngineMessage::SetElementBehaviorParams {
+        bank_id: 0,
+        cue_id: 0,
+        element_id: 0,
+        params: Some(params),
+    });
+    rig.set_loop(0, 1000);
+    rig
+}
+
+#[test]
+fn parameter_rules_follow_set_parameter() {
+    let mut rig = conditional_rig(serde_json::json!({
+        "default_clip": 0,
+        "rules": [{"target_clip": 1, "predicate":
+            {"kind": "ExternalParamCmp", "key": "tension", "op": "Gt", "value": 0.5}}]
+    }));
+    let session = rig.last_session().unwrap();
+    assert_eq!(session.parameters, [("tension".to_string(), 0.0)]);
+    rig.send(EngineMessage::Play);
+    assert_eq!(left(&rig.block())[100], 0.25, "unset parameters read as 0");
+    rig.handle.set_parameter("tension", 0.8);
+    assert_eq!(
+        left(&rig.block())[100],
+        0.5,
+        "takes effect at the next block"
+    );
+    rig.handle.set_parameter("tension", 0.2);
+    assert_eq!(left(&rig.block())[100], 0.25);
+
+    // A value set before the rule exists (or while another cue plays) still applies.
+    rig.handle.set_parameter("later", 3.0);
+    rig.send(EngineMessage::SetElementBehaviorParams {
+        bank_id: 0,
+        cue_id: 0,
+        element_id: 0,
+        params: Some(serde_json::json!({
+            "default_clip": 0,
+            "rules": [{"target_clip": 1, "predicate":
+                {"kind": "ExternalParamCmp", "key": "later", "op": "Eq", "value": 3.0}}]
+        })),
+    });
+    assert_eq!(left(&rig.block())[100], 0.5);
+    assert_eq!(rig.handle.parameter("later"), 3.0);
+}
+
+/// Clip level heard on each of `passes` loop passes of a 50% RandomChance rule.
+fn chance_passes(seed: Option<u64>, passes: usize) -> Vec<f32> {
+    let mut rig = Rig::new();
+    if let Some(seed) = seed {
+        rig.handle.set_random_seed(seed);
+    }
+    rig.add_layer();
+    rig.add_element(0, ElementType::Conditional, 0, 1000);
+    rig.add_clip(0, dc_clip(1, 1000, 0.25));
+    rig.add_clip(0, dc_clip(1, 1000, 0.5));
+    rig.send(EngineMessage::SetElementBehaviorParams {
+        bank_id: 0,
+        cue_id: 0,
+        element_id: 0,
+        params: Some(serde_json::json!({
+            "default_clip": 0,
+            "rules": [{"target_clip": 1,
+                       "predicate": {"kind": "RandomChance", "probability": 0.5}}]
+        })),
+    });
+    rig.set_loop(0, 1000);
+    rig.send(EngineMessage::Play);
+    let out = left(&rig.render(passes * 1000));
+    for pass in out.chunks(1000) {
+        assert!(
+            pass.iter().all(|&v| v == pass[0]),
+            "a pass keeps the clip it drew"
+        );
+    }
+    out.chunks(1000).map(|pass| pass[0]).collect()
+}
+
+#[test]
+fn random_chance_differs_between_runs_unless_seeded() {
+    let a = chance_passes(None, 64);
+    assert!(a.contains(&0.25) && a.contains(&0.5), "{a:?}");
+    assert_ne!(
+        a,
+        chance_passes(None, 64),
+        "two runs make different choices"
+    );
+    assert_eq!(
+        chance_passes(Some(7), 64),
+        chance_passes(Some(7), 64),
+        "a set seed makes a run repeatable"
+    );
+}
+
+// ---------- Clip gain, cue rename and duplicate ----------
+
+#[test]
+fn clip_gain_is_set_in_decibels() {
+    let mut rig = Rig::new().with_element(ElementType::Sequential, 0, SR as u64);
+    rig.add_clip(0, dc_clip(1, SR as usize, 0.5));
+    rig.send(EngineMessage::SetClipGain {
+        clip_id: 0,
+        gain_db: -6.0,
+    });
+    rig.send(EngineMessage::Play);
+    let expected = 0.5 * 10f32.powf(-6.0 / 20.0);
+    assert!((left(&rig.block())[100] - expected).abs() < 1e-6);
+    let clip = &rig.last_session().unwrap().banks[0].cue_infos[0].layers[0].elements[0].clips[0];
+    assert!((clip.gain_db + 6.0).abs() < 1e-4);
+    rig.send(EngineMessage::SetClipGain {
+        clip_id: 0,
+        gain_db: f32::NEG_INFINITY,
+    });
+    assert_eq!(peak(&rig.block()), 0.0);
+}
+
+#[test]
+fn cues_can_be_renamed_and_duplicated() {
+    let mut rig = Rig::new().with_element(ElementType::Sequential, 0, SR as u64);
+    rig.add_clip(0, dc_clip(1, 1000, 0.5));
+    rig.send(EngineMessage::RenameCue {
+        bank_id: 0,
+        cue_id: 0,
+        new_name: "Theme".into(),
+    });
+    rig.send(EngineMessage::DuplicateCue {
+        bank_id: 0,
+        cue_id: 0,
+    });
+    let cues = rig.last_session().unwrap().banks[0].cue_infos.clone();
+    assert_eq!(cues.len(), 2);
+    assert_eq!(
+        (cues[0].name.as_str(), cues[1].name.as_str()),
+        ("Theme", "Theme Copy")
+    );
+    assert_ne!(cues[0].id, cues[1].id);
+    assert_eq!(cues[1].layers[0].elements[0].clips.len(), 1);
+    rig.send(EngineMessage::SelectCue {
+        bank_id: 0,
+        cue_id: cues[1].id,
+    });
+    rig.send(EngineMessage::Play);
+    assert_eq!(
+        left(&rig.block())[100],
+        0.5,
+        "the copy plays the same audio"
+    );
+}
+
+// ---------- Undo ----------
+
+impl Rig {
+    /// One editor frame without audio: collect events (this ends the current undo step).
+    fn frame(&mut self) {
+        self.events.extend(self.handle.poll_events());
+    }
+
+    fn element_count(&mut self) -> usize {
+        self.last_session().unwrap().banks[0].cue_infos[0]
+            .layers
+            .iter()
+            .map(|l| l.elements.len())
+            .sum()
+    }
+}
+
+#[test]
+fn undo_and_redo_step_through_edits() {
+    let mut rig = Rig::new();
+    assert!(!rig.handle.can_undo());
+    rig.add_layer();
+    rig.frame();
+    rig.add_element(0, ElementType::Sequential, 0, 1000);
+    rig.frame();
+    rig.add_element(0, ElementType::Sequential, 2000, 1000);
+    rig.frame();
+    assert_eq!(rig.element_count(), 2);
+
+    rig.send(EngineMessage::Undo);
+    assert_eq!(rig.element_count(), 1);
+    rig.send(EngineMessage::Undo);
+    assert_eq!(rig.element_count(), 0);
+    let session = rig.last_session().unwrap();
+    assert!(session.can_undo && session.can_redo);
+    rig.send(EngineMessage::Redo);
+    rig.send(EngineMessage::Redo);
+    assert_eq!(rig.element_count(), 2);
+    assert!(!rig.handle.can_redo());
+
+    // A new edit after an undo discards what could have been redone.
+    rig.send(EngineMessage::Undo);
+    rig.frame();
+    rig.add_element(0, ElementType::Random, 5000, 10);
+    assert!(!rig.handle.can_redo());
+    assert_eq!(rig.element_count(), 2);
+
+    // Undoing everything leaves the session as it started.
+    for _ in 0..10 {
+        rig.send(EngineMessage::Undo);
+    }
+    assert!(
+        rig.last_session().unwrap().banks[0].cue_infos[0]
+            .layers
+            .is_empty()
+    );
+    assert!(!rig.handle.can_undo());
+}
+
+#[test]
+fn edits_in_one_frame_and_runs_of_the_same_edit_undo_together() {
+    let mut rig = Rig::new();
+    // Three edits before the editor's next frame: one step.
+    rig.add_layer();
+    rig.add_element(0, ElementType::Sequential, 0, 1000);
+    rig.add_element(0, ElementType::Sequential, 2000, 1000);
+    rig.frame();
+    // A drag: the same element moved a little every frame.
+    for start in [10, 20, 30, 40] {
+        rig.send(EngineMessage::MoveElementInCue {
+            bank_id: 0,
+            cue_id: 0,
+            element_id: 0,
+            new_layer_id: 0,
+            new_start_time_samples: start,
+            new_duration_samples: 1000,
+        });
+        rig.frame();
+    }
+    let start_of_0 = |rig: &mut Rig| {
+        rig.last_session().unwrap().banks[0].cue_infos[0].layers[0]
+            .elements
+            .iter()
+            .find(|e| e.id == 0)
+            .map(|e| e.start_time_samples)
+    };
+    assert_eq!(start_of_0(&mut rig), Some(40));
+    rig.send(EngineMessage::Undo);
+    assert_eq!(start_of_0(&mut rig), Some(0), "the whole drag is one step");
+    rig.send(EngineMessage::Undo);
+    assert!(
+        rig.last_session().unwrap().banks[0].cue_infos[0]
+            .layers
+            .is_empty()
+    );
+}
+
+#[test]
+fn undo_keeps_playing_and_restores_deleted_audio() {
+    let mut rig = Rig::new().with_element(ElementType::Sequential, 0, SR as u64);
+    rig.add_clip(0, dc_clip(1, SR as usize, 0.5));
+    rig.send(EngineMessage::Play);
+    assert_eq!(left(&rig.block())[100], 0.5);
+    rig.send(EngineMessage::DeleteElementInCue {
+        bank_id: 0,
+        cue_id: 0,
+        element_id: 0,
+    });
+    assert_eq!(peak(&rig.block()), 0.0);
+    rig.send(EngineMessage::Undo);
+    let out = rig.block();
+    assert_eq!(left(&out)[100], 0.5, "the clip and its audio are back");
+    assert_eq!(
+        rig.last_playhead(),
+        Some(3 * BLOCK as u64),
+        "playback went on"
+    );
+}
+
+#[test]
+fn undoing_the_creation_of_the_active_cue_moves_to_the_previous_one() {
+    let mut rig = Rig::new();
+    rig.send(EngineMessage::CreateCue {
+        bank_id: 0,
+        name: "second".into(),
+    });
+    rig.frame();
+    rig.send(EngineMessage::SelectCue {
+        bank_id: 0,
+        cue_id: 1,
+    });
+    rig.frame();
+    rig.send(EngineMessage::Undo);
+    let session = rig.last_session().unwrap();
+    assert_eq!(session.banks[0].cue_infos.len(), 1);
+    assert_eq!(session.active_cue, Some((0, 0)));
+}
+
+#[test]
+fn a_new_project_clears_the_undo_history() {
+    let mut rig = Rig::new();
+    rig.add_layer();
+    rig.frame();
+    rig.send(EngineMessage::NewProject {
+        name: "New".into(),
+        sample_rate: None,
+    });
+    assert!(!rig.handle.can_undo());
+    rig.send(EngineMessage::Undo);
+    assert_eq!(rig.last_session().unwrap().name, "New");
+}
+
+#[test]
+fn a_dropped_asset_undoes_in_one_step() {
+    // The editor's asset drop: a layer, then (next frame) an element, then (when the file
+    // has loaded) the clip.
+    let path = temp_wav("drop.wav", SR, 100);
+    let mut rig = Rig::new();
+    rig.add_layer();
+    rig.frame();
+    rig.handle.continue_undo_step();
+    rig.add_element(0, ElementType::Sequential, 0, 1000);
+    rig.frame();
+    rig.handle.continue_undo_step();
+    rig.handle.load_clip(0, 0, 0, &path, 0);
+    let loaded = wait_until(&mut rig, |events| {
+        events.iter().any(|e| {
+            matches!(e, UIEvent::SessionUpdated(s)
+            if s.banks[0].cue_infos[0].layers.first()
+                .and_then(|l| l.elements.first())
+                .is_some_and(|el| el.clips.len() == 1))
+        })
+    });
+    assert!(loaded);
+    rig.send(EngineMessage::Undo);
+    assert!(
+        rig.last_session().unwrap().banks[0].cue_infos[0]
+            .layers
+            .is_empty()
+    );
+    assert!(!rig.handle.can_undo());
+}
+
+// ---------- Bank loading ----------
+
+/// A second bank (id 1) with one cue holding one clip loaded from `path`.
+fn rig_with_file_bank(path: &str) -> Rig {
+    let mut rig = Rig::new();
+    rig.send(EngineMessage::CreateBank {
+        name: "Files".into(),
+        load_priority: LoadPriority::OnDemand,
+    });
+    rig.send(EngineMessage::CreateCue {
+        bank_id: 1,
+        name: "cue".into(),
+    });
+    rig.send(EngineMessage::AddLayerToCue {
+        bank_id: 1,
+        cue_id: 0,
+    });
+    rig.send(EngineMessage::AddElementToCue {
+        bank_id: 1,
+        cue_id: 0,
+        layer_id: 0,
+        element_type: ElementType::Sequential,
+        name: "e".into(),
+        start_time_samples: 0,
+        duration_samples: SR as u64,
+    });
+    let clip = rig.handle.loader().clip(path, 0).unwrap();
+    rig.send(EngineMessage::AddClip {
+        bank_id: 1,
+        cue_id: 0,
+        element_id: 0,
+        clip,
+    });
+    rig.frame();
+    rig
+}
+
+fn bank_info(rig: &mut Rig, bank_id: u64) -> runtime::BankInfo {
+    rig.last_session()
+        .unwrap()
+        .banks
+        .into_iter()
+        .find(|b| b.id == bank_id)
+        .unwrap()
+}
+
+#[test]
+fn unloading_a_bank_frees_its_audio_and_loading_reads_it_back() {
+    let path = temp_wav("bank.wav", SR, 4800);
+    let mut rig = rig_with_file_bank(&path);
+    let loader = rig.handle.loader();
+    let bank = bank_info(&mut rig, 1);
+    assert!(bank.is_loaded);
+    assert_eq!(bank.memory_usage, 4800 * 4, "mono f32 samples");
+    assert!(loader.loaded(&path).is_some());
+
+    rig.send(EngineMessage::UnloadBank(1));
+    rig.frame();
+    assert!(
+        rig.events
+            .iter()
+            .any(|e| matches!(e, UIEvent::BankUnloaded(1)))
+    );
+    let bank = bank_info(&mut rig, 1);
+    assert!(!bank.is_loaded);
+    assert_eq!(bank.memory_usage, 0);
+    assert!(
+        loader.loaded(&path).is_none(),
+        "nothing holds the audio any more, undo history included"
+    );
+    let clip = &bank.cue_infos[0].layers[0].elements[0].clips[0];
+    assert!(!clip.is_loaded);
+    assert_eq!(
+        clip.length_samples, 4800,
+        "the clip keeps its place and length"
+    );
+
+    rig.send(EngineMessage::LoadBank(1));
+    assert!(wait_until(&mut rig, |events| events
+        .iter()
+        .any(|e| matches!(e, UIEvent::BankLoaded(1)))));
+    assert_eq!(bank_info(&mut rig, 1).memory_usage, 4800 * 4);
+    // Let the audio thread catch up with the edits so far (it has not run yet).
+    rig.block();
+    rig.send(EngineMessage::SelectCue {
+        bank_id: 1,
+        cue_id: 0,
+    });
+    rig.send(EngineMessage::Play);
+    assert!((left(&rig.block())[100] - 0.5).abs() < 1e-3);
+}
+
+#[test]
+fn selecting_a_cue_loads_its_bank_and_the_active_bank_stays_loaded() {
+    let path = temp_wav("select.wav", SR, 4800);
+    let mut rig = rig_with_file_bank(&path);
+    rig.send(EngineMessage::UnloadBank(1));
+    assert!(!bank_info(&mut rig, 1).is_loaded);
+    rig.send(EngineMessage::SelectCue {
+        bank_id: 1,
+        cue_id: 0,
+    });
+    assert!(wait_until(&mut rig, |events| events
+        .iter()
+        .any(|e| matches!(e, UIEvent::BankLoaded(1)))));
+    rig.send(EngineMessage::Play);
+    assert!((left(&rig.block())[100] - 0.5).abs() < 1e-3);
+
+    rig.send(EngineMessage::UnloadBank(1));
+    assert!(
+        bank_info(&mut rig, 1).is_loaded,
+        "the bank of the active cue cannot be unloaded"
+    );
+    assert!((left(&rig.block())[100] - 0.5).abs() < 1e-3);
+}
+
+#[test]
+fn a_clip_added_to_an_unloaded_bank_gets_its_audio_when_the_bank_loads() {
+    let path = temp_wav("late.wav", SR, 4800);
+    let mut rig = rig_with_file_bank(&path);
+    rig.send(EngineMessage::UnloadBank(1));
+    let clip = rig.handle.loader().clip(&path, 0).unwrap();
+    rig.send(EngineMessage::AddClip {
+        bank_id: 1,
+        cue_id: 0,
+        element_id: 0,
+        clip,
+    });
+    let bank = bank_info(&mut rig, 1);
+    assert_eq!(bank.memory_usage, 0, "an unloaded bank holds no audio");
+    assert_eq!(bank.cue_infos[0].layers[0].elements[0].clips.len(), 2);
+    rig.send(EngineMessage::LoadBank(1));
+    assert!(wait_until(&mut rig, |events| events
+        .iter()
+        .any(|e| matches!(e, UIEvent::BankLoaded(1)))));
+    let bank = bank_info(&mut rig, 1);
+    assert!(
+        bank.cue_infos[0].layers[0].elements[0]
+            .clips
+            .iter()
+            .all(|c| c.is_loaded)
+    );
+    assert_eq!(bank.memory_usage, 4800 * 4, "both clips share one copy");
+}

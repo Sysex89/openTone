@@ -4,8 +4,8 @@ use crate::{
     state::DawState,
     ui::{
         asset_browser::AssetBrowser, bank_browser::BankBrowser, context_menu::ContextMenu,
-        layer_mixer::LayerMixer, status_panel::StatusPanel, timeline::Timeline,
-        transport_controls::TransportControls,
+        inspector::Inspector, layer_mixer::LayerMixer, status_panel::StatusPanel,
+        timeline::Timeline, transport_controls::TransportControls,
     },
 };
 use eframe::egui;
@@ -33,28 +33,60 @@ impl DawApp {
 
 impl eframe::App for DawApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        // Handle events from the audio engine
-        handle_engine_events(&mut self.state, &mut self.engine_handle);
-
-        // Show UI components
-        StatusPanel::show(&mut self.state, &mut self.engine_handle, ctx);
-        BankBrowser::show(&mut self.state, &mut self.engine_handle, ctx);
-        AssetBrowser::show(&mut self.state, ctx);
-        ContextMenu::show(&mut self.state, &mut self.engine_handle, ctx);
-
-        // Main content area
-        egui::CentralPanel::default().show(ctx, |ui| {
-            // Transport controls
-            TransportControls::show(&mut self.state, &mut self.engine_handle, ui);
-            LayerMixer::show(&mut self.state, &mut self.engine_handle, ui);
-            ui.separator();
-
-            // Main timeline
-            Timeline::show(&mut self.state, &mut self.engine_handle, ui);
-        });
+        draw_ui(&mut self.state, &mut self.engine_handle, ctx);
 
         // Request repaint to keep playhead updated
         ctx.request_repaint();
+    }
+}
+
+/// One frame of the editor: take in engine events, handle shortcuts, draw every panel.
+pub fn draw_ui(state: &mut DawState, engine_handle: &mut AudioEngineHandle, ctx: &egui::Context) {
+    // Handle events from the audio engine
+    handle_engine_events(state, engine_handle);
+    handle_shortcuts(state, engine_handle, ctx);
+
+    // Show UI components
+    StatusPanel::show(state, engine_handle, ctx);
+    BankBrowser::show(state, engine_handle, ctx);
+    AssetBrowser::show(state, ctx);
+    Inspector::show(state, engine_handle, ctx);
+    ContextMenu::show(state, engine_handle, ctx);
+
+    // Main content area
+    egui::CentralPanel::default().show(ctx, |ui| {
+        // Transport controls
+        TransportControls::show(state, engine_handle, ui);
+        LayerMixer::show(state, engine_handle, ui);
+        ui.separator();
+
+        // Main timeline
+        Timeline::show(state, engine_handle, ui);
+    });
+}
+
+/// Keyboard shortcuts: Ctrl+S save, Ctrl+Shift+S save as, Ctrl+Z undo, Ctrl+Shift+Z or
+/// Ctrl+Y redo (Cmd on macOS).
+fn handle_shortcuts(state: &mut DawState, engine: &mut AudioEngineHandle, ctx: &egui::Context) {
+    use egui::{Key, KeyboardShortcut, Modifiers};
+    let command_shift = Modifiers::COMMAND | Modifiers::SHIFT;
+    let pressed = |modifiers, key| {
+        ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(modifiers, key)))
+    };
+    // The more specific shortcut first: Ctrl+S also matches while Shift is held.
+    if pressed(command_shift, Key::S) {
+        crate::ui::status_panel::save_project(state, engine, true);
+    } else if pressed(Modifiers::COMMAND, Key::S) {
+        crate::ui::status_panel::save_project(state, engine, false);
+    }
+    // While a text field has the keyboard, undo and redo belong to its text.
+    if ctx.wants_keyboard_input() {
+        return;
+    }
+    if pressed(command_shift, Key::Z) || pressed(Modifiers::COMMAND, Key::Y) {
+        engine.send(runtime::EngineMessage::Redo);
+    } else if pressed(Modifiers::COMMAND, Key::Z) {
+        engine.send(runtime::EngineMessage::Undo);
     }
 }
 

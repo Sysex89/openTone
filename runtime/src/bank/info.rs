@@ -11,8 +11,8 @@ pub struct BankInfo {
     pub description: String,
     pub cue_infos: Vec<CueInfo>,
     pub load_priority: LoadPriority,
-    pub memory_budget: Option<usize>,
     pub is_loaded: bool,
+    /// Bytes of audio the bank holds in memory.
     pub memory_usage: usize,
     pub category: Option<BankCategory>,
 }
@@ -29,9 +29,8 @@ impl From<&Bank> for BankInfo {
                 cues
             },
             load_priority: bank.load_priority,
-            memory_budget: bank.memory_budget,
             is_loaded: bank.is_loaded,
-            memory_usage: bank.memory_usage,
+            memory_usage: bank.memory_usage(),
             category: None, // TODO: Add category to Bank struct
         }
     }

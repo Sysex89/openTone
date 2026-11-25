@@ -9,9 +9,11 @@ pub struct BankBrowserState {
     pub show_delete_bank_dialog: Option<BankId>,
     pub show_delete_cue_dialog: Option<(BankId, CueId)>,
     pub show_rename_bank_dialog: Option<BankId>,
+    pub show_rename_cue_dialog: Option<(BankId, CueId)>,
     pub new_bank_name: String,
     pub new_cue_name: String,
     pub rename_bank_name: String,
+    pub rename_cue_name: String,
     pub selected_priority: LoadPriority,
 }
 
@@ -24,6 +26,7 @@ impl BankBrowser {
             .resizable(true)
             .show(ctx, |ui| {
                 ui.heading("Banks");
+                let mut export_bank: Option<BankId> = None;
 
                 // Session info
                 if let Some(session) = &state.session {
@@ -43,12 +46,23 @@ impl BankBrowser {
 
                     ui.separator();
 
-                    if ui.small_button("📤 Import").clicked() {
-                        // TODO: Implement bank import functionality
+                    if ui
+                        .small_button("📤 Import")
+                        .on_hover_text("Add the bank from a bank file (or all banks of a project)")
+                        .clicked()
+                    {
+                        crate::ui::status_panel::import_bank(state, engine);
                     }
 
-                    if ui.small_button("💾 Export").clicked() {
-                        // TODO: Implement bank export functionality
+                    if ui
+                        .add_enabled(
+                            state.current_bank_id.is_some(),
+                            egui::Button::new("💾 Export").small(),
+                        )
+                        .on_hover_text("Write the selected bank to a bank file")
+                        .clicked()
+                    {
+                        export_bank = state.current_bank_id;
                     }
                 });
                 ui.separator();
@@ -109,6 +123,10 @@ impl BankBrowser {
                                     state.bank_browser_state.rename_bank_name = bank.name.clone();
                                     ui.close();
                                 }
+                                if ui.button("💾 Export Bank").clicked() {
+                                    export_bank = Some(bank.id);
+                                    ui.close();
+                                }
                                 if ui.button("🗑️ Delete Bank").clicked() {
                                     engine.send(runtime::EngineMessage::DeleteBank(bank.id));
                                     ui.close();
@@ -123,9 +141,23 @@ impl BankBrowser {
                                         engine.send(runtime::EngineMessage::DeleteBank(bank.id));
                                     }
 
-                                    // Load/Unload button
+                                    // Load/Unload button. The bank being edited needs its
+                                    // audio, so it cannot be unloaded.
                                     let button_text = if is_loaded { "📤" } else { "💾" };
-                                    if ui.small_button(button_text).clicked() {
+                                    let hover = match (is_loaded, is_current) {
+                                        (true, true) => "The bank being edited stays loaded",
+                                        (true, false) => "Unload: free this bank's audio",
+                                        (false, _) => "Load this bank's audio",
+                                    };
+                                    if ui
+                                        .add_enabled(
+                                            !(is_loaded && is_current),
+                                            egui::Button::new(button_text).small(),
+                                        )
+                                        .on_hover_text(hover)
+                                        .on_disabled_hover_text(hover)
+                                        .clicked()
+                                    {
                                         let message = if is_loaded {
                                             runtime::EngineMessage::UnloadBank(bank.id)
                                         } else {
@@ -166,11 +198,17 @@ impl BankBrowser {
                                         // Right-click context menu for cue
                                         cue_response.context_menu(|ui| {
                                             if ui.button("♾️ Rename Cue").clicked() {
-                                                // TODO: Add rename functionality
+                                                state.bank_browser_state.show_rename_cue_dialog =
+                                                    Some((bank.id, cue.id));
+                                                state.bank_browser_state.rename_cue_name =
+                                                    cue.name.clone();
                                                 ui.close();
                                             }
                                             if ui.button("📋 Duplicate Cue").clicked() {
-                                                // TODO: Add duplicate functionality
+                                                engine.send(runtime::EngineMessage::DuplicateCue {
+                                                    bank_id: bank.id,
+                                                    cue_id: cue.id,
+                                                });
                                                 ui.close();
                                             }
                                             if ui.button("🗑️ Delete Cue").clicked() {
@@ -223,9 +261,14 @@ impl BankBrowser {
                         // Bank info
                         ui.horizontal(|ui| {
                             ui.small(format!("Priority: {:?}", bank.load_priority));
-                            if let Some(budget) = bank.memory_budget {
-                                ui.small(format!("Budget: {}MB", budget / 1024 / 1024));
-                            }
+                            ui.small(if is_loaded {
+                                format!(
+                                    "Audio: {:.1} MB",
+                                    bank.memory_usage as f64 / (1024.0 * 1024.0)
+                                )
+                            } else {
+                                "Unloaded".to_string()
+                            });
                         });
 
                         ui.separator();
@@ -233,6 +276,9 @@ impl BankBrowser {
                 });
                 if selection_changed {
                     state.sync_loop_from_current_cue();
+                }
+                if let Some(bank_id) = export_bank {
+                    crate::ui::status_panel::export_bank(state, bank_id);
                 }
 
                 // Status info at bottom
@@ -276,6 +322,41 @@ impl BankBrowser {
             if !open {
                 state.bank_browser_state.show_rename_bank_dialog = None;
                 state.bank_browser_state.rename_bank_name.clear();
+            }
+        }
+
+        // Handle cue rename dialog
+        if let Some((bank_id, cue_id)) = state.bank_browser_state.show_rename_cue_dialog {
+            let mut open = true;
+            let mut done = false;
+            egui::Window::new("Rename Cue")
+                .open(&mut open)
+                .show(ctx, |ui| {
+                    let mut confirmed = false;
+                    ui.horizontal(|ui| {
+                        ui.label("Name:");
+                        let edit =
+                            ui.text_edit_singleline(&mut state.bank_browser_state.rename_cue_name);
+                        confirmed =
+                            edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    });
+                    ui.horizontal(|ui| {
+                        confirmed |= ui.button("Rename").clicked();
+                        done = ui.button("Cancel").clicked();
+                    });
+                    let name = state.bank_browser_state.rename_cue_name.trim();
+                    if confirmed && !name.is_empty() {
+                        engine.send(runtime::EngineMessage::RenameCue {
+                            bank_id,
+                            cue_id,
+                            new_name: name.to_string(),
+                        });
+                        done = true;
+                    }
+                });
+            if done || !open {
+                state.bank_browser_state.show_rename_cue_dialog = None;
+                state.bank_browser_state.rename_cue_name.clear();
             }
         }
     }

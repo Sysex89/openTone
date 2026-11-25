@@ -11,7 +11,8 @@ use std::sync::{Arc, Mutex, Weak, mpsc};
 
 use anyhow::{Result, anyhow};
 use hound::{SampleFormat, WavReader};
-use rubato::{FftFixedIn, Resampler};
+use rubato::audioadapter_buffers::direct::SequentialSliceOfVecs;
+use rubato::{Fft, FixedSync, Resampler};
 
 /// Most channels a source file may have. Only the first two are played (the engine mixes in
 /// stereo); the rest are dropped while decoding.
@@ -87,6 +88,11 @@ impl AudioData {
     /// Number of channels held (1 or 2).
     pub fn channel_count(&self) -> usize {
         self.channels.len()
+    }
+
+    /// Bytes of sample memory held.
+    pub fn memory_bytes(&self) -> usize {
+        self.channels.iter().map(|c| size_of_val(&**c)).sum()
     }
 
     /// Samples for the left (0) or right (1) output. Mono audio returns its only channel for
@@ -229,44 +235,30 @@ pub fn resample(channels: Vec<Vec<f32>>, from: u32, to: u32) -> Result<Vec<Vec<f
     let frames_in = channels[0].len();
     let frames_out = converted_len(frames_in as u64, from, to) as usize;
     let nch = channels.len();
-    let mut resampler =
-        FftFixedIn::<f32>::new(from as usize, to as usize, RESAMPLER_CHUNK_FRAMES, 1, nch)
-            .map_err(|e| anyhow!("cannot convert {from} Hz to {to} Hz: {e}"))?;
-    // The FFT filter delays its output; drop that many frames from the front.
-    let delay = resampler.output_delay();
-    let wanted = frames_out + delay;
-    let mut out: Vec<Vec<f32>> = (0..nch)
-        .map(|_| Vec::with_capacity(wanted + resampler.output_frames_max()))
-        .collect();
-    let mut chunk_out = resampler.output_buffer_allocate(true);
-    let mut padded = vec![vec![0.0f32; resampler.input_frames_max()]; nch];
-    let mut pos = 0usize;
-    while out[0].len() < wanted {
-        let need = resampler.input_frames_next();
-        let result = if pos + need <= frames_in {
-            let slices: Vec<&[f32]> = channels.iter().map(|c| &c[pos..pos + need]).collect();
-            resampler.process_into_buffer(&slices, &mut chunk_out, None)
-        } else {
-            // Past the end: feed what is left, then silence to flush the filter.
-            let from = pos.min(frames_in);
-            let avail = (frames_in - from).min(need);
-            for (pad, src) in padded.iter_mut().zip(&channels) {
-                pad[..avail].copy_from_slice(&src[from..from + avail]);
-                pad[avail..need].fill(0.0);
-            }
-            let slices: Vec<&[f32]> = padded.iter().map(|p| &p[..need]).collect();
-            resampler.process_into_buffer(&slices, &mut chunk_out, None)
-        };
-        let (_, produced) = result.map_err(|e| anyhow!("resampling failed: {e}"))?;
-        pos += need;
-        for (o, c) in out.iter_mut().zip(&chunk_out) {
-            o.extend_from_slice(&c[..produced]);
+    let mut resampler = Fft::<f32>::new(
+        from as usize,
+        to as usize,
+        RESAMPLER_CHUNK_FRAMES,
+        nch,
+        FixedSync::Input,
+    )
+    .map_err(|e| anyhow!("cannot convert {from} Hz to {to} Hz: {e}"))?;
+    let input = SequentialSliceOfVecs::new(&channels, nch, frames_in)
+        .map_err(|e| anyhow!("resampling failed: {e}"))?;
+    // `process_all` removes the filter delay, so the output is time-aligned with the input.
+    let interleaved = resampler
+        .process_all(&input, frames_in, None)
+        .map_err(|e| anyhow!("resampling failed: {e}"))?
+        .take_data();
+    let mut out: Vec<Vec<f32>> = (0..nch).map(|_| Vec::with_capacity(frames_out)).collect();
+    for frame in interleaved.chunks_exact(nch).take(frames_out) {
+        for (o, &v) in out.iter_mut().zip(frame) {
+            o.push(v);
         }
     }
-    for o in &mut out {
-        o.drain(..delay);
-        o.truncate(frames_out);
-    }
+    // rubato sizes its output from a floating-point ratio, which can land one frame either
+    // side of the exact length.
+    out.iter_mut().for_each(|o| o.resize(frames_out, 0.0));
     Ok(out)
 }
 
@@ -311,7 +303,7 @@ impl AssetLoader {
 
     /// Load `path` (blocking), or share it if it is already loaded.
     pub fn load(&self, path: &str) -> Result<Arc<AudioData>> {
-        if let Some(data) = self.cached(path) {
+        if let Some(data) = self.loaded(path) {
             return Ok(data);
         }
         let data = Arc::new(load_wav(Path::new(path), self.sample_rate)?);
@@ -333,7 +325,8 @@ impl AssetLoader {
         ))
     }
 
-    fn cached(&self, path: &str) -> Option<Arc<AudioData>> {
+    /// The audio of `path` if something already holds it in memory. Never touches the disk.
+    pub fn loaded(&self, path: &str) -> Option<Arc<AudioData>> {
         let cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
         cache.get(path).and_then(Weak::upgrade)
     }

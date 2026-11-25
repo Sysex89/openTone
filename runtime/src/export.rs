@@ -1,0 +1,175 @@
+//! Loading runtime exports (`.otex` files written by the editor) into a playable [`Session`].
+//!
+//! ```no_run
+//! let mut engine = runtime::start_audio_engine();
+//! let export = runtime::load_export("music.otex".as_ref(), &engine.loader()).unwrap();
+//! let cue = export.cue("Level 1", "Theme").or(export.first_cue);
+//! engine.replace_session(export.session, cue);
+//! engine.send(runtime::EngineMessage::Play);
+//! ```
+//!
+//! Loading reads and decodes every audio file, so do it off the UI thread for large exports
+//! ([`AssetLoader`] is cheap to clone and can be used from any thread).
+
+use std::collections::HashMap;
+use std::path::Path;
+
+use anyhow::{Context, Result};
+use file_format::export::model::{RuntimePlaybackMode, RuntimeSession};
+use file_format::export::serialize::deserialize_runtime;
+
+use crate::assets::AssetLoader;
+use crate::element::{Element, ElementType};
+use crate::layer::Layer;
+use crate::{Bank, BankId, Cue, CueId, LoadPriority, Session};
+
+/// A session built from an export.
+pub struct LoadedExport {
+    pub session: Session,
+    /// The first cue of the first bank that has one.
+    pub first_cue: Option<(BankId, CueId)>,
+    /// Problems that did not stop the load (e.g. a missing audio file), one line each.
+    pub warnings: Vec<String>,
+}
+
+impl LoadedExport {
+    /// Find a cue by bank and cue name, as named in the editor. Needs an export written with
+    /// names (the editor's default).
+    pub fn cue(&self, bank_name: &str, cue_name: &str) -> Option<(BankId, CueId)> {
+        let bank = self.session.find_bank_by_name(bank_name)?;
+        Some((bank.id, bank.find_cue_by_name(cue_name)?.id))
+    }
+}
+
+/// Read an `.otex` file and load its audio with `loader`. Relative audio paths are resolved
+/// against the directory of the file.
+pub fn load_export(path: &Path, loader: &AssetLoader) -> Result<LoadedExport> {
+    let bytes = std::fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
+    let export = deserialize_runtime(&bytes).with_context(|| path.display().to_string())?;
+    let name = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let base_dir = path.parent().unwrap_or(Path::new(""));
+    Ok(session_from_export(&export, &name, base_dir, loader))
+}
+
+/// Build a session from a decoded export, loading its audio with `loader`. Relative audio
+/// paths are resolved against `base_dir`. Positions are rescaled from the export's sample
+/// rate to the loader's (the engine's).
+pub fn session_from_export(
+    export: &RuntimeSession,
+    name: &str,
+    base_dir: &Path,
+    loader: &AssetLoader,
+) -> LoadedExport {
+    let engine_rate = loader.sample_rate();
+    let export_rate = if export.sample_rate == 0 {
+        engine_rate
+    } else {
+        export.sample_rate
+    };
+    let scale = |samples: u64| -> u64 {
+        if export_rate == engine_rate {
+            samples
+        } else {
+            (samples as u128 * engine_rate as u128 / export_rate as u128) as u64
+        }
+    };
+    let asset_paths: HashMap<_, _> = export.assets.iter().map(|a| (a.key, &a.path)).collect();
+    let cues: HashMap<_, _> = export.cues.iter().map(|c| (c.key, c)).collect();
+    let mut warnings = Vec::new();
+    let mut first_cue = None;
+
+    let mut session = Session::new(name.to_string());
+    session.global_settings.sample_rate = engine_rate;
+    for (bank_index, export_bank) in export.banks.iter().enumerate() {
+        let bank_id = bank_index as BankId;
+        let bank_name = export_bank
+            .name
+            .clone()
+            .unwrap_or_else(|| format!("Bank {bank_index}"));
+        let mut bank = Bank::new(bank_id, bank_name.clone(), LoadPriority::Essential);
+        for (cue_index, cue_key) in export_bank.cue_keys.iter().enumerate() {
+            let Some(export_cue) = cues.get(cue_key) else {
+                warnings.push(format!("{bank_name}: cue {:016x} is missing", cue_key.0));
+                continue;
+            };
+            let cue_id = cue_index as CueId;
+            let cue_name = export_cue
+                .name
+                .clone()
+                .unwrap_or_else(|| format!("{:016x}", cue_key.0));
+            let mut cue = Cue::new(cue_id, cue_name.clone(), engine_rate);
+            cue.loop_enabled = export_cue.loop_enabled;
+            cue.loop_start = scale(export_cue.loop_start);
+            cue.loop_end = scale(export_cue.loop_end);
+            for (layer_index, export_layer) in export_cue.layers.iter().enumerate() {
+                let layer_id = cue.next_layer_id();
+                let mut layer = Layer::new(layer_id, format!("Layer {layer_index}"));
+                layer.volume = export_layer.volume.max(0.0);
+                layer.pan = export_layer.pan.clamp(-1.0, 1.0);
+                layer.mute = export_layer.mute;
+                layer.solo = export_layer.solo;
+                for (element_index, export_element) in export_layer.elements.iter().enumerate() {
+                    let element_id = cue.next_element_id();
+                    let mut element = Element::new(
+                        element_id,
+                        layer_id,
+                        element_type(export_element.behavior),
+                        format!("Element {element_index}"),
+                        scale(export_element.start_samples),
+                        scale(export_element.duration_samples),
+                    );
+                    let mut params = export_element.params.clone();
+                    if let Some(params) = &mut params {
+                        file_format::behavior::rescale_params(params, export_rate, engine_rate);
+                    }
+                    element.set_behavior_params(params);
+                    for export_clip in &export_element.clips {
+                        let loaded = asset_paths
+                            .get(&export_clip.asset_key)
+                            .context("audio file is not listed in the export")
+                            .and_then(|path| {
+                                let path = base_dir.join(path); // absolute paths stay as they are
+                                loader.clip(
+                                    &path.to_string_lossy(),
+                                    scale(export_clip.element_offset_samples),
+                                )
+                            });
+                        match loaded {
+                            Ok(mut clip) => {
+                                clip.id = cue.next_clip_id();
+                                clip.element_id = element_id;
+                                clip.set_gain_db(export_clip.gain_db);
+                                element.add_clip(clip);
+                            }
+                            Err(e) => warnings.push(format!("{bank_name} / {cue_name}: {e:#}")),
+                        }
+                    }
+                    layer.add_element(element);
+                }
+                cue.layers.push(layer);
+            }
+            first_cue.get_or_insert((bank_id, cue_id));
+            bank.add_cue(cue);
+        }
+        session.add_bank(bank);
+        let _ = session.load_bank(bank_id);
+    }
+    LoadedExport {
+        session,
+        first_cue,
+        warnings,
+    }
+}
+
+fn element_type(mode: RuntimePlaybackMode) -> ElementType {
+    match mode {
+        RuntimePlaybackMode::Sequential => ElementType::Sequential,
+        RuntimePlaybackMode::RoundRobin => ElementType::RoundRobin,
+        RuntimePlaybackMode::Random => ElementType::Random,
+        RuntimePlaybackMode::Crossfade => ElementType::Crossfade,
+        RuntimePlaybackMode::Conditional => ElementType::Conditional,
+    }
+}

@@ -36,7 +36,6 @@ pub struct Session {
 
     // Runtime state
     loaded_banks: Vec<BankId>,
-    active_cues: Vec<(BankId, crate::cue::CueId)>,
     next_bank_id: BankId,
 }
 
@@ -50,41 +49,32 @@ impl Session {
             global_settings: GlobalSettings::default(),
             project_path: None,
             loaded_banks: Vec::new(),
-            active_cues: Vec::new(),
             next_bank_id: 0,
         }
     }
 
-    /// Load a bank into memory
+    /// Mark a bank as loaded. Its audio is read by the engine handle (`LoadBank`), which has
+    /// the loader; clips without audio stay silent until then.
     pub fn load_bank(&mut self, bank_id: BankId) -> Result<(), String> {
-        if !self.banks.contains_key(&bank_id) {
+        let Some(bank) = self.banks.get_mut(&bank_id) else {
             return Err(format!("Bank {} not found in session", bank_id));
-        }
-
+        };
+        bank.is_loaded = true;
         if !self.loaded_banks.contains(&bank_id) {
             self.loaded_banks.push(bank_id);
-            // TODO: Actually load bank assets into memory
         }
-        if let Some(bank) = self.banks.get_mut(&bank_id) {
-            bank.is_loaded = true;
-        }
-
         Ok(())
     }
 
-    /// Unload a bank from memory
+    /// Unload a bank: its clips let go of their audio, which is freed unless something else
+    /// (a clip of another bank) still uses it.
     pub fn unload_bank(&mut self, bank_id: BankId) -> Result<(), String> {
-        // Check if any cues from this bank are active
-        if self.active_cues.iter().any(|(b, _)| *b == bank_id) {
-            return Err(format!("Cannot unload bank {} - has active cues", bank_id));
-        }
-
+        let Some(bank) = self.banks.get_mut(&bank_id) else {
+            return Err(format!("Bank {} not found in session", bank_id));
+        };
+        bank.is_loaded = false;
+        bank.release_audio();
         self.loaded_banks.retain(|&id| id != bank_id);
-        if let Some(bank) = self.banks.get_mut(&bank_id) {
-            bank.is_loaded = false;
-        }
-        // TODO: Actually unload bank assets from memory
-
         Ok(())
     }
 
@@ -99,15 +89,17 @@ impl Session {
     pub fn add_bank(&mut self, bank: Bank) -> BankId {
         let bank_id = bank.id;
         self.next_bank_id = self.next_bank_id.max(bank_id + 1);
+        self.loaded_banks.retain(|&id| id != bank_id);
+        if bank.is_loaded {
+            self.loaded_banks.push(bank_id);
+        }
         self.banks.insert(bank_id, bank);
         bank_id
     }
 
     /// Remove a bank from the session
     pub fn remove_bank(&mut self, bank_id: BankId) -> Result<Bank, String> {
-        // First try to unload it
-        self.unload_bank(bank_id)?;
-
+        self.loaded_banks.retain(|&id| id != bank_id);
         self.banks
             .remove(&bank_id)
             .ok_or_else(|| format!("Bank {} not found", bank_id))

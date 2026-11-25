@@ -22,7 +22,7 @@ pub fn handle_engine_events(state: &mut DawState, engine_handle: &mut AudioEngin
                 state.audio_output_error = Some(reason);
             }
             UIEvent::BankLoaded(_) | UIEvent::BankUnloaded(_) => {
-                // Bank info will be updated via SessionUpdated event
+                // The bank list itself arrives with SessionUpdated.
             }
             UIEvent::ClipLoadFailed { path, error } => {
                 state.status_message = Some(format!("Could not load {path}: {error}"));
@@ -55,6 +55,8 @@ fn advance_pending_drops(state: &mut DawState, engine_handle: &mut AudioEngineHa
                 };
                 let layer_id = layer.id;
                 let known_elements = layer.elements.iter().map(|e| e.id).collect();
+                // Layer, element and clip of one drop undo together.
+                engine_handle.continue_undo_step();
                 send_add_element(engine_handle, &drop, layer_id);
                 drop.stage = PendingDropStage::AwaitElement {
                     layer_id,
@@ -75,6 +77,7 @@ fn advance_pending_drops(state: &mut DawState, engine_handle: &mut AudioEngineHa
                     state.pending_drops.push(drop);
                     continue;
                 };
+                engine_handle.continue_undo_step();
                 engine_handle.load_clip(drop.bank_id, drop.cue_id, element.id, &drop.asset_path, 0);
             }
         }

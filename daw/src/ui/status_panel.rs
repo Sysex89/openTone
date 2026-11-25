@@ -1,9 +1,13 @@
-use crate::project_util::{ProjectLoad, build_project_from_state, build_session_from_project};
+use crate::project_util::{
+    ProjectLoad, build_bank_project, build_project_from_state, build_session_from_project,
+};
 use crate::state::{DawState, PendingProjectLoad};
 use crate::utils::time_format::format_time;
 use anyhow::Result;
 use eframe::egui;
 use file_format::export::build::{ExportOptions, build_export};
+use file_format::export::bundle::bundle_assets;
+use file_format::export::serialize::serialize_runtime;
 use file_format::project::{load::load_project_from_reader, save::save_project_to_writer};
 use runtime::EngineMessage;
 use std::fs;
@@ -40,20 +44,25 @@ impl StatusPanel {
                     });
                     state.status_message = None;
                 }
-                if ui.button("Save Project").clicked() {
-                    match save_project_logic(state, engine_handle) {
-                        Ok(Some(path)) => {
-                            state.status_message = Some(format!("Saved {}", path.display()))
-                        }
-                        Ok(None) => {}
-                        Err(e) => state.status_message = Some(format!("Save failed: {e}")),
-                    }
+                if ui
+                    .button("Save")
+                    .on_hover_text("Save the project to its file (Ctrl+S)")
+                    .clicked()
+                {
+                    save_project(state, engine_handle, false);
+                }
+                if ui
+                    .button("Save As")
+                    .on_hover_text("Save the project to a new file (Ctrl+Shift+S)")
+                    .clicked()
+                {
+                    save_project(state, engine_handle, true);
                 }
                 if ui.button("Load Project").clicked()
                     && let Some(path) = rfd::FileDialog::new()
                         .add_filter("Regxis Project", &["rgxproj"])
                         .pick_file()
-                    && let Err(e) = start_project_load(state, engine_handle, path)
+                    && let Err(e) = start_project_load(state, engine_handle, path, false)
                 {
                     state.status_message = Some(format!("Load failed: {e}"));
                 }
@@ -63,6 +72,25 @@ impl StatusPanel {
                         Ok(None) => {}
                         Err(e) => state.status_message = Some(format!("Export failed: {e}")),
                     }
+                }
+                ui.separator();
+                let (can_undo, can_redo) = state
+                    .session
+                    .as_ref()
+                    .map_or((false, false), |s| (s.can_undo, s.can_redo));
+                if ui
+                    .add_enabled(can_undo, egui::Button::new("Undo"))
+                    .on_hover_text("Ctrl+Z")
+                    .clicked()
+                {
+                    engine_handle.send(EngineMessage::Undo);
+                }
+                if ui
+                    .add_enabled(can_redo, egui::Button::new("Redo"))
+                    .on_hover_text("Ctrl+Shift+Z or Ctrl+Y")
+                    .clicked()
+                {
+                    engine_handle.send(EngineMessage::Redo);
                 }
                 ui.separator();
                 ui.checkbox(&mut state.snap_enabled, "Snap");
@@ -102,7 +130,8 @@ impl StatusPanel {
     }
 }
 
-/// Build the runtime export and write it (plus a diagnostics JSON next to it) where the user chooses.
+/// Build the runtime export and write it where the user chooses, with its audio in a
+/// directory beside it and a diagnostics JSON.
 fn attempt_export(state: &DawState) -> Result<Option<String>> {
     let Some(project) = build_project_from_state(state) else {
         return Ok(None);
@@ -114,17 +143,18 @@ fn attempt_export(state: &DawState) -> Result<Option<String>> {
     else {
         return Ok(None);
     };
-    let artifact = build_export(
+    let mut artifact = build_export(
         &project,
         &ExportOptions {
             target_sample_rate: state.sample_rate,
             ..ExportOptions::default()
         },
     )?;
-    let bytes = file_format::export::serialize::serialize_runtime(
-        &artifact.session,
-        file_format::export::serialize::RuntimeEncoding::Bincode,
-    )?;
+    // Copy the audio next to the export so the two can be moved or shipped together.
+    artifact
+        .diagnostics
+        .extend(bundle_assets(&mut artifact.session, &path));
+    let bytes = serialize_runtime(&artifact.session)?;
     fs::write(&path, bytes)?;
     let diag_path = path.with_extension("diagnostics.json");
     fs::write(
@@ -143,39 +173,120 @@ fn attempt_export(state: &DawState) -> Result<Option<String>> {
     )))
 }
 
+/// Save the project and report the outcome in the status bar. Writes to the file the
+/// project was last saved to or loaded from; asks for one if there is none or `save_as`.
+pub fn save_project(
+    state: &mut DawState,
+    engine_handle: &mut runtime::AudioEngineHandle,
+    save_as: bool,
+) {
+    state.status_message = match save_project_logic(state, engine_handle, save_as) {
+        Ok(Some(path)) => Some(format!("Saved {}", path.display())),
+        Ok(None) => return,
+        Err(e) => Some(format!("Save failed: {e}")),
+    };
+}
+
 fn save_project_logic(
     state: &DawState,
     engine_handle: &mut runtime::AudioEngineHandle,
+    save_as: bool,
 ) -> Result<Option<PathBuf>> {
     let Some(project) = build_project_from_state(state) else {
         return Ok(None);
     };
-    let default_name = state
-        .session
-        .as_ref()
-        .and_then(|s| s.project_path.as_ref())
-        .and_then(|p| p.file_name())
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "untitled.rgxproj".to_string());
-    let Some(path) = rfd::FileDialog::new()
-        .add_filter("Regxis Project", &["rgxproj"])
-        .set_file_name(default_name)
-        .save_file()
-    else {
-        return Ok(None);
+    let known_path = state.session.as_ref().and_then(|s| s.project_path.clone());
+    let path = match known_path {
+        Some(path) if !save_as => path,
+        known_path => {
+            let mut dialog = rfd::FileDialog::new().add_filter("Regxis Project", &["rgxproj"]);
+            dialog = match &known_path {
+                Some(path) => {
+                    if let Some(dir) = path.parent() {
+                        dialog = dialog.set_directory(dir);
+                    }
+                    dialog.set_file_name(
+                        path.file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default(),
+                    )
+                }
+                None => dialog.set_file_name("untitled.rgxproj"),
+            };
+            let Some(path) = dialog.save_file() else {
+                return Ok(None);
+            };
+            path
+        }
     };
-    let file = fs::File::create(&path)?;
-    save_project_to_writer(std::io::BufWriter::new(file), &project)?;
+    write_project(&path, &project)?;
     engine_handle.send(EngineMessage::SaveProject { path: path.clone() });
     Ok(Some(path))
 }
 
-/// Parse a project file (with migrations) and start building its runtime session on a
-/// background thread; [`finish_project_load`] hands it to the engine when it is ready.
-fn start_project_load(
+/// Write a project (or bank) file. The file is written beside its destination and renamed
+/// over it, so a failed save never leaves a half-written project behind.
+pub fn write_project(
+    path: &std::path::Path,
+    project: &file_format::project::model::Project,
+) -> Result<()> {
+    let mut temp_name = path.file_name().unwrap_or_default().to_os_string();
+    temp_name.push(".saving");
+    let temp = path.with_file_name(temp_name);
+    let result = fs::File::create(&temp)
+        .map_err(anyhow::Error::from)
+        .and_then(|file| {
+            let mut writer = std::io::BufWriter::new(file);
+            save_project_to_writer(&mut writer, project)?;
+            std::io::Write::flush(&mut writer)?;
+            Ok(())
+        })
+        .and_then(|()| Ok(fs::rename(&temp, path)?));
+    if result.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    result
+}
+
+/// Ask where to and write bank `bank_id` as a bank file (`.rgxbank`).
+pub fn export_bank(state: &mut DawState, bank_id: runtime::BankId) {
+    let Some(project) = build_bank_project(state, bank_id) else {
+        return;
+    };
+    let name = &project.session.banks[0].name;
+    let Some(path) = rfd::FileDialog::new()
+        .add_filter("Regxis Bank", &["rgxbank"])
+        .set_file_name(format!("{name}.rgxbank"))
+        .save_file()
+    else {
+        return;
+    };
+    state.status_message = Some(match write_project(&path, &project) {
+        Ok(()) => format!("Exported bank to {}", path.display()),
+        Err(e) => format!("Bank export failed: {e}"),
+    });
+}
+
+/// Ask for a bank file and add its bank(s) to the session. A project file works too: all
+/// of its banks are added.
+pub fn import_bank(state: &mut DawState, engine_handle: &runtime::AudioEngineHandle) {
+    if let Some(path) = rfd::FileDialog::new()
+        .add_filter("Regxis Bank or Project", &["rgxbank", "rgxproj"])
+        .pick_file()
+        && let Err(e) = start_project_load(state, engine_handle, path, true)
+    {
+        state.status_message = Some(format!("Import failed: {e}"));
+    }
+}
+
+/// Parse a project or bank file (with migrations) and start building its runtime session on
+/// a background thread; [`finish_project_load`] hands it to the engine when it is ready:
+/// as the new session, or with `import_banks` as extra banks of the current one.
+pub fn start_project_load(
     state: &mut DawState,
     engine_handle: &runtime::AudioEngineHandle,
     path: PathBuf,
+    import_banks: bool,
 ) -> Result<()> {
     let file = fs::File::open(&path)?;
     let project = load_project_from_reader(std::io::BufReader::new(file))?;
@@ -194,7 +305,11 @@ fn start_project_load(
             let _ = tx.send(ProjectLoad { project, loaded });
         })?;
     state.status_message = Some(format!("Loading {}...", path.display()));
-    state.pending_project = Some(PendingProjectLoad { path, result: rx });
+    state.pending_project = Some(PendingProjectLoad {
+        path,
+        result: rx,
+        import_banks,
+    });
     Ok(())
 }
 
@@ -217,6 +332,32 @@ pub fn finish_project_load(state: &mut DawState, engine_handle: &mut runtime::Au
         }
     };
     let path = pending.path.clone();
+    for w in &loaded.warnings {
+        eprintln!("Load warning: {w}");
+    }
+    let problems = match loaded.warnings.len() {
+        0 => String::new(),
+        n => format!(" with {n} problem(s), e.g. {}", loaded.warnings[0]),
+    };
+    if pending.import_banks {
+        state.pending_project = None;
+        for asset in &project.assets {
+            if !state.imported_assets.contains(&asset.path) {
+                state.imported_assets.push(asset.path.clone());
+            }
+        }
+        let mut banks: Vec<runtime::Bank> = loaded.session.banks.into_values().collect();
+        banks.sort_by_key(|b| b.id);
+        let count = banks.len();
+        for bank in banks {
+            engine_handle.send(EngineMessage::AddBank(Box::new(bank)));
+        }
+        state.status_message = Some(format!(
+            "Imported {count} bank(s) from {}{problems}",
+            path.display()
+        ));
+        return;
+    }
     state.reset_for_new_session();
     state.imported_assets = project.assets.iter().map(|a| a.path.clone()).collect();
     if let Some(ui) = &project.ui_state {
@@ -235,15 +376,5 @@ pub fn finish_project_load(state: &mut DawState, engine_handle: &mut runtime::Au
     state.viewport.view_offset_samples = 0;
     engine_handle.replace_session(loaded.session, loaded.active_cue);
 
-    for w in &loaded.warnings {
-        eprintln!("Load warning: {w}");
-    }
-    state.status_message = Some(match loaded.warnings.len() {
-        0 => format!("Loaded {}", path.display()),
-        n => format!(
-            "Loaded {} with {n} problem(s), e.g. {}",
-            path.display(),
-            loaded.warnings[0]
-        ),
-    });
+    state.status_message = Some(format!("Loaded {}{problems}", path.display()));
 }

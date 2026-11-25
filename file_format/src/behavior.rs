@@ -79,6 +79,31 @@ pub fn behavior_from_params(kind: &str, params: Option<&Value>) -> ElementPlayba
     }
 }
 
+/// Convert the sample positions inside behavior parameters (the `PlayheadRange` bounds of
+/// conditional rules) from `from` Hz to `to` Hz.
+pub fn rescale_params(params: &mut Value, from: u32, to: u32) {
+    if from == to || from == 0 {
+        return;
+    }
+    let Some(rules) = params.get_mut("rules").and_then(Value::as_array_mut) else {
+        return;
+    };
+    for rule in rules {
+        let Some(pred) = rule.get_mut("predicate") else {
+            continue;
+        };
+        if pred.get("kind").and_then(Value::as_str) != Some("PlayheadRange") {
+            continue;
+        }
+        for bound in ["start", "end"] {
+            if let Some(samples) = pred.get(bound).and_then(Value::as_u64) {
+                let scaled = (samples as u128 * to as u128 / from as u128) as u64;
+                pred[bound] = Value::Number(scaled.into());
+            }
+        }
+    }
+}
+
 fn strategy_name(s: &ConditionStrategy) -> &'static str {
     match s {
         ConditionStrategy::FirstMatch => "FirstMatch",

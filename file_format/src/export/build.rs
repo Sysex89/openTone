@@ -1,5 +1,5 @@
 use crate::{
-    behavior::behavior_params,
+    behavior::{behavior_params, rescale_params},
     diagnostics::ExportDiagnostic,
     export::model::{
         RuntimeAssetRef, RuntimeBank, RuntimeClip, RuntimeCue, RuntimeElement, RuntimeLayer,
@@ -32,7 +32,9 @@ pub struct ExportArtifact {
     pub diagnostics: Vec<ExportDiagnostic>,
 }
 
-/// Build an optimized runtime representation from a Project model.
+/// Build the runtime representation of a project. Sample positions are converted from the
+/// project's sample rate to `opts.target_sample_rate`. Asset paths are left as the project
+/// has them; see [`crate::export::bundle`] for making the export self-contained.
 pub fn build_export(project: &Project, opts: &ExportOptions) -> Result<ExportArtifact> {
     if project.session.sample_rate == 0 {
         return Err(anyhow!("Project sample rate is zero"));
@@ -60,6 +62,7 @@ pub fn build_export(project: &Project, opts: &ExportOptions) -> Result<ExportArt
         .iter()
         .map(|p| RuntimeAssetRef {
             key: AssetKey::from_path(p),
+            path: p.clone(),
             original_name: opts.include_debug_names.then(|| file_name(p)),
         })
         .collect();
@@ -86,9 +89,10 @@ pub fn build_export(project: &Project, opts: &ExportOptions) -> Result<ExportArt
                     format!("Cue '{}' has no layers", cue.name),
                 ));
             }
+            let rates = (project.session.sample_rate, opts.target_sample_rate);
             let loop_enabled = cue.loop_enabled.unwrap_or(false);
-            let loop_start = cue.loop_start.unwrap_or(0);
-            let loop_end = cue.loop_end.unwrap_or(max_len);
+            let loop_start = cue.loop_start.map_or(0, |s| rescale(s, rates));
+            let loop_end = cue.loop_end.map_or(max_len, |s| rescale(s, rates));
             let sanitized_end = if loop_end <= loop_start {
                 loop_start + 1
             } else {
@@ -96,6 +100,7 @@ pub fn build_export(project: &Project, opts: &ExportOptions) -> Result<ExportArt
             };
             runtime_cues.push(RuntimeCue {
                 key: cue_key,
+                name: opts.include_debug_names.then(|| cue.name.clone()),
                 layers,
                 max_length_samples: max_len,
                 loop_enabled,
@@ -110,12 +115,12 @@ pub fn build_export(project: &Project, opts: &ExportOptions) -> Result<ExportArt
         });
     }
 
-    // 3. Sample rate handling / ratio diagnostics
+    // 3. Sample rate handling
     if project.session.sample_rate != opts.target_sample_rate {
         diagnostics.push(ExportDiagnostic::info(
             "SAMPLE_RATE_ADJUST",
             format!(
-                "Project sample_rate={} differs from export target {}. Resample ratios computed per clip.",
+                "Project sample_rate={} differs from export target {}. Positions were converted.",
                 project.session.sample_rate, opts.target_sample_rate
             ),
         ));
@@ -137,7 +142,6 @@ pub fn build_export(project: &Project, opts: &ExportOptions) -> Result<ExportArt
         cues: runtime_cues,
         assets: asset_refs,
         manifest_hash: manifest_hasher,
-        extensions: None,
     };
 
     Ok(ExportArtifact {
@@ -146,11 +150,21 @@ pub fn build_export(project: &Project, opts: &ExportOptions) -> Result<ExportArt
     })
 }
 
+/// Convert a sample count from `rates.0` Hz to `rates.1` Hz.
+fn rescale(samples: u64, rates: (u32, u32)) -> u64 {
+    if rates.0 == rates.1 {
+        samples
+    } else {
+        (samples as u128 * rates.1 as u128 / rates.0 as u128) as u64
+    }
+}
+
 fn build_layers_for_cue(
     cue: &crate::project::model::ProjectCue,
     project_sample_rate: u32,
     opts: &ExportOptions,
 ) -> (Vec<RuntimeLayer>, u64, Vec<ExportDiagnostic>) {
+    let rates = (project_sample_rate, opts.target_sample_rate);
     let mut diags = Vec::new();
     let mut layers_out = Vec::new();
     let mut cue_max_len: u64 = 0;
@@ -161,36 +175,33 @@ fn build_layers_for_cue(
                 "el:{}:{}:{}:{}",
                 cue.name, layer_index, el_index, element.name
             )));
+            let element_start = rescale(element.start_time_samples, rates);
+            let element_duration = rescale(element.duration_samples, rates);
             let mut clips_out = Vec::new();
             for (clip_index, clip) in element.clips.iter().enumerate() {
                 let clip_key = ClipKey(hash_str(&format!(
                     "clip:{}:{}:{}:{}:{}",
                     cue.name, layer_index, el_index, clip_index, clip.name
                 )));
-                let absolute_start = element.start_time_samples + clip.element_offset_samples;
-                let nominal_end = absolute_start + clip.length_samples;
-                let element_end = element.start_time_samples + element.duration_samples;
-                let mut used_length = clip.length_samples;
-                if nominal_end > element_end {
-                    // Trim to element boundary
-                    let trimmed = nominal_end - element_end;
-                    used_length -= trimmed;
+                let offset = rescale(clip.element_offset_samples, rates);
+                let length = rescale(clip.length_samples, rates);
+                let used_length = length.min(element_duration.saturating_sub(offset));
+                if used_length < length {
                     diags.push(ExportDiagnostic::warning(
                         "CLIP_TRIMMED",
                         format!(
                             "Clip '{}' exceeded element duration; trimmed by {} samples",
-                            clip.name, trimmed
+                            clip.name,
+                            length - used_length
                         ),
                     ));
                 }
-                cue_max_len = cue_max_len.max(absolute_start + used_length);
-                let resample_ratio = project_sample_rate as f32 / opts.target_sample_rate as f32;
+                cue_max_len = cue_max_len.max(element_start + offset + used_length);
                 clips_out.push(RuntimeClip {
                     key: clip_key,
                     asset_key: AssetKey::from_path(&clip.asset_path),
-                    start_samples: absolute_start,
+                    element_offset_samples: offset,
                     length_samples: used_length,
-                    resample_ratio,
                     gain_db: clip.gain_db.unwrap_or(0.0),
                 });
             }
@@ -200,16 +211,25 @@ fn build_layers_for_cue(
                     format!("Element '{}' has no clips", element.name),
                 ));
             }
-            let (behavior, params_opt) = map_behavior(&element.behavior, &mut diags);
+            let (behavior, mut params) = map_behavior(&element.behavior, &mut diags);
+            if let Some(params) = &mut params {
+                rescale_params(params, rates.0, rates.1);
+            }
             elements_out.push(RuntimeElement {
                 key: el_key,
                 behavior,
+                start_samples: element_start,
+                duration_samples: element_duration,
                 clips: clips_out,
-                params: params_opt,
+                params,
             });
         }
         layers_out.push(RuntimeLayer {
             elements: elements_out,
+            volume: layer.volume.unwrap_or(1.0),
+            pan: layer.pan.unwrap_or(0.0),
+            mute: layer.mute.unwrap_or(false),
+            solo: layer.solo.unwrap_or(false),
         });
     }
     (layers_out, cue_max_len, diags)

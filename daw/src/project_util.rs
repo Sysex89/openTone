@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use crate::state::DawState;
-use file_format::behavior::{behavior_from_params, behavior_params};
+use file_format::behavior::{behavior_from_params, behavior_params, rescale_params};
 use file_format::project::model::*;
 use runtime::element::Element;
 use runtime::layer::Layer;
@@ -118,6 +118,34 @@ pub fn build_project_from_state(state: &DawState) -> Option<Project> {
     Some(project)
 }
 
+/// A project holding only bank `bank_id` of the current session: the contents of a bank file
+/// (`.rgxbank`), which has the same format as a project file.
+pub fn build_bank_project(state: &DawState, bank_id: BankId) -> Option<Project> {
+    let index = state.banks.iter().position(|b| b.id == bank_id)?;
+    let mut project = build_project_from_state(state)?;
+    let bank = project.session.banks.swap_remove(index);
+    let mut assets: Vec<String> = Vec::new();
+    for clip in bank
+        .cues
+        .iter()
+        .flat_map(|c| c.layers.iter())
+        .flat_map(|l| l.elements.iter())
+        .flat_map(|e| e.clips.iter())
+    {
+        if !assets.contains(&clip.asset_path) {
+            assets.push(clip.asset_path.clone());
+        }
+    }
+    project.session.banks = vec![bank];
+    project.assets = assets
+        .into_iter()
+        .map(|path| ProjectAsset { path })
+        .collect();
+    project.ui_state = None;
+    project.metadata = None;
+    Some(project)
+}
+
 /// A project file and the session built from it, ready to hand to the engine.
 pub struct ProjectLoad {
     pub project: Project,
@@ -204,13 +232,17 @@ pub fn build_session_from_project(
                         scale(pel.start_time_samples),
                         scale(pel.duration_samples),
                     );
-                    element.set_behavior_params(behavior_params(&pel.behavior));
+                    let mut params = behavior_params(&pel.behavior);
+                    if let Some(params) = &mut params {
+                        rescale_params(params, project_rate, engine_rate);
+                    }
+                    element.set_behavior_params(params);
                     for pclip in &pel.clips {
                         match build_clip(&pclip.asset_path, scale(pclip.element_offset_samples)) {
                             Ok(mut clip) => {
                                 clip.id = cue.next_clip_id();
                                 clip.element_id = element_id;
-                                clip.gain = 10f32.powf(pclip.gain_db.unwrap_or(0.0) / 20.0);
+                                clip.set_gain_db(pclip.gain_db.unwrap_or(0.0));
                                 element.add_clip(clip);
                             }
                             Err(e) => warnings.push(format!(
@@ -438,6 +470,67 @@ mod tests {
             el.clips[0].len_samples(),
             4800,
             "clip length is reported at the engine rate"
+        );
+    }
+
+    #[test]
+    fn a_bank_file_holds_one_bank_and_its_assets() {
+        let wav = temp_wav("bankfile.wav", ENGINE_RATE, 480);
+        let project = sample_project(&wav, 480);
+        let loaded =
+            build_session_from_project(&project, ENGINE_RATE, None, clip_builder(ENGINE_RATE));
+        let mut state = state_from_session(&loaded.session, loaded.active_cue);
+        state.imported_assets = vec![wav.clone(), "/unused/other.wav".into()];
+
+        let music = build_bank_project(&state, 0).unwrap();
+        assert_eq!(music.session.banks.len(), 1);
+        assert_eq!(music.session.banks[0].name, "Music");
+        assert_eq!(music.assets.len(), 1, "only the audio the bank uses");
+        assert_eq!(music.assets[0].path, wav);
+        let sfx = build_bank_project(&state, 1).unwrap();
+        assert_eq!(sfx.session.banks[0].name, "SFX");
+        assert!(sfx.assets.is_empty());
+        assert!(build_bank_project(&state, 9).is_none());
+
+        // The file loads back as a session with that one bank.
+        let mut bytes = Vec::new();
+        file_format::project::save::save_project_to_writer(&mut bytes, &music).unwrap();
+        let reread = file_format::project::load::load_project_from_reader(&bytes[..]).unwrap();
+        let back =
+            build_session_from_project(&reread, ENGINE_RATE, None, clip_builder(ENGINE_RATE));
+        assert!(back.warnings.is_empty(), "{:?}", back.warnings);
+        assert_eq!(back.session.banks.len(), 1);
+        let cue = back.session.get_bank(0).unwrap().get_cue(0).unwrap();
+        assert_eq!(cue.layers[0].elements.len(), 5);
+    }
+
+    #[test]
+    fn playhead_ranges_are_rescaled_with_the_project() {
+        let wav = temp_wav("ranges.wav", 44_100, 441);
+        let mut project = sample_project(&wav, 441);
+        project.session.sample_rate = 44_100;
+        project.session.banks[0].cues[0].layers[0].elements[4].behavior =
+            ElementPlaybackMode::Conditional(ConditionalSpec {
+                strategy: ConditionStrategy::FirstMatch,
+                default_clip: None,
+                rules: vec![ConditionRule {
+                    predicate: ConditionPredicate::PlayheadRange {
+                        start: 44_100,
+                        end: 88_200,
+                    },
+                    target_clip: 0,
+                    weight: None,
+                    priority: None,
+                }],
+            });
+        let loaded =
+            build_session_from_project(&project, ENGINE_RATE, None, clip_builder(ENGINE_RATE));
+        let cue = loaded.session.get_bank(0).unwrap().get_cue(0).unwrap();
+        let params = cue.layers[0].elements[4].behavior_params.as_ref().unwrap();
+        let predicate = &params["rules"][0]["predicate"];
+        assert_eq!(
+            (predicate["start"].as_u64(), predicate["end"].as_u64()),
+            (Some(48_000), Some(96_000))
         );
     }
 

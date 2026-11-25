@@ -75,7 +75,7 @@ pub enum ElementPlaybackMode {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CrossfadeSpec {
-    /// Placeholder for future curve type (e.g., Linear, EqualPower)
+    /// `"Linear"` (the default) or `"EqualPower"`.
     pub curve: Option<String>,
 }
 

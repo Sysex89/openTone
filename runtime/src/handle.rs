@@ -1,8 +1,12 @@
 //! The control side of the engine: owns the editable session and feeds the audio thread.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::time::{Duration, Instant};
 
-use ringbuf::{HeapConsumer, HeapProducer};
+use serde_json::Value;
+
+use ringbuf::traits::{Consumer, Producer};
+use ringbuf::{HeapCons, HeapProd};
 
 use crate::assets::{AssetLoader, LoadQueue};
 use crate::element::{Clip, Element, ElementType};
@@ -15,6 +19,16 @@ use crate::{Bank, BankId, Cue, CueId, LoadPriority, Session, SessionInfo};
 /// thread at once. The garbage queue holds this many, so the audio thread can always return
 /// a graph without freeing it itself.
 pub(crate) const MAX_GRAPHS_IN_FLIGHT: usize = 8;
+
+/// Most edits that can be undone.
+const MAX_UNDO_STEPS: usize = 100;
+
+/// Edits of the same thing (a fader, a dragged element) that follow each other within this
+/// time undo as one step.
+const UNDO_COALESCE: Duration = Duration::from_secs(1);
+
+/// Highest clip gain, in decibels.
+pub const MAX_CLIP_GAIN_DB: f32 = 24.0;
 
 /// Requests to the engine. Edits take effect immediately in the handle's session; the audio
 /// thread picks them up at its next block without interrupting playback.
@@ -58,6 +72,14 @@ pub enum EngineMessage {
         element_id: u64,
         element_type: ElementType,
     },
+    /// Set an element's behavior parameters (conditional rules, crossfade curve) in the
+    /// export JSON form; see [`Element::set_behavior_params`].
+    SetElementBehaviorParams {
+        bank_id: BankId,
+        cue_id: CueId,
+        element_id: u64,
+        params: Option<Value>,
+    },
     /// Add a clip whose audio is already loaded (see [`AssetLoader::clip`]). The engine assigns
     /// its ID. To load from disk without blocking, use [`AudioEngineHandle::load_clip`].
     AddClip {
@@ -70,6 +92,12 @@ pub enum EngineMessage {
         clip_id: u64,
         new_element_offset_samples: u64,
         new_element_id: u64,
+    },
+    /// Set the gain of a clip of the active cue, in decibels (at most [`MAX_CLIP_GAIN_DB`];
+    /// negative infinity silences it).
+    SetClipGain {
+        clip_id: u64,
+        gain_db: f32,
     },
     Seek(u64),
     DeleteClip(u64),
@@ -88,7 +116,13 @@ pub enum EngineMessage {
         name: String,
         load_priority: LoadPriority,
     },
+    /// Add a bank built elsewhere (e.g. imported from a file). The engine assigns its ID.
+    AddBank(Box<Bank>),
+    /// Read the bank's audio back into memory, in the background; `UIEvent::BankLoaded`
+    /// follows when it is all there.
     LoadBank(BankId),
+    /// Free the bank's audio. Its cues stay editable but silent. The bank holding the active
+    /// cue cannot be unloaded.
     UnloadBank(BankId),
     DeleteBank(BankId),
     RenameBank {
@@ -99,7 +133,18 @@ pub enum EngineMessage {
         bank_id: BankId,
         name: String,
     },
+    /// Make a cue the one that is played and edited. Loads its bank if it is unloaded.
     SelectCue {
+        bank_id: BankId,
+        cue_id: CueId,
+    },
+    RenameCue {
+        bank_id: BankId,
+        cue_id: CueId,
+        new_name: String,
+    },
+    /// Copy a cue, with everything in it, into the same bank.
+    DuplicateCue {
         bank_id: BankId,
         cue_id: CueId,
     },
@@ -127,6 +172,17 @@ pub enum EngineMessage {
         name: String,
         sample_rate: Option<u32>,
     },
+    /// Set an engine parameter, read by `ExternalParamCmp` conditional rules. Parameters
+    /// that were never set read as 0. Takes effect at the audio thread's next block.
+    SetParameter {
+        name: String,
+        value: f32,
+    },
+    /// Take back the last edit to the session. Edits sent between two
+    /// [`AudioEngineHandle::poll_events`] calls undo together.
+    Undo,
+    /// Redo the edit last undone.
+    Redo,
 }
 
 impl std::fmt::Debug for EngineMessage {
@@ -176,12 +232,36 @@ pub enum UIEvent {
     },
 }
 
-/// Where a background clip load should land.
-struct PendingClip {
-    bank_id: BankId,
-    cue_id: CueId,
-    element_id: u64,
-    element_offset_samples: u64,
+/// What a background load is for.
+enum PendingLoad {
+    /// A new clip for an element.
+    Clip {
+        bank_id: BankId,
+        cue_id: CueId,
+        element_id: u64,
+        element_offset_samples: u64,
+        /// Adding the clip belongs to the undo step that was current when it was requested.
+        joins_undo_step: bool,
+    },
+    /// Audio for the clips of a bank being loaded.
+    BankAudio { bank_id: BankId },
+}
+
+/// The session as it was before an edit.
+struct Snapshot {
+    session: Session,
+    active_cue: Option<(BankId, CueId)>,
+}
+
+/// What an edit changes, for merging a run of edits to the same thing into one undo step.
+#[derive(Clone, Copy, PartialEq)]
+enum UndoKey {
+    LayerMix(BankId, CueId, u64),
+    MoveElement(BankId, CueId),
+    MoveClip,
+    ClipGain(u64),
+    Behavior(BankId, CueId, u64),
+    LoopRange,
 }
 
 /// A handle to the audio engine: the UI edits through it and reads events from it.
@@ -191,9 +271,9 @@ struct PendingClip {
 /// background threads ([`AudioEngineHandle::load_clip`]) or on whatever thread calls
 /// [`AssetLoader::load`], never on the audio thread or (unless you ask) the UI thread.
 pub struct AudioEngineHandle {
-    commands: HeapProducer<Command>,
-    events: HeapConsumer<EngineEvent>,
-    garbage: HeapConsumer<Box<CueGraph>>,
+    commands: HeapProd<Command>,
+    events: HeapCons<EngineEvent>,
+    garbage: HeapCons<Box<CueGraph>>,
     /// Commands not yet accepted by the audio thread, in order. Holds at most one graph.
     outbox: VecDeque<Command>,
     graphs_in_flight: usize,
@@ -201,17 +281,28 @@ pub struct AudioEngineHandle {
     active_cue: Option<(BankId, CueId)>,
     ui_events: VecDeque<UIEvent>,
     loads: LoadQueue,
-    pending_clips: HashMap<u64, PendingClip>,
+    pending_loads: HashMap<u64, PendingLoad>,
     next_load_id: u64,
     pub sample_rate: u32,
     is_playing: bool,
+    /// Engine parameters by name: the ID the audio thread knows them by, and their value.
+    params: HashMap<String, (u32, f32)>,
+    /// Seed for the next graph's random choices.
+    seed: u64,
+    undo: Vec<Snapshot>,
+    redo: Vec<Snapshot>,
+    /// The kind and time of the last edit, if a similar one may still join its undo step.
+    last_edit: Option<(UndoKey, Instant)>,
+    /// True once an edit since the last `poll_events` has started an undo step.
+    undo_step_open: bool,
+    join_next_edit: bool,
 }
 
 impl AudioEngineHandle {
     pub(crate) fn new(
-        commands: HeapProducer<Command>,
-        events: HeapConsumer<EngineEvent>,
-        garbage: HeapConsumer<Box<CueGraph>>,
+        commands: HeapProd<Command>,
+        events: HeapCons<EngineEvent>,
+        garbage: HeapCons<Box<CueGraph>>,
         sample_rate: u32,
     ) -> Self {
         let mut handle = Self {
@@ -224,10 +315,17 @@ impl AudioEngineHandle {
             active_cue: Some((0, 0)),
             ui_events: VecDeque::new(),
             loads: LoadQueue::new(AssetLoader::new(sample_rate)),
-            pending_clips: HashMap::new(),
+            pending_loads: HashMap::new(),
             next_load_id: 0,
             sample_rate,
             is_playing: false,
+            params: HashMap::new(),
+            seed: rand::random(),
+            undo: Vec::new(),
+            redo: Vec::new(),
+            last_edit: None,
+            undo_step_open: false,
+            join_next_edit: false,
         };
         // Publish the default session so the UI shows the default bank immediately.
         handle.publish(true);
@@ -252,27 +350,236 @@ impl AudioEngineHandle {
                 self.outbox.push_back(Command::Stop);
             }
             EngineMessage::Seek(position) => self.outbox.push_back(Command::Seek(position)),
+            EngineMessage::SetParameter { name, value } => {
+                let id = self.param_entry(&name).0;
+                self.params.insert(name, (id, value));
+                self.outbox.push_back(Command::SetParam { id, value });
+                self.session_updated();
+            }
+            EngineMessage::Undo => self.step_history(true),
+            EngineMessage::Redo => self.step_history(false),
             EngineMessage::SetLoopEnabled { enabled } => {
+                if self.active_cue_mut().is_some() {
+                    self.record_undo(None);
+                }
                 if let Some(cue) = self.active_cue_mut() {
                     cue.loop_enabled = enabled;
                     self.publish(false);
+                    self.session_updated();
                 }
             }
             EngineMessage::SetLoopRange { start, end } => {
+                if self.active_cue_mut().is_some() {
+                    self.record_undo(Some(UndoKey::LoopRange));
+                }
                 if let Some(cue) = self.active_cue_mut() {
                     let min_len = (cue.sample_rate as u64 / 100).max(1); // 10 ms
                     cue.loop_start = start;
                     cue.loop_end = end.max(start.saturating_add(min_len));
                     self.publish(false);
+                    self.session_updated();
                 }
             }
             edit => {
+                match undo_scope(&edit) {
+                    UndoScope::Step(key) => self.record_undo(key),
+                    UndoScope::ClearsHistory => self.clear_history(),
+                    UndoScope::None => {}
+                }
                 let reset = self.apply_edit(edit);
                 self.publish(reset);
                 self.session_updated();
             }
         }
         self.flush();
+    }
+
+    /// Set an engine parameter; see [`EngineMessage::SetParameter`].
+    pub fn set_parameter(&mut self, name: &str, value: f32) {
+        self.send(EngineMessage::SetParameter {
+            name: name.to_string(),
+            value,
+        });
+    }
+
+    /// Current value of an engine parameter (0 if it was never set).
+    pub fn parameter(&self, name: &str) -> f32 {
+        self.params.get(name).map_or(0.0, |p| p.1)
+    }
+
+    /// Make random choices (Random elements, RandomChance rules) repeatable: graphs built
+    /// from now on derive their choices from `seed`. Without this every run differs.
+    pub fn set_random_seed(&mut self, seed: u64) {
+        self.seed = seed;
+    }
+
+    /// Whether there is an edit to undo.
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    /// Whether there is an undone edit to redo.
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
+    /// Make the next edit part of the previous undo step instead of starting one. For edits
+    /// that finish an action begun in an earlier frame (e.g. adding the element for an asset
+    /// drop once its layer exists). A [`AudioEngineHandle::load_clip`] called next carries
+    /// this over to the moment its clip arrives.
+    pub fn continue_undo_step(&mut self) {
+        self.join_next_edit = true;
+    }
+
+    /// ID and value of a parameter, giving it an ID if it has none yet.
+    fn param_entry(&mut self, name: &str) -> (u32, f32) {
+        let next_id = self.params.len() as u32;
+        *self
+            .params
+            .entry(name.to_string())
+            .or_insert((next_id, 0.0))
+    }
+
+    /// Remember the session as it is, before an edit changes it. Edits join the current step
+    /// instead when they arrive in the same frame, repeat the last kind of edit (`key`)
+    /// within [`UNDO_COALESCE`], or were announced with `continue_undo_step`.
+    fn record_undo(&mut self, key: Option<UndoKey>) {
+        let now = Instant::now();
+        let joins = !self.undo.is_empty()
+            && (self.join_next_edit
+                || self.undo_step_open
+                || matches!((key, self.last_edit), (Some(k), Some((last, at)))
+                    if k == last && now.duration_since(at) < UNDO_COALESCE));
+        self.join_next_edit = false;
+        self.undo_step_open = true;
+        self.last_edit = key.map(|k| (k, now));
+        self.redo.clear();
+        if joins {
+            return;
+        }
+        if self.undo.len() == MAX_UNDO_STEPS {
+            self.undo.remove(0);
+        }
+        self.undo.push(Snapshot {
+            session: self.session.clone(),
+            active_cue: self.active_cue,
+        });
+    }
+
+    fn clear_history(&mut self) {
+        self.undo.clear();
+        self.redo.clear();
+        self.last_edit = None;
+        self.join_next_edit = false;
+    }
+
+    /// Undo (`back`) or redo one step.
+    fn step_history(&mut self, back: bool) {
+        let popped = if back {
+            self.undo.pop()
+        } else {
+            self.redo.pop()
+        };
+        let Some(snapshot) = popped else {
+            return;
+        };
+        let Snapshot {
+            mut session,
+            active_cue: snapshot_cue,
+        } = snapshot;
+        // Where the project is saved and which banks are loaded are not edits: keep them.
+        session.project_path = self.session.project_path.clone();
+        let old = std::mem::replace(&mut self.session, session);
+        let bank_ids: Vec<BankId> = self.session.banks.keys().copied().collect();
+        for bank_id in bank_ids {
+            if old.get_bank(bank_id).is_none_or(|b| b.is_loaded) {
+                let _ = self.session.load_bank(bank_id);
+            } else {
+                let _ = self.session.unload_bank(bank_id);
+            }
+        }
+        let current = Snapshot {
+            session: old,
+            active_cue: self.active_cue,
+        };
+        if back {
+            self.redo.push(current);
+        } else {
+            self.undo.push(current);
+        }
+        // Stay on the cue being edited if it still exists.
+        let exists = |session: &Session, (bank_id, cue_id): (BankId, CueId)| {
+            session
+                .get_bank(bank_id)
+                .is_some_and(|b| b.get_cue(cue_id).is_some())
+        };
+        let active = self
+            .active_cue
+            .filter(|&key| exists(&self.session, key))
+            .or(snapshot_cue.filter(|&key| exists(&self.session, key)));
+        let reset = active != self.active_cue;
+        if reset {
+            self.is_playing = false;
+        }
+        self.active_cue = active;
+        if let Some((bank_id, _)) = active {
+            let _ = self.session.load_bank(bank_id);
+        }
+        // Clips still loading were aimed at the session as it was.
+        self.pending_loads
+            .retain(|_, load| matches!(load, PendingLoad::BankAudio { .. }));
+        let loaded: Vec<BankId> = self.session.loaded_banks().to_vec();
+        for bank_id in loaded {
+            self.request_bank_audio(bank_id);
+        }
+        self.last_edit = None;
+        self.join_next_edit = false;
+        self.publish(reset);
+        self.session_updated();
+    }
+
+    /// Start loading whatever audio the clips of a loaded bank lack. `finish_loads` sends
+    /// `UIEvent::BankLoaded` when the last of it arrives.
+    fn request_bank_audio(&mut self, bank_id: BankId) {
+        let Some(bank) = self.session.get_bank_mut(bank_id) else {
+            return;
+        };
+        let missing = bank.missing_audio();
+        if missing.is_empty() {
+            return;
+        }
+        let loader = self.loads.loader().clone();
+        for path in missing {
+            // Audio another bank already holds can be shared at once.
+            if let Some(data) = loader.loaded(&path) {
+                bank.attach_audio(&path, &data);
+                continue;
+            }
+            let id = self.next_load_id;
+            self.next_load_id += 1;
+            self.pending_loads
+                .insert(id, PendingLoad::BankAudio { bank_id });
+            self.loads.submit(id, path);
+        }
+    }
+
+    /// Mark a bank loaded and fetch its audio; `UIEvent::BankLoaded` follows now or when the
+    /// audio has arrived.
+    fn load_bank(&mut self, bank_id: BankId) {
+        if self.session.load_bank(bank_id).is_err() {
+            return;
+        }
+        let was_loading = self.bank_is_loading(bank_id);
+        self.request_bank_audio(bank_id);
+        if !was_loading && !self.bank_is_loading(bank_id) {
+            self.ui_events.push_back(UIEvent::BankLoaded(bank_id));
+        }
+    }
+
+    fn bank_is_loading(&self, bank_id: BankId) -> bool {
+        self.pending_loads
+            .values()
+            .any(|load| matches!(load, PendingLoad::BankAudio { bank_id: b } if *b == bank_id))
     }
 
     /// Whether the transport is playing, as last requested.
@@ -312,21 +619,22 @@ impl AudioEngineHandle {
     ) {
         let id = self.next_load_id;
         self.next_load_id += 1;
-        self.pending_clips.insert(
+        self.pending_loads.insert(
             id,
-            PendingClip {
+            PendingLoad::Clip {
                 bank_id,
                 cue_id,
                 element_id,
                 element_offset_samples,
+                joins_undo_step: std::mem::take(&mut self.join_next_edit),
             },
         );
         self.loads.submit(id, path.to_string());
     }
 
-    /// Number of [`AudioEngineHandle::load_clip`] requests still loading.
+    /// Number of audio files still loading (clips being added, banks being loaded).
     pub fn loads_in_progress(&self) -> usize {
-        self.pending_clips.len()
+        self.pending_loads.len()
     }
 
     /// Replace the engine's session with one built elsewhere (e.g. a loaded project).
@@ -342,7 +650,7 @@ impl AudioEngineHandle {
     /// regularly (e.g. once per UI frame).
     pub fn poll_events(&mut self) -> std::collections::vec_deque::Drain<'_, UIEvent> {
         let mut playhead = None;
-        while let Some(event) = self.events.pop() {
+        while let Some(event) = self.events.try_pop() {
             match event {
                 EngineEvent::Playhead(p) => playhead = Some(p),
                 EngineEvent::OutputUnavailable(reason) => {
@@ -355,30 +663,64 @@ impl AudioEngineHandle {
         }
         self.finish_loads();
         self.flush();
+        self.undo_step_open = false;
         self.ui_events.drain(..)
     }
 
-    /// Add clips whose background loads have finished.
+    /// Put audio whose background loads have finished where it was wanted.
     fn finish_loads(&mut self) {
-        let mut added = false;
+        let mut changed = false;
         while let Some(done) = self.loads.try_recv() {
             // Gone if the session was replaced meanwhile.
-            let Some(target) = self.pending_clips.remove(&done.id) else {
+            let Some(target) = self.pending_loads.remove(&done.id) else {
                 continue;
             };
-            match done.result {
-                Ok(data) => {
-                    let mut clip = Clip::new(data, target.element_offset_samples);
-                    added |=
-                        self.add_clip(target.bank_id, target.cue_id, target.element_id, &mut clip);
+            let data = match done.result {
+                Ok(data) => Some(data),
+                Err(e) => {
+                    self.ui_events.push_back(UIEvent::ClipLoadFailed {
+                        path: done.path.clone(),
+                        error: e.to_string(),
+                    });
+                    None
                 }
-                Err(e) => self.ui_events.push_back(UIEvent::ClipLoadFailed {
-                    path: done.path,
-                    error: e.to_string(),
-                }),
+            };
+            match target {
+                PendingLoad::Clip {
+                    bank_id,
+                    cue_id,
+                    element_id,
+                    element_offset_samples,
+                    joins_undo_step,
+                } => {
+                    let Some(data) = data else {
+                        continue;
+                    };
+                    if find_element(&self.session, bank_id, cue_id, element_id).is_none() {
+                        continue;
+                    }
+                    if joins_undo_step {
+                        self.continue_undo_step();
+                    }
+                    self.record_undo(None);
+                    let mut clip = Clip::new(data, element_offset_samples);
+                    changed |= self.add_clip(bank_id, cue_id, element_id, &mut clip);
+                }
+                PendingLoad::BankAudio { bank_id } => {
+                    if let Some(data) = data
+                        && let Some(bank) = self.session.get_bank_mut(bank_id)
+                        && bank.is_loaded
+                    {
+                        changed |= bank.attach_audio(&done.path, &data);
+                    }
+                    if !self.bank_is_loading(bank_id) {
+                        self.ui_events.push_back(UIEvent::BankLoaded(bank_id));
+                        changed = true;
+                    }
+                }
             }
         }
-        if added {
+        if changed {
             self.publish(false);
             self.session_updated();
         }
@@ -391,6 +733,10 @@ impl AudioEngineHandle {
         element_id: u64,
         clip: &mut Clip,
     ) -> bool {
+        // An unloaded bank holds no audio: the clip gets its audio when the bank is loaded.
+        if self.session.get_bank(bank_id).is_some_and(|b| !b.is_loaded) {
+            clip.data = None;
+        }
         let Some(cue) = cue_mut(&mut self.session, bank_id, cue_id) else {
             return false;
         };
@@ -500,6 +846,32 @@ impl AudioEngineHandle {
                     element.element_type = element_type;
                 }
             }
+            EngineMessage::SetElementBehaviorParams {
+                bank_id,
+                cue_id,
+                element_id,
+                params,
+            } => {
+                if let Some(element) = cue_mut(&mut self.session, bank_id, cue_id)
+                    .and_then(|c| find_element_mut(c, element_id))
+                {
+                    element.set_behavior_params(params);
+                }
+            }
+            EngineMessage::SetClipGain { clip_id, gain_db } => {
+                if let Some(clip) = self.active_cue_mut().and_then(|cue| {
+                    cue.layers
+                        .iter_mut()
+                        .flat_map(|l| l.elements.iter_mut())
+                        .find_map(|e| e.find_clip_mut(clip_id))
+                }) {
+                    clip.set_gain_db(if gain_db.is_nan() {
+                        0.0
+                    } else {
+                        gain_db.min(MAX_CLIP_GAIN_DB)
+                    });
+                }
+            }
             EngineMessage::AddClip {
                 bank_id,
                 cue_id,
@@ -580,14 +952,26 @@ impl AudioEngineHandle {
             } => {
                 let id = self.session.allocate_bank_id();
                 self.session.add_bank(Bank::new(id, name, load_priority));
+                // An empty bank has nothing to load.
+                let _ = self.session.load_bank(id);
             }
-            EngineMessage::LoadBank(bank_id) => {
-                if self.session.load_bank(bank_id).is_ok() {
-                    self.ui_events.push_back(UIEvent::BankLoaded(bank_id));
-                }
+            EngineMessage::AddBank(mut bank) => {
+                bank.id = self.session.allocate_bank_id();
+                self.session.add_bank(*bank);
             }
+            EngineMessage::LoadBank(bank_id) => self.load_bank(bank_id),
             EngineMessage::UnloadBank(bank_id) => {
-                if self.session.unload_bank(bank_id).is_ok() {
+                let active = matches!(self.active_cue, Some((b, _)) if b == bank_id);
+                if !active && self.session.unload_bank(bank_id).is_ok() {
+                    // Undo history must not keep the audio alive either.
+                    for snapshot in self.undo.iter_mut().chain(self.redo.iter_mut()) {
+                        if let Some(bank) = snapshot.session.get_bank_mut(bank_id) {
+                            bank.release_audio();
+                        }
+                    }
+                    self.pending_loads.retain(
+                        |_, load| !matches!(load, PendingLoad::BankAudio { bank_id: b } if *b == bank_id),
+                    );
                     self.ui_events.push_back(UIEvent::BankUnloaded(bank_id));
                 }
             }
@@ -615,7 +999,28 @@ impl AudioEngineHandle {
                 if self.active_cue != Some((bank_id, cue_id)) {
                     self.active_cue = Some((bank_id, cue_id));
                     self.is_playing = false;
+                    if self.session.get_bank(bank_id).is_some_and(|b| !b.is_loaded) {
+                        self.load_bank(bank_id);
+                    }
                     return true;
+                }
+            }
+            EngineMessage::RenameCue {
+                bank_id,
+                cue_id,
+                new_name,
+            } => {
+                if let Some(cue) = cue_mut(&mut self.session, bank_id, cue_id) {
+                    cue.name = new_name;
+                }
+            }
+            EngineMessage::DuplicateCue { bank_id, cue_id } => {
+                if let Some(bank) = self.session.get_bank_mut(bank_id)
+                    && let Some(mut copy) = bank.get_cue(cue_id).cloned()
+                {
+                    copy.id = bank.allocate_cue_id();
+                    copy.name = format!("{} Copy", copy.name);
+                    bank.add_cue(copy);
                 }
             }
             EngineMessage::DeleteCue { bank_id, cue_id } => {
@@ -649,7 +1054,10 @@ impl AudioEngineHandle {
             | EngineMessage::Stop
             | EngineMessage::Seek(_)
             | EngineMessage::SetLoopEnabled { .. }
-            | EngineMessage::SetLoopRange { .. } => {}
+            | EngineMessage::SetLoopRange { .. }
+            | EngineMessage::SetParameter { .. }
+            | EngineMessage::Undo
+            | EngineMessage::Redo => {}
         }
         false
     }
@@ -657,7 +1065,12 @@ impl AudioEngineHandle {
     /// A new session: stop, and forget loads aimed at the old one.
     fn restart(&mut self) -> bool {
         self.is_playing = false;
-        self.pending_clips.clear();
+        self.pending_loads.clear();
+        // A session built elsewhere may have banks marked loaded whose clips lack audio.
+        let loaded: Vec<BankId> = self.session.loaded_banks().to_vec();
+        for bank_id in loaded {
+            self.request_bank_audio(bank_id);
+        }
         true
     }
 
@@ -669,6 +1082,21 @@ impl AudioEngineHandle {
     fn session_updated(&mut self) {
         let mut info = SessionInfo::from(&self.session);
         info.active_cue = self.active_cue;
+        let keys: BTreeSet<&str> = self
+            .session
+            .banks
+            .values()
+            .flat_map(|bank| bank.cues.values())
+            .flat_map(|cue| cue.layers.iter())
+            .flat_map(|layer| layer.elements.iter())
+            .flat_map(|element| element.parameter_keys())
+            .collect();
+        info.parameters = keys
+            .into_iter()
+            .map(|key| (key.to_string(), self.parameter(key)))
+            .collect();
+        info.can_undo = self.can_undo();
+        info.can_redo = self.can_redo();
         self.ui_events.push_back(UIEvent::SessionUpdated(info));
     }
 
@@ -676,12 +1104,22 @@ impl AudioEngineHandle {
     /// waiting in the outbox it is replaced in place (only the latest matters), keeping its
     /// position relative to transport commands.
     fn publish(&mut self, reset: bool) {
+        // Each graph gets its own seed (an LCG step), so a cue never repeats its choices.
+        self.seed = self
+            .seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        let seed = self.seed;
+        let params = &mut self.params;
         let active = self
             .active_cue
             .and_then(|key| Some((key, self.session.get_bank(key.0)?.get_cue(key.1)?)));
         let command = match active {
             Some((key, cue)) => Command::SetGraph {
-                graph: CueGraph::build(key, cue),
+                graph: CueGraph::build(key, cue, seed, &mut |name| {
+                    let next_id = params.len() as u32;
+                    *params.entry(name.to_string()).or_insert((next_id, 0.0))
+                }),
                 reset,
             },
             None => Command::ClearGraph,
@@ -708,7 +1146,7 @@ impl AudioEngineHandle {
     /// Free retired graphs and pass queued commands to the audio thread, in order. A graph
     /// waits while too many are in flight.
     fn flush(&mut self) {
-        while self.garbage.pop().is_some() {
+        while self.garbage.try_pop().is_some() {
             self.graphs_in_flight -= 1;
         }
         while let Some(command) = self.outbox.pop_front() {
@@ -717,7 +1155,7 @@ impl AudioEngineHandle {
                 self.outbox.push_front(command);
                 break;
             }
-            match self.commands.push(command) {
+            match self.commands.try_push(command) {
                 Ok(()) => self.graphs_in_flight += usize::from(is_graph),
                 Err(command) => {
                     self.outbox.push_front(command);
@@ -741,6 +1179,60 @@ fn default_session(name: String, sample_rate: u32) -> Session {
 
 fn cue_mut(session: &mut Session, bank_id: BankId, cue_id: CueId) -> Option<&mut Cue> {
     session.get_bank_mut(bank_id)?.get_cue_mut(cue_id)
+}
+
+fn find_element(
+    session: &Session,
+    bank_id: BankId,
+    cue_id: CueId,
+    element_id: u64,
+) -> Option<&Element> {
+    session
+        .get_bank(bank_id)?
+        .get_cue(cue_id)?
+        .layers
+        .iter()
+        .flat_map(|l| l.elements.iter())
+        .find(|e| e.id == element_id)
+}
+
+/// How an edit relates to the undo history.
+enum UndoScope {
+    /// It can be undone; the key (if any) lets a run of such edits merge into one step.
+    Step(Option<UndoKey>),
+    /// It starts a new session: earlier steps no longer apply.
+    ClearsHistory,
+    /// It is not an edit to the session's content.
+    None,
+}
+
+fn undo_scope(message: &EngineMessage) -> UndoScope {
+    use EngineMessage as M;
+    let key = match message {
+        M::SelectCue { .. } | M::SaveProject { .. } | M::LoadBank(_) | M::UnloadBank(_) => {
+            return UndoScope::None;
+        }
+        M::ReplaceSession { .. } | M::NewProject { .. } => return UndoScope::ClearsHistory,
+        M::SetLayerMix {
+            bank_id,
+            cue_id,
+            layer_id,
+            ..
+        } => Some(UndoKey::LayerMix(*bank_id, *cue_id, *layer_id)),
+        M::MoveElementInCue {
+            bank_id, cue_id, ..
+        } => Some(UndoKey::MoveElement(*bank_id, *cue_id)),
+        M::MoveClip { .. } => Some(UndoKey::MoveClip),
+        M::SetClipGain { clip_id, .. } => Some(UndoKey::ClipGain(*clip_id)),
+        M::SetElementBehaviorParams {
+            bank_id,
+            cue_id,
+            element_id,
+            ..
+        } => Some(UndoKey::Behavior(*bank_id, *cue_id, *element_id)),
+        _ => None,
+    };
+    UndoScope::Step(key)
 }
 
 fn find_element_mut(cue: &mut Cue, element_id: u64) -> Option<&mut Element> {

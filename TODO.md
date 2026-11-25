@@ -8,8 +8,6 @@ a behavior); an element holds *clips* (placed audio).
 
 ## First
 
-- [ ] **Audition assets.** A play button per asset in the asset list, so a file can be
-      heard before it is placed. Needs a second playback path in the engine.
 - [ ] **A dragged clip stretches its element.** Dragging a clip moves it inside its
       element as now. Once the clip is pulled past the element's edge by more than a
       "magnet" distance, that edge of the element extends to keep the clip inside. Below

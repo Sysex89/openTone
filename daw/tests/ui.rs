@@ -1353,3 +1353,37 @@ fn clips_show_their_waveform_scaled_by_gain() {
         );
     }
 }
+
+// ---------- Auditioning assets ----------
+
+#[test]
+fn assets_are_auditioned_from_the_asset_list() {
+    let dir = temp_dir("audition");
+    let (a, b) = (dir.join("a.wav"), dir.join("b.wav"));
+    write_wav(&a);
+    write_wav(&b);
+    let mut harness = harness(app());
+    daw::ui::asset_browser::import_paths(&mut harness.state_mut().state, [a.clone(), b.clone()]);
+    harness.run_steps(2);
+    let previewing =
+        |harness: &Harness<'_, App>| harness.state().engine.previewing().map(str::to_string);
+
+    harness.get_all_by_label("▶").nth(1).unwrap().click();
+    harness.run_steps(2);
+    assert_eq!(previewing(&harness).as_deref(), Some(&*b.to_string_lossy()));
+    assert_eq!(
+        harness.get_all_by_label("▶").count(),
+        1,
+        "the other can still be heard"
+    );
+
+    // Another one takes over; its button stops it.
+    harness.get_by_label("▶").click();
+    harness.run_steps(2);
+    assert_eq!(previewing(&harness).as_deref(), Some(&*a.to_string_lossy()));
+    harness.get_by_label("⏹").click();
+    harness.run_steps(2);
+    assert_eq!(previewing(&harness), None);
+    assert_eq!(harness.get_all_by_label("▶").count(), 2);
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -102,7 +102,7 @@ fn wav_files_in(dir: &Path) -> Vec<PathBuf> {
 pub struct AssetBrowser;
 
 impl AssetBrowser {
-    pub fn show(state: &mut DawState, ui: &mut egui::Ui) {
+    pub fn show(state: &mut DawState, engine: &mut runtime::AudioEngineHandle, ui: &mut egui::Ui) {
         egui::Panel::left("side_panel").show(ui, |ui| {
             ui.heading("Assets");
 
@@ -138,10 +138,14 @@ impl AssetBrowser {
 
                     let item_id = ui.scope_id().with(asset_id);
                     let response = ui
-                        .dnd_drag_source(item_id, Arc::new(asset_id.clone()), |ui| {
-                            Self::draw_asset_item(ui, asset_id, label_text, state)
+                        .horizontal(|ui| {
+                            Self::audition_button(ui, engine, asset_id);
+                            ui.dnd_drag_source(item_id, Arc::new(asset_id.clone()), |ui| {
+                                Self::draw_asset_item(ui, asset_id, label_text, state)
+                            })
+                            .response
                         })
-                        .response;
+                        .inner;
 
                     if response.clicked() {
                         SelectionHandler::handle_asset_click(state, asset_id);
@@ -192,6 +196,26 @@ impl AssetBrowser {
             state.imported_assets.push(asset_id);
         }
         Ok(())
+    }
+
+    /// ▶ to hear the file (from its start, over whatever plays), ⏹ while it plays.
+    fn audition_button(ui: &mut egui::Ui, engine: &mut runtime::AudioEngineHandle, asset_id: &str) {
+        let playing = engine.previewing() == Some(asset_id);
+        let (icon, hint) = if playing {
+            ("⏹", "Stop")
+        } else {
+            ("▶", "Listen")
+        };
+        let button = ui
+            .add_sized([24.0, 40.0], egui::Button::new(icon))
+            .on_hover_text(hint);
+        if button.clicked() {
+            if playing {
+                engine.stop_preview();
+            } else {
+                engine.preview(asset_id);
+            }
+        }
     }
 
     /// Whether `path` is already in the asset list.

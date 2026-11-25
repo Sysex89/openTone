@@ -58,7 +58,7 @@ pub fn draw_ui(state: &mut DawState, engine_handle: &mut AudioEngineHandle, ui: 
     // Show UI components
     StatusPanel::show(state, engine_handle, ui);
     BankBrowser::show(state, engine_handle, ui);
-    AssetBrowser::show(state, ui);
+    AssetBrowser::show(state, engine_handle, ui);
     Inspector::show(state, engine_handle, ui);
     ContextMenu::show(state, engine_handle, ctx);
     unsaved_prompt::show(state, engine_handle, ctx);

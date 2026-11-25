@@ -1,6 +1,7 @@
 //! The control side of the engine: owns the editable session and feeds the audio thread.
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -8,17 +9,17 @@ use serde_json::Value;
 use ringbuf::traits::{Consumer, Producer};
 use ringbuf::{HeapCons, HeapProd};
 
-use crate::assets::{AssetLoader, LoadQueue};
+use crate::assets::{AssetLoader, AudioData, LoadQueue};
 use crate::element::{Clip, Element, ElementType};
-use crate::engine::{Command, EngineEvent};
+use crate::engine::{Command, EngineEvent, Garbage};
 use crate::graph::CueGraph;
 use crate::layer::Layer;
 use crate::{Bank, BankId, Cue, CueId, LoadPriority, Session, SessionInfo};
 
-/// Most graphs that may be queued for, held by, or waiting to come back from the audio
-/// thread at once. The garbage queue holds this many, so the audio thread can always return
-/// a graph without freeing it itself.
-pub(crate) const MAX_GRAPHS_IN_FLIGHT: usize = 8;
+/// Most graphs and preview sounds that may be queued for, held by, or waiting to come back
+/// from the audio thread at once. The garbage queue holds this many, so the audio thread can
+/// always return one without freeing it itself.
+pub(crate) const MAX_IN_FLIGHT: usize = 8;
 
 /// Most edits that can be undone.
 const MAX_UNDO_STEPS: usize = 100;
@@ -270,6 +271,8 @@ enum PendingLoad {
     },
     /// Audio for the clips of a bank being loaded.
     BankAudio { bank_id: BankId },
+    /// A sound to audition, if it is still the one asked for when it arrives.
+    Preview { id: u64 },
 }
 
 /// The session as it was before an edit.
@@ -299,10 +302,17 @@ enum UndoKey {
 pub struct AudioEngineHandle {
     commands: HeapProd<Command>,
     events: HeapCons<EngineEvent>,
-    garbage: HeapCons<Box<CueGraph>>,
-    /// Commands not yet accepted by the audio thread, in order. Holds at most one graph.
+    garbage: HeapCons<Garbage>,
+    /// Commands not yet accepted by the audio thread, in order. Holds at most one graph and
+    /// one preview command.
     outbox: VecDeque<Command>,
-    graphs_in_flight: usize,
+    /// Graphs and preview sounds sent to the audio thread and not yet back.
+    in_flight: usize,
+    /// The sound being auditioned (ID, file path), from the request until it ends.
+    previewing: Option<(u64, String)>,
+    next_preview_id: u64,
+    /// The last auditioned sound, kept so auditioning it again starts at once.
+    last_preview: Option<Arc<AudioData>>,
     session: Session,
     active_cue: Option<(BankId, CueId)>,
     ui_events: VecDeque<UIEvent>,
@@ -334,7 +344,7 @@ impl AudioEngineHandle {
     pub(crate) fn new(
         commands: HeapProd<Command>,
         events: HeapCons<EngineEvent>,
-        garbage: HeapCons<Box<CueGraph>>,
+        garbage: HeapCons<Garbage>,
         sample_rate: u32,
     ) -> Self {
         let mut handle = Self {
@@ -342,7 +352,10 @@ impl AudioEngineHandle {
             events,
             garbage,
             outbox: VecDeque::new(),
-            graphs_in_flight: 0,
+            in_flight: 0,
+            previewing: None,
+            next_preview_id: 0,
+            last_preview: None,
             session: default_session("Default Session".to_string(), sample_rate),
             active_cue: Some((0, 0)),
             ui_events: VecDeque::new(),
@@ -578,8 +591,12 @@ impl AudioEngineHandle {
             let _ = self.session.load_bank(bank_id);
         }
         // Clips still loading were aimed at the session as it was.
-        self.pending_loads
-            .retain(|_, load| matches!(load, PendingLoad::BankAudio { .. }));
+        self.pending_loads.retain(|_, load| {
+            matches!(
+                load,
+                PendingLoad::BankAudio { .. } | PendingLoad::Preview { .. }
+            )
+        });
         let loaded: Vec<BankId> = self.session.loaded_banks().to_vec();
         for bank_id in loaded {
             self.request_bank_audio(bank_id);
@@ -632,6 +649,51 @@ impl AudioEngineHandle {
         self.pending_loads
             .values()
             .any(|load| matches!(load, PendingLoad::BankAudio { bank_id: b } if *b == bank_id))
+    }
+
+    /// Audition the audio file at `path`: play it from its start alongside the cue, whatever
+    /// the transport does, in place of any sound being auditioned. A file not yet in memory
+    /// is loaded in the background first; failure is reported with
+    /// [`UIEvent::ClipLoadFailed`].
+    pub fn preview(&mut self, path: &str) {
+        let id = self.next_preview_id;
+        self.next_preview_id += 1;
+        self.previewing = Some((id, path.to_string()));
+        let in_memory = self
+            .last_preview
+            .clone()
+            .filter(|audio| audio.path() == path)
+            .or_else(|| self.loads.loader().loaded(path));
+        match in_memory {
+            Some(audio) => self.queue_preview(Command::StartPreview { id, audio }),
+            None => {
+                let load_id = self.next_load_id;
+                self.next_load_id += 1;
+                self.pending_loads
+                    .insert(load_id, PendingLoad::Preview { id });
+                self.loads.submit(load_id, path.to_string());
+            }
+        }
+    }
+
+    /// Stop auditioning.
+    pub fn stop_preview(&mut self) {
+        if self.previewing.take().is_some() {
+            self.queue_preview(Command::StopPreview);
+        }
+    }
+
+    /// The file being auditioned (from [`Self::preview`] until it ends or is stopped).
+    pub fn previewing(&self) -> Option<&str> {
+        self.previewing.as_ref().map(|p| p.1.as_str())
+    }
+
+    /// Queue a preview command in place of any still waiting: only the latest matters.
+    fn queue_preview(&mut self, command: Command) {
+        self.outbox
+            .retain(|c| !matches!(c, Command::StartPreview { .. } | Command::StopPreview));
+        self.outbox.push_back(command);
+        self.flush();
     }
 
     /// Whether the transport is playing, as last requested.
@@ -708,6 +770,11 @@ impl AudioEngineHandle {
                 EngineEvent::OutputUnavailable(reason) => {
                     self.ui_events.push_back(UIEvent::OutputUnavailable(reason))
                 }
+                EngineEvent::PreviewEnded(id) => {
+                    if self.previewing.as_ref().is_some_and(|p| p.0 == id) {
+                        self.previewing = None;
+                    }
+                }
             }
         }
         if let Some(p) = playhead {
@@ -758,6 +825,15 @@ impl AudioEngineHandle {
                     let mut clip = Clip::new(data, element_offset_samples);
                     changed |= self.add_clip(bank_id, cue_id, element_id, &mut clip);
                 }
+                PendingLoad::Preview { id } => match data {
+                    Some(audio) if self.previewing.as_ref().is_some_and(|p| p.0 == id) => {
+                        self.queue_preview(Command::StartPreview { id, audio });
+                    }
+                    None if self.previewing.as_ref().is_some_and(|p| p.0 == id) => {
+                        self.previewing = None;
+                    }
+                    _ => {}
+                },
                 PendingLoad::BankAudio { bank_id } => {
                     if let Some(data) = data
                         && let Some(bank) = self.session.get_bank_mut(bank_id)
@@ -1169,7 +1245,8 @@ impl AudioEngineHandle {
     /// A new session: stop, and forget loads aimed at the old one.
     fn restart(&mut self) -> bool {
         self.is_playing = false;
-        self.pending_loads.clear();
+        self.pending_loads
+            .retain(|_, load| matches!(load, PendingLoad::Preview { .. }));
         // A session built elsewhere may have banks marked loaded whose clips lack audio.
         let loaded: Vec<BankId> = self.session.loaded_banks().to_vec();
         for bank_id in loaded {
@@ -1251,17 +1328,24 @@ impl AudioEngineHandle {
     /// Free retired graphs and pass queued commands to the audio thread, in order. A graph
     /// waits while too many are in flight.
     fn flush(&mut self) {
-        while self.garbage.try_pop().is_some() {
-            self.graphs_in_flight -= 1;
+        while let Some(garbage) = self.garbage.try_pop() {
+            self.in_flight -= 1;
+            if let Garbage::Preview(audio) = garbage {
+                self.last_preview = Some(audio);
+            }
         }
         while let Some(command) = self.outbox.pop_front() {
-            let is_graph = matches!(command, Command::SetGraph { .. });
-            if is_graph && self.graphs_in_flight >= MAX_GRAPHS_IN_FLIGHT {
+            // Each graph and preview sound comes back once, through the garbage queue.
+            let comes_back = matches!(
+                command,
+                Command::SetGraph { .. } | Command::StartPreview { .. }
+            );
+            if comes_back && self.in_flight >= MAX_IN_FLIGHT {
                 self.outbox.push_front(command);
                 break;
             }
             match self.commands.try_push(command) {
-                Ok(()) => self.graphs_in_flight += usize::from(is_graph),
+                Ok(()) => self.in_flight += usize::from(comes_back),
                 Err(command) => {
                     self.outbox.push_front(command);
                     break;

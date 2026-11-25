@@ -1262,3 +1262,95 @@ fn a_clip_added_to_an_unloaded_bank_gets_its_audio_when_the_bank_loads() {
     );
     assert_eq!(bank.memory_usage, 4800 * 4, "both clips share one copy");
 }
+
+// ---------- Auditioning ----------
+
+/// Render blocks until sound appears (a preview loads in the background first); returns
+/// that block.
+fn first_sound(rig: &mut Rig) -> Vec<f32> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let out = rig.block();
+        if peak(&out) > 0.0 {
+            return out;
+        }
+        assert!(Instant::now() < deadline, "the preview never sounded");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+#[test]
+fn a_preview_plays_with_the_transport_stopped_and_ends_by_itself() {
+    let path = temp_wav("preview.wav", SR, 700);
+    let mut rig = Rig::new();
+    rig.handle.preview(&path);
+    assert_eq!(rig.handle.previewing(), Some(path.as_str()));
+    let out = first_sound(&mut rig);
+    // Mono at unity on both channels, from the block where it arrived.
+    assert!(out.iter().all(|&s| (s - 0.5).abs() < 1e-3));
+    let out = rig.block();
+    let frames_left = 700 - BLOCK;
+    assert!((left(&out)[frames_left - 1] - 0.5).abs() < 1e-3);
+    assert_eq!(left(&out)[frames_left], 0.0, "it stops at its end");
+    rig.block();
+    assert_eq!(rig.handle.previewing(), None);
+    assert_eq!(
+        rig.last_playhead().unwrap_or(0),
+        0,
+        "the transport never moved"
+    );
+}
+
+#[test]
+fn a_new_preview_replaces_the_old_and_stop_silences_it() {
+    let long = temp_wav("long.wav", SR, 20 * BLOCK);
+    let short = temp_wav("short.wav", SR, BLOCK + 100);
+    let mut rig = Rig::new();
+    rig.handle.preview(&long);
+    first_sound(&mut rig);
+    rig.handle.preview(&short);
+    // The long one keeps playing until the short one has loaded, then gives way to it.
+    let out = first_sound(&mut rig);
+    assert!(peak(&out) > 0.0);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while rig.handle.previewing() == Some(short.as_str()) {
+        assert!(Instant::now() < deadline);
+        rig.block();
+    }
+    assert_eq!(rig.handle.previewing(), None);
+    assert_eq!(peak(&rig.block()), 0.0, "the long one did not come back");
+
+    rig.handle.preview(&long);
+    first_sound(&mut rig);
+    rig.handle.stop_preview();
+    assert_eq!(rig.handle.previewing(), None);
+    assert_eq!(peak(&rig.block()), 0.0);
+}
+
+#[test]
+fn auditioning_again_and_again_never_jams() {
+    // Every preview sound comes back from the audio thread; if one were not counted back,
+    // the eighth would wait forever.
+    let path = temp_wav("again.wav", SR, BLOCK / 2);
+    let mut rig = Rig::new();
+    for round in 0..12 {
+        rig.handle.preview(&path);
+        let out = first_sound(&mut rig);
+        assert!((left(&out)[0] - 0.5).abs() < 1e-3, "round {round}");
+        rig.block();
+        assert_eq!(rig.handle.previewing(), None, "round {round}");
+    }
+}
+
+#[test]
+fn a_missing_file_is_reported_and_not_auditioned() {
+    let mut rig = Rig::new();
+    rig.handle.preview("/definitely/missing.wav");
+    let failed = wait_until(&mut rig, |events| {
+        events
+            .iter()
+            .any(|e| matches!(e, UIEvent::ClipLoadFailed { .. }))
+    });
+    assert!(failed);
+    assert_eq!(rig.handle.previewing(), None);
+}

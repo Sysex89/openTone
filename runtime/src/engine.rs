@@ -10,6 +10,9 @@ use cpal::{FromSample, Sample, SizedSample};
 use ringbuf::traits::{Consumer, Producer};
 use ringbuf::{HeapCons, HeapProd};
 
+use std::sync::Arc;
+
+use crate::assets::AudioData;
 use crate::graph::CueGraph;
 
 /// Frames rendered per internal step. Larger device buffers are rendered in several steps,
@@ -39,11 +42,34 @@ pub(crate) enum Command {
         id: u32,
         value: f32,
     },
+    /// Play this sound from its start, alongside the cue and whatever the transport does,
+    /// in place of any preview already playing.
+    StartPreview {
+        id: u64,
+        audio: Arc<AudioData>,
+    },
+    StopPreview,
+}
+
+/// What the audio thread is done with, sent back to be freed by the handle.
+pub(crate) enum Garbage {
+    Graph(#[allow(dead_code)] Box<CueGraph>),
+    Preview(Arc<AudioData>),
+}
+
+/// A sound being auditioned.
+struct PreviewVoice {
+    id: u64,
+    audio: Arc<AudioData>,
+    /// Next frame to play.
+    position: usize,
 }
 
 /// Events from the audio thread to the handle.
 pub(crate) enum EngineEvent {
     Playhead(u64),
+    /// The preview with this ID stopped: it ended, was stopped or was replaced.
+    PreviewEnded(u64),
     /// Sent once, from `run`, if no audio output could be opened.
     OutputUnavailable(String),
 }
@@ -52,8 +78,9 @@ pub(crate) enum EngineEvent {
 pub struct AudioEngine {
     commands: HeapCons<Command>,
     events: HeapProd<EngineEvent>,
-    garbage: HeapProd<Box<CueGraph>>,
+    garbage: HeapProd<Garbage>,
     graph: Option<Box<CueGraph>>,
+    preview: Option<PreviewVoice>,
     playing: bool,
     playhead: u64,
     sample_rate: u32,
@@ -69,7 +96,7 @@ impl AudioEngine {
     pub(crate) fn new(
         commands: HeapCons<Command>,
         events: HeapProd<EngineEvent>,
-        garbage: HeapProd<Box<CueGraph>>,
+        garbage: HeapProd<Garbage>,
         sample_rate: u32,
         output_channels: usize,
     ) -> Self {
@@ -78,6 +105,7 @@ impl AudioEngine {
             events,
             garbage,
             graph: None,
+            preview: None,
             playing: false,
             playhead: 0,
             sample_rate,
@@ -276,6 +304,15 @@ impl AudioEngine {
                         graph.set_param(id, value);
                     }
                 }
+                Command::StartPreview { id, audio } => {
+                    self.end_preview();
+                    self.preview = Some(PreviewVoice {
+                        id,
+                        audio,
+                        position: 0,
+                    });
+                }
+                Command::StopPreview => self.end_preview(),
             }
         }
         moved
@@ -283,17 +320,58 @@ impl AudioEngine {
 
     /// Hand a graph back to the handle to be freed off the audio thread.
     fn retire(&mut self, graph: Box<CueGraph>) {
-        // The handle never has more graphs in flight than this queue holds, so this push
+        // The handle never has more things in flight than this queue holds, so this push
         // cannot fail; if it somehow did, freeing here is a glitch, not a leak.
-        let _ = self.garbage.try_push(graph);
+        let _ = self.garbage.try_push(Garbage::Graph(graph));
     }
 
-    /// Render `frames` (at most `MAX_BLOCK_FRAMES`) into `self.mix`, advancing the playhead.
-    /// The loop wraps on the exact frame of the loop end, even mid-block. Returns whether the
-    /// playhead moved.
+    /// Render `frames` (at most `MAX_BLOCK_FRAMES`) into `self.mix`: the cue if the transport
+    /// is playing, then any preview on top. Returns whether the playhead moved.
     fn render(&mut self, frames: usize) -> bool {
+        self.mix[..frames * 2].fill(0.0);
+        let moved = self.render_cue(frames);
+        self.render_preview(frames);
+        moved
+    }
+
+    /// Add the preview's next `frames` to the mix; end it when its sound runs out.
+    fn render_preview(&mut self, frames: usize) {
+        let Some(voice) = &mut self.preview else {
+            return;
+        };
+        let (left, right) = (voice.audio.output_channel(0), voice.audio.output_channel(1));
+        let n = frames.min(left.len().saturating_sub(voice.position));
+        let range = voice.position..voice.position + n;
+        for ((out, l), r) in self.mix[..n * 2]
+            .as_chunks_mut::<2>()
+            .0
+            .iter_mut()
+            .zip(&left[range.clone()])
+            .zip(&right[range])
+        {
+            out[0] += l;
+            out[1] += r;
+        }
+        voice.position += n;
+        if voice.position >= left.len() {
+            self.end_preview();
+        }
+    }
+
+    /// Stop the preview, report it, and send its sound back to be freed off this thread.
+    fn end_preview(&mut self) {
+        if let Some(voice) = self.preview.take() {
+            let _ = self.events.try_push(EngineEvent::PreviewEnded(voice.id));
+            // The handle keeps fewer things in flight than this queue holds, so this push
+            // cannot fail; if it somehow did, freeing here is a glitch, not a leak.
+            let _ = self.garbage.try_push(Garbage::Preview(voice.audio));
+        }
+    }
+
+    /// Render the cue into the (cleared) mix, advancing the playhead. The loop wraps on the
+    /// exact frame of the loop end, even mid-block. Returns whether the playhead moved.
+    fn render_cue(&mut self, frames: usize) -> bool {
         let mix = &mut self.mix[..frames * 2];
-        mix.fill(0.0);
         let Some(graph) = self.graph.as_mut().filter(|_| self.playing) else {
             return false;
         };

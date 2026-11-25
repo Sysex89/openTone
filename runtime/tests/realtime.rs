@@ -85,6 +85,19 @@ impl Rig {
         }
     }
 
+    /// Render blocks until background loads are done.
+    fn until_loaded(&mut self) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while self.handle.loads_in_progress() > 0 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "a load never finished"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            self.render(1, 512);
+        }
+    }
+
     fn element(&mut self, layer_id: u64, element_type: ElementType, start: u64, dur: u64) {
         self.send(EngineMessage::AddElementToCue {
             bank_id: 0,
@@ -107,6 +120,21 @@ impl Rig {
             clip: Clip::new(Arc::new(data), offset),
         });
     }
+}
+
+/// Write a mono WAV of `frames` frames at a quarter of full scale.
+fn write_wav(path: &std::path::Path, frames: usize) {
+    let spec = hound::WavSpec {
+        channels: 1,
+        sample_rate: SR,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let mut w = hound::WavWriter::create(path, spec).unwrap();
+    for _ in 0..frames {
+        w.write_sample(8_192i16).unwrap();
+    }
+    w.finalize().unwrap();
 }
 
 #[test]
@@ -318,6 +346,32 @@ fn the_audio_thread_never_allocates() {
     rig.send(EngineMessage::Stop);
     rig.send(EngineMessage::Play);
     rig.render(5, 512);
+
+    // Auditioning while the cue plays: a preview loaded in the background, replaced by
+    // another that plays to its end, a burst of requests, and a stop.
+    let dir = std::env::temp_dir().join(format!("opentone_realtime_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (long, short) = (dir.join("long.wav"), dir.join("short.wav"));
+    write_wav(&long, 20_000);
+    write_wav(&short, 700);
+    let (long, short) = (long.to_string_lossy(), short.to_string_lossy());
+    rig.handle.preview(&long);
+    rig.until_loaded();
+    rig.render(5, 512);
+    rig.handle.preview(&short);
+    rig.until_loaded();
+    rig.render(5, 512);
+    assert_eq!(rig.handle.previewing(), None, "the short preview ended");
+    for _ in 0..20 {
+        rig.handle.preview(&short);
+    }
+    rig.render(3, 256);
+    rig.handle.preview(&long);
+    rig.until_loaded();
+    rig.render(3, 512);
+    rig.handle.stop_preview();
+    rig.render(3, 512);
+    let _ = std::fs::remove_dir_all(&dir);
 
     // Switching cues, deleting the active cue, replacing the whole session.
     rig.send(EngineMessage::CreateCue {

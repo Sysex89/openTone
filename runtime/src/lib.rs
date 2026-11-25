@@ -54,7 +54,7 @@ pub fn start_audio_engine() -> AudioEngineHandle {
 pub fn create_engine(sample_rate: u32, output_channels: usize) -> (AudioEngineHandle, AudioEngine) {
     let (command_tx, command_rx) = HeapRb::new(1024).split();
     let (event_tx, event_rx) = HeapRb::new(4096).split();
-    let (garbage_tx, garbage_rx) = HeapRb::new(handle::MAX_GRAPHS_IN_FLIGHT).split();
+    let (garbage_tx, garbage_rx) = HeapRb::new(handle::MAX_IN_FLIGHT).split();
     let engine = AudioEngine::new(
         command_rx,
         event_tx,

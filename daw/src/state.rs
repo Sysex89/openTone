@@ -50,6 +50,8 @@ pub struct DawState {
     pub pending_drops: Vec<PendingDrop>,
     /// Last user-facing error/warning, shown in the status bar.
     pub status_message: Option<String>,
+    /// Why audio output is unavailable, if it is (the engine then runs silently).
+    pub audio_output_error: Option<String>,
 }
 
 /// An asset dropped where no element exists yet. The engine assigns IDs, so we wait for the
@@ -170,6 +172,7 @@ impl DawState {
             snap_interval_samples: (sample_rate as f32 * 0.1) as u64, // default 100ms
             pending_drops: Vec::new(),
             status_message: None,
+            audio_output_error: None,
         }
     }
 

@@ -14,6 +14,9 @@ pub fn handle_engine_events(state: &mut DawState, engine_handle: &mut AudioEngin
                 state.update_session(session_info);
                 session_changed = true;
             }
+            UIEvent::OutputUnavailable(reason) => {
+                state.audio_output_error = Some(reason);
+            }
             UIEvent::BankLoaded(_) | UIEvent::BankUnloaded(_) => {
                 // Bank info will be updated via SessionUpdated event
             }

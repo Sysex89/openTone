@@ -67,6 +67,11 @@ impl StatusPanel {
                         state.snap_interval_samples = state.snap_interval_samples.max(1);
                     }
                 }
+                if let Some(reason) = &state.audio_output_error {
+                    ui.separator();
+                    ui.colored_label(egui::Color32::from_rgb(160, 0, 0), "No audio output: playback is silent")
+                        .on_hover_text(reason);
+                }
                 if let Some(msg) = &state.status_message {
                     ui.separator();
                     ui.label(msg);

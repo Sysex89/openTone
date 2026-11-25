@@ -14,12 +14,44 @@ pub enum UIEvent {
     SessionUpdated(SessionInfo),
     BankLoaded(BankId),
     BankUnloaded(BankId),
+    /// No audio output could be opened; the engine keeps running silently. Carries the reason.
+    OutputUnavailable(String),
     VolumeUpdate {
         master: f32,
         clips: HashMap<u64, f32>,
         elements: HashMap<u64, f32>,
         layers: HashMap<u64, f32>,
     },
+}
+
+/// Block size used to pace the engine when no audio device is available.
+const NULL_OUTPUT_BLOCK_FRAMES: usize = 512;
+
+/// Build an output stream whose callback renders with the engine received on `handoff`
+/// (silence until it arrives).
+fn build_stream<T>(
+    device: &cpal::Device,
+    config: &cpal::StreamConfig,
+    handoff: std::sync::mpsc::Receiver<AudioEngine>,
+) -> Result<cpal::Stream, cpal::BuildStreamError>
+where
+    T: SizedSample + FromSample<f32>,
+{
+    let mut engine: Option<AudioEngine> = None;
+    device.build_output_stream(
+        config,
+        move |data: &mut [T], _: &cpal::OutputCallbackInfo| {
+            if engine.is_none() {
+                engine = handoff.try_recv().ok();
+            }
+            match engine.as_mut() {
+                Some(e) => e.process_block_typed(data),
+                None => data.fill(T::EQUILIBRIUM),
+            }
+        },
+        |err| eprintln!("an error occurred on stream: {}", err),
+        None,
+    )
 }
 
 /// Objects the engine has finished with. They are handed back to the UI side so that
@@ -94,64 +126,86 @@ impl AudioEngine {
         let _ = self.sender.push(UIEvent::SessionUpdated(session_info));
     }
 
-    pub fn run(mut self) {
+    /// Drive the engine from the default output device. If no device is available or the
+    /// stream cannot be opened, keep running on a silent real-time clock instead, so the
+    /// editor stays fully usable (playback is just inaudible). Never returns.
+    pub fn run(self) {
+        let engine = match self.start_device_stream() {
+            Ok(stream) => {
+                // Keep the stream alive for the life of the process. `park` may wake spuriously.
+                let _stream = stream;
+                loop {
+                    std::thread::park();
+                }
+            }
+            Err((mut engine, reason)) => {
+                eprintln!("Audio engine: {reason}; continuing without audio output");
+                let _ = engine.sender.push(UIEvent::OutputUnavailable(reason));
+                engine
+            }
+        };
+        engine.run_without_device();
+    }
+
+    /// Try to open and start the default output stream. On failure the engine is handed back
+    /// together with a human-readable reason.
+    fn start_device_stream(mut self) -> Result<cpal::Stream, (Self, String)> {
         let host = cpal::default_host();
         let Some(device) = host.default_output_device() else {
-            eprintln!("Audio engine: no output device available");
-            return;
+            return Err((self, "no audio output device found".to_string()));
         };
         let supported = match device.default_output_config() {
             Ok(c) => c,
-            Err(e) => {
-                eprintln!("Audio engine: no default output config: {e}");
-                return;
-            }
+            Err(e) => return Err((self, format!("audio output has no usable configuration: {e}"))),
         };
         let sample_format = supported.sample_format();
         let config: cpal::StreamConfig = supported.into();
         self.output_channels = config.channels.max(1) as usize;
 
+        // cpal takes ownership of the callback when building the stream, so the engine is only
+        // sent to it once the stream is running; until then the callback outputs silence.
+        let (handoff_tx, handoff_rx) = std::sync::mpsc::sync_channel::<AudioEngine>(1);
         let stream = match sample_format {
-            cpal::SampleFormat::F32 => self.build_stream::<f32>(&device, &config),
-            cpal::SampleFormat::F64 => self.build_stream::<f64>(&device, &config),
-            cpal::SampleFormat::I16 => self.build_stream::<i16>(&device, &config),
-            cpal::SampleFormat::I32 => self.build_stream::<i32>(&device, &config),
-            cpal::SampleFormat::I8 => self.build_stream::<i8>(&device, &config),
-            cpal::SampleFormat::U16 => self.build_stream::<u16>(&device, &config),
-            cpal::SampleFormat::U8 => self.build_stream::<u8>(&device, &config),
-            other => {
-                eprintln!("Audio engine: unsupported sample format {other:?}");
-                return;
-            }
+            cpal::SampleFormat::F32 => build_stream::<f32>(&device, &config, handoff_rx),
+            cpal::SampleFormat::F64 => build_stream::<f64>(&device, &config, handoff_rx),
+            cpal::SampleFormat::I16 => build_stream::<i16>(&device, &config, handoff_rx),
+            cpal::SampleFormat::I32 => build_stream::<i32>(&device, &config, handoff_rx),
+            cpal::SampleFormat::I8 => build_stream::<i8>(&device, &config, handoff_rx),
+            cpal::SampleFormat::U16 => build_stream::<u16>(&device, &config, handoff_rx),
+            cpal::SampleFormat::U8 => build_stream::<u8>(&device, &config, handoff_rx),
+            other => return Err((self, format!("unsupported output sample format {other:?}"))),
         };
         let stream = match stream {
             Ok(s) => s,
-            Err(e) => {
-                eprintln!("Audio engine: failed to build output stream: {e}");
-                return;
-            }
+            Err(e) => return Err((self, format!("could not open audio output: {e}"))),
         };
         if let Err(e) = stream.play() {
-            eprintln!("Audio engine: failed to start stream: {e}");
-            return;
+            return Err((self, format!("could not start audio output: {e}")));
         }
-
-        // Keep the stream alive for the life of the process. `park` may wake spuriously.
-        loop {
-            std::thread::park();
+        if let Err(std::sync::mpsc::SendError(engine)) = handoff_tx.send(self) {
+            return Err((engine, "audio output closed during startup".to_string()));
         }
+        Ok(stream)
     }
 
-    fn build_stream<T>(mut self, device: &cpal::Device, config: &cpal::StreamConfig) -> Result<cpal::Stream, cpal::BuildStreamError>
-    where
-        T: SizedSample + FromSample<f32>,
-    {
-        device.build_output_stream(
-            config,
-            move |data: &mut [T], _: &cpal::OutputCallbackInfo| self.process_block_typed(data),
-            |err| eprintln!("an error occurred on stream: {}", err),
-            None,
-        )
+    /// Run without an audio device: render blocks at real-time pace and discard them.
+    fn run_without_device(mut self) -> ! {
+        let channels = self.output_channels;
+        let frames = NULL_OUTPUT_BLOCK_FRAMES;
+        let rate = self.session.global_settings.sample_rate.max(1);
+        let block = std::time::Duration::from_secs_f64(frames as f64 / rate as f64);
+        let mut buf = vec![0.0f32; frames * channels];
+        let mut next = std::time::Instant::now();
+        loop {
+            self.process_block(&mut buf);
+            next += block;
+            let now = std::time::Instant::now();
+            if next > now {
+                std::thread::sleep(next - now);
+            } else {
+                next = now; // fell behind (e.g. machine suspended): don't try to catch up
+            }
+        }
     }
 
     /// Render one block of interleaved f32 audio (`output_channels` channels).

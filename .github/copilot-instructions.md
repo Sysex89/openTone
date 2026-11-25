@@ -77,5 +77,4 @@ On Windows the egui window hides the console in release via `#![cfg_attr(not(deb
 ## 10. Known Gaps
 - The runtime cannot load `.otex` exports yet.
 - Engine message handling and `SessionInfo` snapshots still allocate on the audio thread (small, but not zero).
-- Clip resampling adds the sinc filter's delay (~sinc_len/2 frames) at clip start.
 - `daw/src/backupmain.rs` and runtime modules `element/behaviors`, `clip/`, `bank/loader.rs`, `session/project.rs` are not wired in.

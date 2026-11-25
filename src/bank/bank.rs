@@ -30,6 +30,8 @@ pub struct Bank {
     // Runtime state
     pub is_loaded: bool,
     pub memory_usage: usize,
+
+    next_cue_id: CueId,
 }
 
 impl Bank {
@@ -44,12 +46,21 @@ impl Bank {
             memory_budget: None,
             is_loaded: false,
             memory_usage: 0,
+            next_cue_id: 0,
         }
+    }
+
+    /// Allocate a cue ID that has never been used in this bank (IDs are not reused after deletion).
+    pub fn allocate_cue_id(&mut self) -> CueId {
+        let id = self.next_cue_id;
+        self.next_cue_id += 1;
+        id
     }
 
     /// Add a cue to the bank
     pub fn add_cue(&mut self, cue: Cue) -> CueId {
         let cue_id = cue.id;
+        self.next_cue_id = self.next_cue_id.max(cue_id + 1);
         self.cues.insert(cue_id, cue);
         cue_id
     }

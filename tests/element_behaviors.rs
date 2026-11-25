@@ -1,16 +1,15 @@
 use runtime::element::{Element, ElementType, SoundClip};
 use runtime::asset_manager::SharedClipData;
-use runtime::sound::{SoundSource, SoundFormat, TimeUnit};
-use rubato::{SincFixedIn, SincInterpolationParameters, SincInterpolationType, Resampler};
+use runtime::sound::{SoundSource, SoundFormat};
 
 fn dummy_shared(len: usize, sample_rate: u32, channels: usize) -> SharedClipData {
-    use std::sync::Arc; // only for constructing SoundSource; Arc not stored here
+
     let format = SoundFormat { sample_rate, channels: channels as u16, bits_per_sample: 16 };
     // Create silent samples
-    let total_samples = len * channels;
-    let mut samples_i16 = vec![0i16; total_samples];
+
+
     // Build SoundSource (unloaded variant then force-load style)
-    let mut source = SoundSource::new("dummy.wav".into(), format.clone(), true, "dummy.wav".into(), len as u64, vec![]);
+    let source = SoundSource::new("dummy.wav".into(), format.clone(), true, "dummy.wav".into(), len as u64, vec![]);
     // Hack: store samples via private field access not allowed => construct via new and treat length only; we won't read samples.
     // Provide resampler_input directly as zeros deinterleaved
     let mut resampler_input = vec![Vec::with_capacity(len); channels];
@@ -20,15 +19,8 @@ fn dummy_shared(len: usize, sample_rate: u32, channels: usize) -> SharedClipData
 
 fn make_clip(id: u64, element_id: u64, shared: &SharedClipData, ratio: f64) -> SoundClip {
     let source_rate = shared.source.get_format().sample_rate;
-    let target_rate = (source_rate as f64 * ratio) as u32; // simplistic
-    let resampler = SincFixedIn::<f32>::new(
-        target_rate as f64 / source_rate as f64,
-        2.0,
-        SincInterpolationParameters { sinc_len: 64, f_cutoff: 0.95, interpolation: SincInterpolationType::Linear, oversampling_factor: 64, window: rubato::WindowFunction::BlackmanHarris2 },
-        128,
-        shared.resampler_input.len(),
-    ).unwrap();
-    SoundClip { id, element_id, asset_id: format!("asset_{id}"), shared_data: std::sync::Arc::new(shared.clone()), element_offset_samples: 0, resampler, resampled_buffer: Vec::new(), input_frames_consumed: 0, output_frames_consumed: 0 }
+    let target_rate = (source_rate as f64 * ratio) as u32;
+    SoundClip::new(id, element_id, format!("asset_{id}"), std::sync::Arc::new(shared.clone()), 0, target_rate).unwrap()
 }
 
 #[test]

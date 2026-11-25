@@ -1,7 +1,6 @@
 use runtime::element::{Element, ElementType, SoundClip};
 use runtime::asset_manager::SharedClipData;
 use runtime::sound::{SoundSource, SoundFormat};
-use rubato::{SincFixedIn, SincInterpolationParameters, SincInterpolationType};
 
 fn make_shared(len: usize, sample_rate: u32, channels: usize) -> SharedClipData {
     let format = SoundFormat { sample_rate, channels: channels as u16, bits_per_sample: 16 };
@@ -14,15 +13,7 @@ fn make_shared(len: usize, sample_rate: u32, channels: usize) -> SharedClipData 
 
 fn make_clip(id: u64, element_id: u64, shared: &SharedClipData) -> SoundClip {
     let sr = shared.source.get_format().sample_rate;
-    let channels = shared.resampler_input.len();
-    let resampler = SincFixedIn::<f32>::new(
-        1.0,  // no rate change
-        2.0,
-        SincInterpolationParameters { sinc_len: 32, f_cutoff: 0.95, interpolation: SincInterpolationType::Linear, oversampling_factor: 64, window: rubato::WindowFunction::BlackmanHarris2 },
-        128,
-        channels,
-    ).unwrap();
-    SoundClip { id, element_id, asset_id: format!("asset_{id}"), shared_data: std::sync::Arc::new(shared.clone()), element_offset_samples: 0, resampler, resampled_buffer: Vec::new(), input_frames_consumed: 0, output_frames_consumed: 0 }
+    SoundClip::new(id, element_id, format!("asset_{id}"), std::sync::Arc::new(shared.clone()), 0, sr).unwrap()
 }
 
 #[test]

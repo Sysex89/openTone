@@ -36,6 +36,7 @@ pub struct Session {
     // Runtime state
     loaded_banks: Vec<BankId>,
     active_cues: Vec<(BankId, crate::cue::CueId)>,
+    next_bank_id: BankId,
 }
 
 impl Session {
@@ -49,6 +50,7 @@ impl Session {
             project_path: None,
             loaded_banks: Vec::new(),
             active_cues: Vec::new(),
+            next_bank_id: 0,
         }
     }
 
@@ -62,6 +64,7 @@ impl Session {
             self.loaded_banks.push(bank_id);
             // TODO: Actually load bank assets into memory
         }
+        if let Some(bank) = self.banks.get_mut(&bank_id) { bank.is_loaded = true; }
         
         Ok(())
     }
@@ -74,14 +77,23 @@ impl Session {
         }
         
         self.loaded_banks.retain(|&id| id != bank_id);
+        if let Some(bank) = self.banks.get_mut(&bank_id) { bank.is_loaded = false; }
         // TODO: Actually unload bank assets from memory
         
         Ok(())
     }
 
+    /// Allocate a bank ID that has never been used in this session (IDs are not reused after deletion).
+    pub fn allocate_bank_id(&mut self) -> BankId {
+        let id = self.next_bank_id;
+        self.next_bank_id += 1;
+        id
+    }
+
     /// Add a new bank to the session
     pub fn add_bank(&mut self, bank: Bank) -> BankId {
         let bank_id = bank.id;
+        self.next_bank_id = self.next_bank_id.max(bank_id + 1);
         self.banks.insert(bank_id, bank);
         bank_id
     }

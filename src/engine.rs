@@ -1,22 +1,17 @@
 use std::collections::HashMap;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use cpal::{FromSample, Sample, SizedSample};
 use ringbuf::{HeapConsumer, HeapProducer};
-use rubato::{
-    Resampler, SincFixedIn, SincInterpolationParameters, SincInterpolationType
-};
 
-use crate::asset_manager::AssetManager;
-use crate::{Session, SessionInfo, BankId, CueId, PlaybackState};
-use std::fs;
-use crate::layer::LayerInfo;
-use crate::element::{ElementType, ElementInfo, ClipInfo, SoundClip};
+use crate::element::{Element, ElementType, SoundClip};
+use crate::element::element::MIX_CHANNELS;
+use crate::{BankId, CueId, PlaybackState, Session, SessionInfo};
 
 #[derive(Debug, Clone)]
 pub enum UIEvent {
     UpdatePlayhead(u64),
     SessionUpdated(SessionInfo),
-    CueUpdated(Vec<LayerInfo>),
     BankLoaded(BankId),
     BankUnloaded(BankId),
     VolumeUpdate {
@@ -27,194 +22,166 @@ pub enum UIEvent {
     },
 }
 
+/// Objects the engine has finished with. They are handed back to the UI side so that
+/// freeing them (which can be expensive) never happens on the audio thread.
+pub enum Garbage {
+    Session(Box<Session>),
+}
 
 /// The main audio engine.
 /// This will run on a dedicated real-time audio thread.
 pub struct AudioEngine {
     receiver: HeapConsumer<EngineMessage>,
     sender: HeapProducer<UIEvent>,
-    asset_manager: AssetManager,
+    garbage: HeapProducer<Garbage>,
     session: Session,
     current_cue_id: Option<(BankId, CueId)>,
     is_playing: bool,
+    /// Number of interleaved channels in the device buffer.
+    output_channels: usize,
+    /// Stereo interleaved mix buffer, reused every block.
+    mix: Vec<f32>,
 }
-
-
 
 impl AudioEngine {
     pub fn new(
         receiver: HeapConsumer<EngineMessage>,
         sender: HeapProducer<UIEvent>,
+        garbage: HeapProducer<Garbage>,
         sample_rate: u32,
+        output_channels: usize,
     ) -> Self {
-        let mut session = Session::new("Default Session".to_string());
-        session.global_settings.sample_rate = sample_rate;
-
-        // Create a default bank and cue for the hierarchy
-        let mut default_bank = crate::Bank::new(0, "Default Bank".to_string(), crate::LoadPriority::Essential);
-        let default_cue = crate::Cue::new(0, "Default Cue".to_string(), sample_rate);
-        default_bank.add_cue(default_cue);
-        session.add_bank(default_bank);
-        session.load_bank(0).unwrap();
-
         let mut engine = Self {
             receiver,
             sender,
-            asset_manager: AssetManager::new(),
-            session,
+            garbage,
+            session: Self::default_session("Default Session".to_string(), sample_rate),
             current_cue_id: Some((0, 0)),
             is_playing: false,
+            output_channels: output_channels.max(1),
+            mix: vec![0.0; 8192 * MIX_CHANNELS],
         };
-
         // Send initial session update so DAW shows the default bank immediately
         engine.send_session_update();
         engine
     }
 
+    /// A session containing one loaded bank with one empty cue (IDs 0/0).
+    fn default_session(name: String, sample_rate: u32) -> Session {
+        let mut session = Session::new(name);
+        session.global_settings.sample_rate = sample_rate;
+        let mut bank = crate::Bank::new(0, "Default Bank".to_string(), crate::LoadPriority::Essential);
+        bank.add_cue(crate::Cue::new(0, "Default Cue".to_string(), sample_rate));
+        session.add_bank(bank);
+        let _ = session.load_bank(0);
+        session
+    }
+
     /// Get the current active cue
     fn get_current_cue(&mut self) -> Option<&mut crate::Cue> {
-        if let Some((bank_id, cue_id)) = self.current_cue_id {
-            self.session.get_bank_mut(bank_id)?.get_cue_mut(cue_id)
-        } else {
-            None
-        }
+        let (bank_id, cue_id) = self.current_cue_id?;
+        self.session.get_bank_mut(bank_id)?.get_cue_mut(cue_id)
+    }
+
+    fn get_cue_mut(&mut self, bank_id: BankId, cue_id: CueId) -> Option<&mut crate::Cue> {
+        self.session.get_bank_mut(bank_id)?.get_cue_mut(cue_id)
     }
 
     /// Send session update to UI
     fn send_session_update(&mut self) {
-        let session_info = SessionInfo::from(&self.session);
+        let mut session_info = SessionInfo::from(&self.session);
+        session_info.active_cue = self.current_cue_id;
         let _ = self.sender.push(UIEvent::SessionUpdated(session_info));
-    }
-
-    fn load_project_file(&mut self, path: std::path::PathBuf) -> Result<(), String> {
-        let data = fs::read_to_string(&path).map_err(|e| e.to_string())?;
-        let json: serde_json::Value = serde_json::from_str(&data).map_err(|e| e.to_string())?;
-        // Basic structural parse matching file_format::project::model::Project
-        // We avoid depending directly on the file_format crate here to keep engine lean; if allowed we could import it instead.
-    let _version = json.get("version").cloned().unwrap_or(serde_json::json!({"major":1,"minor":0}));
-        let session_json = json.get("session").ok_or("missing session")?;
-        let sample_rate = session_json.get("sample_rate").and_then(|v| v.as_u64()).unwrap_or(self.session.global_settings.sample_rate as u64) as u32;
-        self.session.global_settings.sample_rate = sample_rate;
-        self.session.banks.clear();
-    if let Some(banks) = session_json.get("banks").and_then(|v| v.as_array()) {
-            for (bank_index, bank_val) in banks.iter().enumerate() {
-                let name = bank_val.get("name").and_then(|v| v.as_str()).unwrap_or("Bank").to_string();
-                let mut bank = crate::Bank::new(bank_index as u64, name, crate::LoadPriority::Essential);
-                if let Some(cues) = bank_val.get("cues").and_then(|v| v.as_array()) {
-                    for (cue_index, cue_val) in cues.iter().enumerate() {
-                        let cue_name = cue_val.get("name").and_then(|v| v.as_str()).unwrap_or("Cue").to_string();
-                        let mut cue = crate::Cue::new(cue_index as u64, cue_name, sample_rate);
-                        cue.loop_enabled = cue_val.get("loop_enabled").and_then(|v| v.as_bool()).unwrap_or(false);
-                        cue.loop_start = cue_val.get("loop_start").and_then(|v| v.as_u64()).unwrap_or(0);
-                        cue.loop_end = cue_val.get("loop_end").and_then(|v| v.as_u64()).unwrap_or(0);
-                        if let Some(layers) = cue_val.get("layers").and_then(|v| v.as_array()) {
-                            for (layer_index, layer_val) in layers.iter().enumerate() {
-                                let layer_name = layer_val.get("name")
-                                    .and_then(|v| v.as_str())
-                                    .map(|s| s.to_string())
-                                    .unwrap_or_else(|| format!("Layer {}", layer_index));
-                                let mut layer = crate::layer::Layer::new(layer_index as u64, layer_name);
-                                if let Some(vol) = layer_val.get("volume").and_then(|v| v.as_f64()) { layer.volume = vol as f32; }
-                                if let Some(pan) = layer_val.get("pan").and_then(|v| v.as_f64()) { layer.pan = pan as f32; }
-                                if let Some(mute) = layer_val.get("mute").and_then(|v| v.as_bool()) { layer.mute = mute; }
-                                if let Some(solo) = layer_val.get("solo").and_then(|v| v.as_bool()) { layer.solo = solo; }
-                                if let Some(elements) = layer_val.get("elements").and_then(|v| v.as_array()) {
-                                    for (element_index, element_val) in elements.iter().enumerate() {
-                                        let element_name = element_val.get("name").and_then(|v| v.as_str()).unwrap_or("Element").to_string();
-                                        let start_time = element_val.get("start_time_samples").and_then(|v| v.as_u64()).unwrap_or(0);
-                                        let duration = element_val.get("duration_samples").and_then(|v| v.as_u64()).unwrap_or(0);
-                                        // behavior -> element_type mapping
-                                        let element_type = match element_val.get("behavior").and_then(|v| v.get("type")).and_then(|v| v.as_str()).or_else(|| element_val.get("behavior").and_then(|v| v.as_str())) {
-                                            Some("RoundRobin") => crate::element::ElementType::RoundRobin,
-                                            Some("Random") => crate::element::ElementType::Random,
-                                            Some("Conditional") => crate::element::ElementType::Conditional,
-                                            Some("Crossfade") => crate::element::ElementType::Crossfade,
-                                            _ => crate::element::ElementType::Sequential,
-                                        };
-                                        let mut element = crate::element::Element::new(element_index as u64, layer.id, element_type, element_name, start_time, duration);
-                                        if let Some(clips) = element_val.get("clips").and_then(|v| v.as_array()) {
-                                            for clip_val in clips.iter() {
-                                                let asset_path = clip_val.get("asset_path").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                                                let element_offset = clip_val.get("element_offset_samples").and_then(|v| v.as_u64()).unwrap_or(0);
-                                                // Defer actual audio loading; create message later? For now, just store placeholder.
-                                                // We'll load lazily when user triggers playback/import; skip adding clip without asset.
-                                                if !asset_path.is_empty() {
-                                                    // Use asset manager to load synchronously here (non-RT context) so runtime mixing sees clips.
-                                                    if let Ok(shared) = self.asset_manager.get_or_load(&asset_path) {
-                                                        let source_rate = shared.source.get_format().sample_rate;
-                                                        let target_rate = sample_rate;
-                                                        let source_channels = shared.source.get_format().channels as usize;
-                                                        let resampler = rubato::SincFixedIn::<f32>::new(
-                                                            target_rate as f64 / source_rate as f64,
-                                                            2.0,
-                                                            rubato::SincInterpolationParameters {
-                                                                sinc_len: 256,
-                                                                f_cutoff: 0.95,
-                                                                interpolation: rubato::SincInterpolationType::Linear,
-                                                                oversampling_factor: 256,
-                                                                window: rubato::WindowFunction::BlackmanHarris2,
-                                                            },
-                                                            1024,
-                                                            source_channels,
-                                                        ).map_err(|e| e.to_string())?;
-                                                        let clip_id = cue.next_clip_id();
-                                                        element.clips.push(crate::element::SoundClip { id: clip_id, element_id: element.id, asset_id: asset_path.clone(), shared_data: shared.clone(), element_offset_samples: element_offset, resampler, resampled_buffer: Vec::new(), input_frames_consumed: 0, output_frames_consumed: 0 });
-                                                    }
-                                                }
-                                            }
-                                        }
-                                        layer.add_element(element);
-                                    }
-                                }
-                                cue.layers.push(layer);
-                            }
-                        }
-                        bank.add_cue(cue);
-                    }
-                }
-                self.session.add_bank(bank);
-            }
-        }
-        self.session.project_path = Some(path);
-        // Load all banks by default
-        for bank_id in self.session.banks.keys().cloned().collect::<Vec<_>>() { let _ = self.session.load_bank(bank_id); }
-        // Select first cue as current
-        if let Some(first_bank_id) = self.session.banks.keys().min().cloned() {
-            if let Some(bank) = self.session.get_bank(first_bank_id) {
-                if let Some(first_cue_id) = bank.cues.keys().min().cloned() { self.current_cue_id = Some((first_bank_id, first_cue_id)); }
-            }
-        }
-        Ok(())
     }
 
     pub fn run(mut self) {
         let host = cpal::default_host();
-        let device = host.default_output_device().expect("no output device available");
-        let config = device.default_output_config().expect("no default output config");
+        let Some(device) = host.default_output_device() else {
+            eprintln!("Audio engine: no output device available");
+            return;
+        };
+        let supported = match device.default_output_config() {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("Audio engine: no default output config: {e}");
+                return;
+            }
+        };
+        let sample_format = supported.sample_format();
+        let config: cpal::StreamConfig = supported.into();
+        self.output_channels = config.channels.max(1) as usize;
 
-        let stream = match config.sample_format() {
-            cpal::SampleFormat::F32 => device.build_output_stream(
-                &config.into(),
-                move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
-                    self.process_block(data);
-                },
-                |err| eprintln!("an error occurred on stream: {}", err),
-                None,
-            ),
-            _ => panic!("Unsupported sample format for audio engine."),
+        let stream = match sample_format {
+            cpal::SampleFormat::F32 => self.build_stream::<f32>(&device, &config),
+            cpal::SampleFormat::F64 => self.build_stream::<f64>(&device, &config),
+            cpal::SampleFormat::I16 => self.build_stream::<i16>(&device, &config),
+            cpal::SampleFormat::I32 => self.build_stream::<i32>(&device, &config),
+            cpal::SampleFormat::I8 => self.build_stream::<i8>(&device, &config),
+            cpal::SampleFormat::U16 => self.build_stream::<u16>(&device, &config),
+            cpal::SampleFormat::U8 => self.build_stream::<u8>(&device, &config),
+            other => {
+                eprintln!("Audio engine: unsupported sample format {other:?}");
+                return;
+            }
+        };
+        let stream = match stream {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("Audio engine: failed to build output stream: {e}");
+                return;
+            }
+        };
+        if let Err(e) = stream.play() {
+            eprintln!("Audio engine: failed to start stream: {e}");
+            return;
         }
-        .unwrap();
 
-        stream.play().unwrap();
-
-        // Park the thread to keep the audio stream alive.
-        std::thread::park();
+        // Keep the stream alive for the life of the process. `park` may wake spuriously.
+        loop {
+            std::thread::park();
+        }
     }
 
-    /// This is the heart of the audio engine. It's called repeatedly by the audio hardware.
-    fn process_block(&mut self, data: &mut [f32]) {
-        // Handle incoming messages
-        let mut needs_clip_update = false;
+    fn build_stream<T>(mut self, device: &cpal::Device, config: &cpal::StreamConfig) -> Result<cpal::Stream, cpal::BuildStreamError>
+    where
+        T: SizedSample + FromSample<f32>,
+    {
+        device.build_output_stream(
+            config,
+            move |data: &mut [T], _: &cpal::OutputCallbackInfo| self.process_block_typed(data),
+            |err| eprintln!("an error occurred on stream: {}", err),
+            None,
+        )
+    }
+
+    /// Render one block of interleaved f32 audio (`output_channels` channels).
+    /// This is the heart of the audio engine, called repeatedly by the audio hardware.
+    pub fn process_block(&mut self, data: &mut [f32]) {
+        self.process_block_typed(data);
+    }
+
+    fn process_block_typed<T: Sample + FromSample<f32>>(&mut self, data: &mut [T]) {
+        let channels = self.output_channels;
+        let frames = data.len() / channels;
+        self.render(frames);
+        for f in 0..frames {
+            let l = self.mix[f * MIX_CHANNELS];
+            let r = self.mix[f * MIX_CHANNELS + 1];
+            let frame = &mut data[f * channels..(f + 1) * channels];
+            if channels == 1 {
+                frame[0] = T::from_sample(0.5 * (l + r));
+            } else {
+                frame[0] = T::from_sample(l);
+                frame[1] = T::from_sample(r);
+                for s in &mut frame[2..] {
+                    *s = T::EQUILIBRIUM;
+                }
+            }
+        }
+    }
+
+    fn handle_messages(&mut self) {
+        let mut needs_session_update = false;
         while let Some(message) = self.receiver.pop() {
             match message {
                 EngineMessage::Play => {
@@ -241,189 +208,205 @@ impl AudioEngine {
                     if let Some(cue) = self.get_current_cue() { cue.stop(); }
                     // Immediately notify UI so playhead jumps visually to start.
                     let _ = self.sender.push(UIEvent::UpdatePlayhead(0));
-                    needs_clip_update = true;
                 }
                 EngineMessage::AddLayerToCue { bank_id, cue_id } => {
-                    if let Some(bank) = self.session.get_bank_mut(bank_id) {
-                        if let Some(cue) = bank.cues.get_mut(&cue_id) {
-                            let new_layer_id = cue.next_layer_id();
-                            cue.layers.push(crate::layer::Layer::new(new_layer_id, format!("Layer {}", cue.layers.len())));
-                        }
+                    if let Some(cue) = self.get_cue_mut(bank_id, cue_id) {
+                        let new_layer_id = cue.next_layer_id();
+                        let name = format!("Layer {}", cue.layers.len());
+                        cue.layers.push(crate::layer::Layer::new(new_layer_id, name));
                     }
-                    self.send_session_update();
+                    needs_session_update = true;
+                }
+                EngineMessage::SetLayerMix { bank_id, cue_id, layer_id, volume, pan, mute, solo } => {
+                    if let Some(layer) = self.get_cue_mut(bank_id, cue_id).and_then(|c| c.get_layer_mut(layer_id)) {
+                        layer.volume = volume.max(0.0);
+                        layer.pan = pan.clamp(-1.0, 1.0);
+                        layer.mute = mute;
+                        layer.solo = solo;
+                    }
+                    needs_session_update = true;
                 }
                 EngineMessage::AddElementToCue { bank_id, cue_id, layer_id, element_type, name, start_time_samples, duration_samples } => {
-                    if let Some(bank) = self.session.get_bank_mut(bank_id) {
-                        if let Some(cue) = bank.cues.get_mut(&cue_id) {
-                            let new_element_id = cue.next_element_id();
-                            if let Some(layer) = cue.layers.iter_mut().find(|l| l.id == layer_id) {
-                                layer.elements.push(crate::element::Element::new(
-                                    new_element_id,
-                                    layer_id,
-                                    element_type,
-                                    name,
-                                    start_time_samples,
-                                    duration_samples,
-                                ));
-                            }
+                    if let Some(cue) = self.get_cue_mut(bank_id, cue_id) {
+                        let new_element_id = cue.next_element_id();
+                        if let Some(layer) = cue.layers.iter_mut().find(|l| l.id == layer_id) {
+                            layer.elements.push(Element::new(
+                                new_element_id,
+                                layer_id,
+                                element_type,
+                                name,
+                                start_time_samples,
+                                duration_samples,
+                            ));
                         }
                     }
-                    self.send_session_update();
+                    needs_session_update = true;
                 }
-                EngineMessage::LoadSound { element_id, asset_id, element_offset_samples } => {
-                    // Load outside of cue borrow to avoid double mutable borrow
-                    let loaded = self.asset_manager.get_or_load(&asset_id);
-                    if let Ok(shared_data) = loaded {
-                        if let Some(cue) = self.get_current_cue() {
-                            let source_rate = shared_data.source.get_format().sample_rate;
-                            let target_rate = cue.sample_rate;
-                            let source_channels = shared_data.source.get_format().channels as usize;
-                            let resampler = SincFixedIn::<f32>::new(
-                                target_rate as f64 / source_rate as f64,
-                                2.0,
-                                SincInterpolationParameters {
-                                    sinc_len: 256,
-                                    f_cutoff: 0.95,
-                                    interpolation: SincInterpolationType::Linear,
-                                    oversampling_factor: 256,
-                                    window: rubato::WindowFunction::BlackmanHarris2,
-                                },
-                                1024,
-                                source_channels,
-                            ).unwrap();
-                            let new_id = cue.next_clip_id();
-                            for layer in cue.layers.iter_mut() {
-                                if let Some(element) = layer.elements.iter_mut().find(|e| e.id == element_id) {
-                                    element.add_clip(SoundClip { id: new_id, element_id, asset_id: asset_id.clone(), shared_data: shared_data.clone(), element_offset_samples, resampler, resampled_buffer: Vec::new(), input_frames_consumed: 0, output_frames_consumed: 0 });
-                                    break;
-                                }
-                            }
-                            needs_clip_update = true;
+                EngineMessage::AddClip { bank_id, cue_id, element_id, mut clip } => {
+                    if let Some(cue) = self.get_cue_mut(bank_id, cue_id) {
+                        let playhead = cue.playhead;
+                        clip.id = cue.next_clip_id();
+                        clip.element_id = element_id;
+                        if let Some(element) = cue.layers.iter_mut().flat_map(|l| l.elements.iter_mut()).find(|e| e.id == element_id) {
+                            let start = element.start_time_samples + clip.element_offset_samples;
+                            clip.retime(playhead, start);
+                            element.add_clip(*clip);
                         }
-                    } else if let Err(e) = loaded { eprintln!("Error loading sound: {}", e); }
+                    }
+                    needs_session_update = true;
                 }
                 EngineMessage::MoveClip { clip_id, new_element_offset_samples, new_element_id } => {
                     if let Some(cue) = self.get_current_cue() {
-                        let mut clip_to_move = None;
-                        for layer in cue.layers.iter_mut() {
-                            for element in layer.elements.iter_mut() {
-                                if let Some(index) = element.clips.iter().position(|c| c.id == clip_id) {
-                                    clip_to_move = Some(element.clips.remove(index));
-                                    break;
-                                }
-                            }
-                            if clip_to_move.is_some() { break; }
-                        }
+                        let playhead = cue.playhead;
+                        let clip_to_move = cue
+                            .layers
+                            .iter_mut()
+                            .flat_map(|l| l.elements.iter_mut())
+                            .find_map(|e| e.clips.iter().position(|c| c.id == clip_id).map(|i| e.clips.remove(i)));
                         if let Some(mut clip) = clip_to_move {
-                            for layer in cue.layers.iter_mut() {
-                                if let Some(el) = layer.elements.iter_mut().find(|e| e.id == new_element_id) {
-                                    clip.element_offset_samples = new_element_offset_samples;
-                                    clip.element_id = new_element_id;
-                                    el.clips.push(clip);
-                                    break;
-                                }
+                            let old_element_id = clip.element_id;
+                            let target_id = if cue.layers.iter().any(|l| l.elements.iter().any(|e| e.id == new_element_id)) {
+                                clip.element_offset_samples = new_element_offset_samples;
+                                new_element_id
+                            } else {
+                                old_element_id // target vanished: put the clip back where it was
+                            };
+                            if let Some(el) = cue.layers.iter_mut().flat_map(|l| l.elements.iter_mut()).find(|e| e.id == target_id) {
+                                clip.element_id = target_id;
+                                clip.retime(playhead, el.start_time_samples + clip.element_offset_samples);
+                                el.clips.push(clip);
                             }
                         }
-                        needs_clip_update = true;
                     }
+                    needs_session_update = true;
                 }
                 EngineMessage::Seek(position) => {
-                    // Perform seek in its own scope to release mutable borrow before pushing event
-                    let new_playhead = if let Some(cue) = self.get_current_cue() {
+                    let new_playhead = self.get_current_cue().map(|cue| {
                         cue.seek(position);
+                        let sr = cue.sample_rate;
                         for layer in cue.layers.iter_mut() {
                             for element in layer.elements.iter_mut() {
-                                for clip in element.clips.iter_mut() {
-                                    clip.output_frames_consumed = 0;
-                                    clip.resampled_buffer.iter_mut().for_each(|ch| ch.clear());
-                                    let source_rate = clip.shared_data.source.get_format().sample_rate;
-                                    let target_rate = cue.sample_rate;
-                                    let ratio = target_rate as f64 / source_rate as f64;
-                                    let clip_input_len = clip.shared_data.resampler_input.get(0).map_or(0, |ch| ch.len());
-                                    let clip_absolute_start = element.start_time_samples + clip.element_offset_samples;
-                                    if position < clip_absolute_start { clip.input_frames_consumed = 0; }
-                                    else {
-                                        let position_within_clip_output = position - clip_absolute_start;
-                                        let position_within_clip_input = (position_within_clip_output as f64 / ratio).round() as usize;
-                                        clip.input_frames_consumed = clip_input_len.min(position_within_clip_input);
-                                    }
-                                }
+                                element.retime_clips_for_playhead(position, sr);
                             }
                         }
-                        Some(cue.playhead)
-                    } else { None };
+                        cue.playhead
+                    });
                     if let Some(ph) = new_playhead { let _ = self.sender.push(UIEvent::UpdatePlayhead(ph)); }
                 }
                 EngineMessage::DeleteClip(clip_id) => {
                     if let Some(cue) = self.get_current_cue() {
                         for layer in cue.layers.iter_mut() { for element in layer.elements.iter_mut() { element.remove_clip(clip_id); } }
-                        needs_clip_update = true;
                     }
+                    needs_session_update = true;
                 }
                 EngineMessage::DeleteElementInCue { bank_id, cue_id, element_id } => {
-                    if let Some(bank) = self.session.get_bank_mut(bank_id) { if let Some(cue) = bank.cues.get_mut(&cue_id) { for layer in cue.layers.iter_mut() { layer.elements.retain(|e| e.id != element_id); } } }
-                    self.send_session_update();
+                    if let Some(cue) = self.get_cue_mut(bank_id, cue_id) {
+                        for layer in cue.layers.iter_mut() { layer.elements.retain(|e| e.id != element_id); }
+                    }
+                    needs_session_update = true;
                 }
                 EngineMessage::DuplicateElementInCue { bank_id, cue_id, element_id } => {
-                    if let Some(bank) = self.session.get_bank_mut(bank_id) { if let Some(cue) = bank.cues.get_mut(&cue_id) {
+                    if let Some(cue) = self.get_cue_mut(bank_id, cue_id) {
                         let new_element_id = cue.next_element_id();
-                        for layer in cue.layers.iter_mut() { if let Some(element) = layer.elements.iter().find(|e| e.id == element_id) {
-                            let new_element = crate::element::Element {
-                                id: new_element_id,
-                                layer_id: element.layer_id,
-                                element_type: element.element_type,
-                                name: format!("{} Copy", element.name),
-                                clips: Vec::new(),
-                                start_time_samples: element.start_time_samples,
-                                duration_samples: element.duration_samples,
-                                current_index: 0,
-                                last_playhead: 0,
-                                loop_count: 0,
-                                clip_weights: Vec::new(),
-                                last_random_index: None,
-                                active_mix: [(0,0.0);4],
-                                active_mix_len: 0,
-                                compiled_conditional: None,
-                            };
-                            layer.elements.push(new_element);
-                            break;
-                        }}
-                    }}
-                    self.send_session_update();
+                        for layer in cue.layers.iter_mut() {
+                            if let Some(element) = layer.elements.iter().find(|e| e.id == element_id) {
+                                // Clips are not copied (they own resampler state); see project docs.
+                                let copy = element.duplicate_without_clips(new_element_id, format!("{} Copy", element.name));
+                                layer.elements.push(copy);
+                                break;
+                            }
+                        }
+                    }
+                    needs_session_update = true;
                 }
                 EngineMessage::MoveElementInCue { bank_id, cue_id, element_id, new_layer_id, new_start_time_samples, new_duration_samples } => {
-                    if let Some(bank) = self.session.get_bank_mut(bank_id) { if let Some(cue) = bank.cues.get_mut(&cue_id) {
-                        let mut element_to_move = None;
-                        for layer in cue.layers.iter_mut() { if let Some(pos) = layer.elements.iter().position(|e| e.id == element_id) { element_to_move = Some(layer.elements.remove(pos)); break; } }
-                        if let Some(mut element) = element_to_move { element.layer_id = new_layer_id; element.start_time_samples = new_start_time_samples; element.duration_samples = new_duration_samples; if let Some(target) = cue.layers.iter_mut().find(|l| l.id == new_layer_id) { target.elements.push(element); } }
-                    }}
-                    self.send_session_update();
+                    if let Some(cue) = self.get_cue_mut(bank_id, cue_id) {
+                        let playhead = cue.playhead;
+                        let sr = cue.sample_rate;
+                        let mut found = None;
+                        for layer in cue.layers.iter_mut() {
+                            if let Some(pos) = layer.elements.iter().position(|e| e.id == element_id) {
+                                found = Some((layer.id, layer.elements.remove(pos)));
+                                break;
+                            }
+                        }
+                        if let Some((old_layer_id, mut element)) = found {
+                            let target_layer_id = if cue.layers.iter().any(|l| l.id == new_layer_id) { new_layer_id } else { old_layer_id };
+                            element.layer_id = target_layer_id;
+                            element.start_time_samples = new_start_time_samples;
+                            element.duration_samples = new_duration_samples;
+                            element.retime_clips_for_playhead(playhead, sr);
+                            if let Some(target) = cue.layers.iter_mut().find(|l| l.id == target_layer_id) {
+                                target.elements.push(element);
+                            }
+                        }
+                    }
+                    needs_session_update = true;
                 }
                 EngineMessage::SetElementTypeInCue { bank_id, cue_id, element_id, element_type } => {
-                    if let Some(bank) = self.session.get_bank_mut(bank_id) { if let Some(cue) = bank.cues.get_mut(&cue_id) { for layer in cue.layers.iter_mut() { if let Some(element) = layer.elements.iter_mut().find(|e| e.id == element_id) { element.element_type = element_type; break; } } } }
-                    self.send_session_update();
+                    if let Some(cue) = self.get_cue_mut(bank_id, cue_id) {
+                        if let Some(element) = cue.layers.iter_mut().flat_map(|l| l.elements.iter_mut()).find(|e| e.id == element_id) {
+                            element.element_type = element_type;
+                        }
+                    }
+                    needs_session_update = true;
                 }
                 EngineMessage::CreateBank { name, load_priority } => {
-                    let bank_id = self.session.banks.len() as u64;
-                    let bank = crate::Bank::new(bank_id, name, load_priority);
-                    self.session.add_bank(bank);
-                    self.send_session_update();
+                    let bank_id = self.session.allocate_bank_id();
+                    self.session.add_bank(crate::Bank::new(bank_id, name, load_priority));
+                    needs_session_update = true;
                 }
-                EngineMessage::LoadBank(bank_id) => { if self.session.load_bank(bank_id).is_ok() { let _ = self.sender.push(UIEvent::BankLoaded(bank_id)); self.send_session_update(); } }
-                EngineMessage::UnloadBank(bank_id) => { if self.session.unload_bank(bank_id).is_ok() { let _ = self.sender.push(UIEvent::BankUnloaded(bank_id)); self.send_session_update(); } }
-                EngineMessage::DeleteBank(bank_id) => { if self.session.remove_bank(bank_id).is_ok() { self.send_session_update(); } }
-                EngineMessage::RenameBank { bank_id, new_name } => { if let Some(bank) = self.session.get_bank_mut(bank_id) { bank.name = new_name; self.send_session_update(); } }
-                EngineMessage::CreateCue { bank_id, name } => {
-                    let sample_rate = self.session.global_settings.sample_rate; // copy to avoid borrow conflict
-                    if let Some(bank) = self.session.get_bank_mut(bank_id) {
-                        let cue_id = bank.cues.len() as u64;
-                        let cue = crate::Cue::new(cue_id, name, sample_rate);
-                        bank.add_cue(cue);
-                        self.send_session_update();
+                EngineMessage::LoadBank(bank_id) => {
+                    if self.session.load_bank(bank_id).is_ok() {
+                        let _ = self.sender.push(UIEvent::BankLoaded(bank_id));
+                        needs_session_update = true;
                     }
                 }
-                EngineMessage::SelectCue { bank_id, cue_id } => { self.current_cue_id = Some((bank_id, cue_id)); self.send_session_update(); }
-                EngineMessage::DeleteCue { bank_id, cue_id } => { if let Some(bank) = self.session.get_bank_mut(bank_id) { bank.remove_cue(cue_id); self.send_session_update(); } }
+                EngineMessage::UnloadBank(bank_id) => {
+                    if self.session.unload_bank(bank_id).is_ok() {
+                        let _ = self.sender.push(UIEvent::BankUnloaded(bank_id));
+                        needs_session_update = true;
+                    }
+                }
+                EngineMessage::DeleteBank(bank_id) => {
+                    if self.session.remove_bank(bank_id).is_ok() {
+                        if matches!(self.current_cue_id, Some((b, _)) if b == bank_id) {
+                            self.current_cue_id = None;
+                            self.is_playing = false;
+                        }
+                        needs_session_update = true;
+                    }
+                }
+                EngineMessage::RenameBank { bank_id, new_name } => {
+                    if let Some(bank) = self.session.get_bank_mut(bank_id) { bank.name = new_name; }
+                    needs_session_update = true;
+                }
+                EngineMessage::CreateCue { bank_id, name } => {
+                    let sample_rate = self.session.global_settings.sample_rate;
+                    if let Some(bank) = self.session.get_bank_mut(bank_id) {
+                        let cue_id = bank.allocate_cue_id();
+                        bank.add_cue(crate::Cue::new(cue_id, name, sample_rate));
+                    }
+                    needs_session_update = true;
+                }
+                EngineMessage::SelectCue { bank_id, cue_id } => {
+                    if self.current_cue_id != Some((bank_id, cue_id)) {
+                        // Leave the previous cue stopped so it restarts cleanly when reselected.
+                        if let Some(cue) = self.get_current_cue() { cue.stop(); }
+                        self.is_playing = false;
+                        self.current_cue_id = Some((bank_id, cue_id));
+                        let _ = self.sender.push(UIEvent::UpdatePlayhead(0));
+                    }
+                    needs_session_update = true;
+                }
+                EngineMessage::DeleteCue { bank_id, cue_id } => {
+                    if let Some(bank) = self.session.get_bank_mut(bank_id) { bank.remove_cue(cue_id); }
+                    if self.current_cue_id == Some((bank_id, cue_id)) {
+                        self.current_cue_id = None;
+                        self.is_playing = false;
+                    }
+                    needs_session_update = true;
+                }
                 EngineMessage::SetLoopEnabled { enabled } => { if let Some(cue) = self.get_current_cue() { cue.loop_enabled = enabled; } }
                 EngineMessage::SetLoopRange { start, end } => {
                     if let Some(cue) = self.get_current_cue() {
@@ -436,155 +419,149 @@ impl AudioEngine {
                     }
                 }
                 EngineMessage::SaveProject { path } => {
-                    self.session.project_path = Some(path.clone());
-                    self.send_session_update();
+                    self.session.project_path = Some(path);
+                    needs_session_update = true;
                 }
-                EngineMessage::LoadProject { path } => {
-                    if let Err(e) = self.load_project_file(path.clone()) { eprintln!("Load project failed: {e}"); } else { self.send_session_update(); }
+                EngineMessage::ReplaceSession { session, active_cue } => {
+                    let old = std::mem::replace(&mut self.session, *session);
+                    self.retire(old);
+                    self.current_cue_id = active_cue;
+                    self.is_playing = false;
+                    let _ = self.sender.push(UIEvent::UpdatePlayhead(0));
+                    needs_session_update = true;
                 }
                 EngineMessage::NewProject { name, sample_rate } => {
                     let sr = sample_rate.unwrap_or(self.session.global_settings.sample_rate);
-                    self.session = Session::new(name);
-                    self.session.global_settings.sample_rate = sr;
-                    // Empty default bank + cue like initial state
-                    let mut default_bank = crate::Bank::new(0, "Default Bank".to_string(), crate::LoadPriority::Essential);
-                    let default_cue = crate::Cue::new(0, "Default Cue".to_string(), sr);
-                    default_bank.add_cue(default_cue);
-                    self.session.add_bank(default_bank);
-                    let _ = self.session.load_bank(0);
-                    self.current_cue_id = Some((0,0));
-                    self.send_session_update();
+                    let old = std::mem::replace(&mut self.session, Self::default_session(name, sr));
+                    self.retire(old);
+                    self.current_cue_id = Some((0, 0));
+                    self.is_playing = false;
+                    let _ = self.sender.push(UIEvent::UpdatePlayhead(0));
+                    needs_session_update = true;
                 }
             }
         }
+        if needs_session_update { self.send_session_update(); }
+    }
 
-        if needs_clip_update { self.send_clips_update(); }
+    /// Hand a session back to the UI side to be freed off the audio thread.
+    fn retire(&mut self, session: Session) {
+        // If the garbage queue is full we have no choice but to drop it here.
+        let _ = self.garbage.push(Garbage::Session(Box::new(session)));
+    }
 
-        for s in data.iter_mut() { *s = 0.0; }
-        if !self.is_playing { let _ = self.sender.push(UIEvent::VolumeUpdate { master: 0.0, clips: HashMap::new(), elements: HashMap::new(), layers: HashMap::new() }); return; }
+    /// Render `frames` frames of stereo audio into `self.mix`.
+    fn render(&mut self, frames: usize) {
+        self.handle_messages();
 
-        let output_channels = 2;
-        let frames_to_process = data.len() / output_channels;
-        let (cue_playhead, cue_sr) = if let Some(cue) = self.get_current_cue() { (cue.playhead, cue.sample_rate) } else { (0, self.session.global_settings.sample_rate) };
-        let block_start_time = cue_playhead;
-        let block_end_time = block_start_time + frames_to_process as u64;
+        if self.mix.len() < frames * MIX_CHANNELS {
+            // Only happens if the device hands us an unusually large block.
+            self.mix.resize(frames * MIX_CHANNELS, 0.0);
+        }
+        let mix_len = frames * MIX_CHANNELS;
+        self.mix[..mix_len].fill(0.0);
+
+        if !self.is_playing {
+            let _ = self.sender.push(UIEvent::VolumeUpdate { master: 0.0, clips: HashMap::new(), elements: HashMap::new(), layers: HashMap::new() });
+            return;
+        }
 
         let mut clip_volumes = HashMap::new();
         let mut element_volumes = HashMap::new();
         let mut layer_volumes = HashMap::new();
 
-        if let Some(cue) = self.get_current_cue() {
-            for layer in cue.layers.iter_mut() {
-                let mut layer_sum_sq = 0.0;
-                let mut layer_samples_count = 0;
-                for element in layer.elements.iter_mut() {
-                    let mut element_sum_sq = 0.0;
-                    let mut element_samples_count = 0;
-                    let mix_len = element.prepare_mix_set(cue.playhead) as usize;
-                    for mi in 0..mix_len {
-                        let (clip_index_u16, weight) = element.active_mix[mi];
-                        let clip_index = clip_index_u16 as usize;
-                        if clip_index >= element.clips.len() { continue; }
-                        let clip = &mut element.clips[clip_index];
-                        let mut clip_sum_sq = 0.0; let mut clip_samples_count = 0;
-                        let clip_input_len = clip.shared_data.resampler_input.get(0).map_or(0, |ch| ch.len());
-                        if clip.input_frames_consumed >= clip_input_len && clip.resampled_buffer.is_empty() { continue; }
-                        let ratio = clip.shared_data.source.get_format().sample_rate as f64 / cue_sr as f64;
-                        let clip_output_len = (clip_input_len as f64 / ratio).ceil() as u64;
-                        let clip_start_time = element.start_time_samples + clip.element_offset_samples;
-                        let clip_end_time = clip_start_time + clip_output_len;
-                        if clip_start_time >= block_end_time || clip_end_time <= block_start_time { continue; }
-                        let max_frames = clip.resampler.output_frames_max();
-                        let mut temp_resampler_output = vec![vec![0.0; max_frames]; output_channels];
-                        let offset_in_block = if clip_start_time > block_start_time { (clip_start_time - block_start_time) as usize } else { 0 };
-                        let frames_to_generate = frames_to_process - offset_in_block; if frames_to_generate == 0 { continue; }
-                        let mut frames_mixed = 0;
-                        let buffered_frames = if clip.resampled_buffer.is_empty() { 0 } else { clip.resampled_buffer[0].len() };
-                        if buffered_frames > 0 {
-                            let frames_to_copy = (buffered_frames - clip.output_frames_consumed).min(frames_to_generate);
-                            for i in 0..frames_to_copy { for ch in 0..output_channels { let sc = if clip.resampled_buffer.len()==1 {0} else {ch}; let mut sample = clip.resampled_buffer[sc][clip.output_frames_consumed + i]; if mix_len>1 { sample *= weight; } data[(offset_in_block + i)*output_channels + ch] += sample; clip_sum_sq += sample*sample; } }
-                            clip_samples_count += frames_to_copy * output_channels; frames_mixed += frames_to_copy; clip.output_frames_consumed += frames_to_copy; if clip.output_frames_consumed == buffered_frames { clip.resampled_buffer.iter_mut().for_each(|c| c.clear()); clip.output_frames_consumed = 0; }
-                        }
-                        if frames_mixed < frames_to_generate {
-                            let input_slices: Vec<&[f32]> = clip.shared_data.resampler_input.iter().map(|ch| if clip.input_frames_consumed < ch.len() { &ch[clip.input_frames_consumed..] } else { &[] }).collect();
-                            let frames_available = input_slices.get(0).map_or(0, |s| s.len());
-                            let frames_needed = clip.resampler.input_frames_next();
-                            if frames_available >= frames_needed {
-                                let (input_consumed, output_written) = clip.resampler.process_into_buffer(&input_slices, &mut temp_resampler_output, None).unwrap();
-                                clip.input_frames_consumed += input_consumed;
-                                if output_written > 0 {
-                                    let frames_to_copy_now = (frames_to_generate - frames_mixed).min(output_written);
-                                    for i in 0..frames_to_copy_now { for ch in 0..output_channels { let sc = if temp_resampler_output.len()==1 {0} else {ch}; let mut sample = temp_resampler_output[sc][i]; if mix_len>1 { sample *= weight; } data[(offset_in_block + frames_mixed + i)*output_channels + ch] += sample; clip_sum_sq += sample*sample; } }
-                                    clip_samples_count += frames_to_copy_now * output_channels;
-                                    if output_written > frames_to_copy_now {
-                                        let leftover = output_written - frames_to_copy_now;
-                                        if clip.resampled_buffer.is_empty() { clip.resampled_buffer = vec![Vec::with_capacity(leftover); output_channels]; }
-                                        for ch in 0..output_channels { let sc = if temp_resampler_output.len()==1 {0} else {ch}; clip.resampled_buffer[ch].extend_from_slice(&temp_resampler_output[sc][frames_to_copy_now..output_written]); }
-                                    }
-                                }
-                            }
-                        }
-                        if clip_samples_count > 0 { let rms = (clip_sum_sq / clip_samples_count as f32).sqrt(); clip_volumes.insert(clip.id, rms); element_sum_sq += clip_sum_sq; element_samples_count += clip_samples_count; }
+        let Some((bank_id, cue_id)) = self.current_cue_id else { return; };
+        let Some(cue) = self.session.get_bank_mut(bank_id).and_then(|b| b.get_cue_mut(cue_id)) else { return; };
+        let mix = &mut self.mix[..mix_len];
+
+        let block_start = cue.playhead;
+        let block_end = block_start + frames as u64;
+        let any_solo = cue.layers.iter().any(|l| l.solo);
+
+        for layer in cue.layers.iter_mut() {
+            let layer_gains = if layer.is_audible(any_solo) {
+                let (l, r) = layer.apply_pan(1.0, 1.0);
+                [l, r]
+            } else {
+                [0.0, 0.0]
+            };
+            let mut layer_sum_sq = 0.0;
+            let mut layer_samples = 0usize;
+            for element in layer.elements.iter_mut() {
+                // Evaluate at the element start if it begins inside this block, so the
+                // first partial block of the element is not skipped.
+                let eval_at = if element.start_time_samples >= block_end { block_start } else { block_start.max(element.start_time_samples) };
+                let active = element.prepare_mix_set(eval_at) as usize;
+                let element_end = element.start_time_samples + element.duration_samples;
+                let mut element_sum_sq = 0.0;
+                let mut element_samples = 0usize;
+                for mi in 0..active {
+                    let (clip_index, weight) = element.active_mix[mi];
+                    let element_start = element.start_time_samples;
+                    let Some(clip) = element.clips.get_mut(clip_index as usize) else { continue; };
+                    if clip.is_finished() { continue; }
+                    let clip_start = element_start + clip.element_offset_samples;
+                    let clip_end = (clip_start + clip.output_len()).min(element_end);
+                    if clip_start >= block_end || clip_end <= block_start { continue; }
+                    let from = clip_start.max(block_start);
+                    let to = clip_end.min(block_end);
+                    let offset = (from - block_start) as usize;
+                    let n = (to - from) as usize;
+                    let gains = [layer_gains[0] * weight, layer_gains[1] * weight];
+                    let sum_sq = clip.render_into(&mut mix[offset * MIX_CHANNELS..], n, gains);
+                    let count = n * MIX_CHANNELS;
+                    if count > 0 {
+                        clip_volumes.insert(clip.id, (sum_sq / count as f32).sqrt());
+                        element_sum_sq += sum_sq;
+                        element_samples += count;
                     }
-                    if element_samples_count > 0 { let rms = (element_sum_sq / element_samples_count as f32).sqrt(); element_volumes.insert(element.id, rms); layer_sum_sq += element_sum_sq; layer_samples_count += element_samples_count; }
                 }
-                if layer_samples_count > 0 { let rms = (layer_sum_sq / layer_samples_count as f32).sqrt(); layer_volumes.insert(layer.id, rms); }
+                if element_samples > 0 {
+                    element_volumes.insert(element.id, (element_sum_sq / element_samples as f32).sqrt());
+                    layer_sum_sq += element_sum_sq;
+                    layer_samples += element_samples;
+                }
+            }
+            if layer_samples > 0 {
+                layer_volumes.insert(layer.id, (layer_sum_sq / layer_samples as f32).sqrt());
             }
         }
 
-        let master_sum_sq: f32 = data.iter().map(|s| s*s).sum();
-        let master_rms = (master_sum_sq / data.len() as f32).sqrt();
-    let (loop_enabled, loop_start, loop_end) = if let Some(cue) = self.get_current_cue() { (cue.loop_enabled, cue.loop_start, cue.loop_end) } else { (false,0,0) };
-    let updated_playhead = if let Some(cue) = self.get_current_cue() {
-        cue.playhead += frames_to_process as u64;
-        if loop_enabled && loop_end > loop_start && cue.playhead >= loop_end {
-            let span = loop_end - loop_start;
-            let overshoot = cue.playhead - loop_end;
-            cue.playhead = loop_start + overshoot.min(span - 1);
-            let wrapped_playhead = cue.playhead;
-            let cue_sr_now = cue.sample_rate;
+        let master_sum_sq: f32 = mix.iter().map(|s| s * s).sum();
+        let master_rms = if mix_len > 0 { (master_sum_sq / mix_len as f32).sqrt() } else { 0.0 };
+
+        cue.playhead += frames as u64;
+        if cue.loop_enabled && cue.loop_end > cue.loop_start && cue.playhead >= cue.loop_end {
+            let span = cue.loop_end - cue.loop_start;
+            let overshoot = cue.playhead - cue.loop_end;
+            cue.playhead = cue.loop_start + overshoot.min(span - 1);
+            let wrapped = cue.playhead;
+            let sr = cue.sample_rate;
             for layer in cue.layers.iter_mut() {
                 for element in layer.elements.iter_mut() {
-                    element.reset_to_position(wrapped_playhead);
-                    element.retime_clips_for_playhead(wrapped_playhead, cue_sr_now);
+                    element.reset_to_position(wrapped);
+                    element.begin_new_pass();
+                    element.retime_clips_for_playhead(wrapped, sr);
                 }
             }
         }
-        Some(cue.playhead)
-    } else { None };
-    if let Some(ph) = updated_playhead { let _ = self.sender.push(UIEvent::UpdatePlayhead(ph)); }
+        let playhead = cue.playhead;
+        let _ = self.sender.push(UIEvent::UpdatePlayhead(playhead));
         let _ = self.sender.push(UIEvent::VolumeUpdate { master: master_rms, clips: clip_volumes, elements: element_volumes, layers: layer_volumes });
-    }
-
-    fn send_clips_update(&mut self) {
-        if let Some(cue) = self.get_current_cue() {
-            let layers_info: Vec<LayerInfo> = cue.layers.iter().map(|layer| {
-                let elements_info = layer.elements.iter().map(|element| {
-                    let clips_info = element.clips.iter().map(|clip| {
-                        let clip_input_len = clip.shared_data.resampler_input.get(0).map_or(0, |ch| ch.len());
-                        let ratio = clip.shared_data.source.get_format().sample_rate as f64 / cue.sample_rate as f64;
-                        let clip_output_len = (clip_input_len as f64 / ratio).ceil() as u64;
-                        ClipInfo { id: clip.id, element_id: clip.element_id, asset_id: clip.asset_id.clone(), name: clip.shared_data.source.get_name().to_string(), element_offset_samples: clip.element_offset_samples, length_samples: clip_output_len }
-                    }).collect();
-                    ElementInfo { id: element.id, layer_id: element.layer_id, element_type: element.element_type, name: element.name.clone(), clips: clips_info, start_time_samples: element.start_time_samples, duration_samples: element.duration_samples }
-                }).collect();
-                LayerInfo { id: layer.id, name: layer.name.clone(), elements: elements_info, volume: layer.volume, pan: layer.pan, mute: layer.mute, solo: layer.solo }
-            }).collect();
-            let _ = self.sender.push(UIEvent::CueUpdated(layers_info));
-        }
     }
 }
 
-#[derive(Debug)]
 pub enum EngineMessage {
     Play,
     Pause,
     Stop,
     AddLayerToCue { bank_id: BankId, cue_id: CueId },
+    SetLayerMix { bank_id: BankId, cue_id: CueId, layer_id: u64, volume: f32, pan: f32, mute: bool, solo: bool },
     AddElementToCue { bank_id: BankId, cue_id: CueId, layer_id: u64, element_type: ElementType, name: String, start_time_samples: u64, duration_samples: u64 },
     MoveElementInCue { bank_id: BankId, cue_id: CueId, element_id: u64, new_layer_id: u64, new_start_time_samples: u64, new_duration_samples: u64 },
     SetElementTypeInCue { bank_id: BankId, cue_id: CueId, element_id: u64, element_type: ElementType },
-    LoadSound { element_id: u64, asset_id: String, element_offset_samples: u64 },
+    /// Add a prebuilt clip (see `AudioEngineHandle::load_clip`). The engine assigns its ID.
+    AddClip { bank_id: BankId, cue_id: CueId, element_id: u64, clip: Box<SoundClip> },
     MoveClip { clip_id: u64, new_element_offset_samples: u64, new_element_id: u64 },
     Seek(u64),
     DeleteClip(u64),
@@ -600,7 +577,285 @@ pub enum EngineMessage {
     DeleteCue { bank_id: BankId, cue_id: CueId },
     SetLoopEnabled { enabled: bool },
     SetLoopRange { start: u64, end: u64 },
+    /// Record where the project was saved.
     SaveProject { path: std::path::PathBuf },
-    LoadProject { path: std::path::PathBuf },
+    /// Swap in a fully built session (e.g. a loaded project). Built off the audio thread.
+    ReplaceSession { session: Box<Session>, active_cue: Option<(BankId, CueId)> },
     NewProject { name: String, sample_rate: Option<u32> },
+}
+
+impl std::fmt::Debug for EngineMessage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            EngineMessage::AddClip { bank_id, cue_id, element_id, clip } => f
+                .debug_struct("AddClip")
+                .field("bank_id", bank_id)
+                .field("cue_id", cue_id)
+                .field("element_id", element_id)
+                .field("asset_id", &clip.asset_id)
+                .finish(),
+            EngineMessage::ReplaceSession { session, active_cue } => f
+                .debug_struct("ReplaceSession")
+                .field("session", &session.name)
+                .field("active_cue", active_cue)
+                .finish(),
+            EngineMessage::Play => f.write_str("Play"),
+            EngineMessage::Pause => f.write_str("Pause"),
+            EngineMessage::Stop => f.write_str("Stop"),
+            _ => f.write_str("EngineMessage"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::asset_manager::SharedClipData;
+    use crate::sound::{SoundFormat, SoundSource};
+    use ringbuf::HeapRb;
+    use std::sync::Arc;
+
+    const SR: u32 = 48_000;
+    const BLOCK: usize = 512;
+
+    struct Rig {
+        engine: AudioEngine,
+        tx: HeapProducer<EngineMessage>,
+        rx: HeapConsumer<UIEvent>,
+        _garbage: HeapConsumer<Garbage>,
+    }
+
+    impl Rig {
+        fn new() -> Self {
+            let (tx, erx) = HeapRb::<EngineMessage>::new(1024).split();
+            let (etx, rx) = HeapRb::<UIEvent>::new(1 << 16).split();
+            let (gtx, grx) = HeapRb::<Garbage>::new(16).split();
+            Self { engine: AudioEngine::new(erx, etx, gtx, SR, 2), tx, rx, _garbage: grx }
+        }
+        fn send(&mut self, m: EngineMessage) { assert!(self.tx.push(m).is_ok()); }
+        /// Render one block; returns interleaved stereo output.
+        fn block(&mut self) -> Vec<f32> {
+            let mut buf = vec![0.0f32; BLOCK * 2];
+            self.engine.process_block(&mut buf);
+            buf
+        }
+        fn last_session(&mut self) -> Option<SessionInfo> {
+            let mut last = None;
+            while let Some(ev) = self.rx.pop() { if let UIEvent::SessionUpdated(s) = ev { last = Some(s); } }
+            last
+        }
+        fn cue(&mut self) -> &mut crate::Cue { self.engine.get_current_cue().unwrap() }
+        /// Layer 0 with one element spanning `[start, start+dur)`.
+        fn with_element(mut self, element_type: ElementType, start: u64, dur: u64) -> Self {
+            self.send(EngineMessage::AddLayerToCue { bank_id: 0, cue_id: 0 });
+            self.send(EngineMessage::AddElementToCue { bank_id: 0, cue_id: 0, layer_id: 0, element_type, name: "e".into(), start_time_samples: start, duration_samples: dur });
+            self.block();
+            self
+        }
+        fn add_clip(&mut self, element_id: u64, channels: usize, frames: usize, value: f32) {
+            self.send(EngineMessage::AddClip { bank_id: 0, cue_id: 0, element_id, clip: Box::new(dc_clip(channels, frames, value)) });
+        }
+    }
+
+    /// A clip holding a constant (DC) signal, resampled 1:1.
+    fn dc_clip(channels: usize, frames: usize, value: f32) -> SoundClip {
+        let format = SoundFormat { sample_rate: SR, channels: channels as u16, bits_per_sample: 32 };
+        let source = SoundSource::new("dc.wav".into(), format, true, "dc.wav".into(), frames as u64, vec![]);
+        let shared = Arc::new(SharedClipData { source, resampler_input: vec![vec![value; frames]; channels] });
+        SoundClip::new(0, 0, "dc.wav".into(), shared, 0, SR).unwrap()
+    }
+
+    fn peak(buf: &[f32]) -> f32 { buf.iter().fold(0.0, |a, b| a.max(b.abs())) }
+
+    #[test]
+    fn mono_clip_plays_on_both_channels() {
+        let mut rig = Rig::new().with_element(ElementType::Sequential, 0, SR as u64);
+        rig.add_clip(0, 1, SR as usize, 0.5);
+        rig.send(EngineMessage::Play);
+        let mut out = Vec::new();
+        for _ in 0..8 { out.extend(rig.block()); }
+        let left: Vec<f32> = out.iter().step_by(2).copied().collect();
+        let right: Vec<f32> = out.iter().skip(1).step_by(2).copied().collect();
+        assert!(peak(&left) > 0.4 && peak(&right) > 0.4, "mono source should reach both channels");
+    }
+
+    #[test]
+    fn add_clip_publishes_session_update() {
+        let mut rig = Rig::new().with_element(ElementType::Sequential, 0, SR as u64);
+        rig.last_session();
+        rig.add_clip(0, 2, 1000, 0.5);
+        rig.block();
+        let session = rig.last_session().expect("SessionUpdated after AddClip");
+        let clip = &session.banks[0].cue_infos[0].layers[0].elements[0].clips[0];
+        assert_eq!(clip.length_samples, 1000);
+        assert_eq!(session.active_cue, Some((0, 0)));
+    }
+
+    #[test]
+    fn round_robin_advances_each_cue_loop() {
+        let mut rig = Rig::new().with_element(ElementType::RoundRobin, 0, SR as u64);
+        rig.add_clip(0, 2, SR as usize, 0.25);
+        rig.add_clip(0, 2, SR as usize, 0.5);
+        rig.send(EngineMessage::SetLoopEnabled { enabled: true });
+        rig.send(EngineMessage::SetLoopRange { start: 0, end: SR as u64 });
+        rig.send(EngineMessage::Play);
+        let mut passes = Vec::new();
+        for _ in 0..(SR as usize * 4 / BLOCK) {
+            rig.block();
+            let el = &rig.cue().layers[0].elements[0];
+            if passes.last() != Some(&(el.loop_count, el.current_index)) { passes.push((el.loop_count, el.current_index)); }
+        }
+        let indices: Vec<usize> = passes.iter().map(|p| p.1).collect();
+        assert!(indices.len() >= 4, "expected several passes, got {passes:?}");
+        assert_eq!(&indices[..4], &[0, 1, 0, 1]);
+    }
+
+    #[test]
+    fn sequential_restarts_after_stop() {
+        let mut rig = Rig::new().with_element(ElementType::Sequential, 0, 1024);
+        rig.add_clip(0, 2, 1024, 0.25);
+        rig.add_clip(0, 2, 1024, 0.5);
+        rig.send(EngineMessage::SetLoopEnabled { enabled: true });
+        rig.send(EngineMessage::SetLoopRange { start: 0, end: 1024 });
+        rig.send(EngineMessage::Play);
+        for _ in 0..6 { rig.block(); }
+        assert_eq!(rig.cue().layers[0].elements[0].current_index, 1);
+        rig.send(EngineMessage::Stop);
+        rig.send(EngineMessage::Play);
+        rig.block();
+        assert_eq!(rig.cue().layers[0].elements[0].current_index, 0);
+    }
+
+    #[test]
+    fn layer_mute_solo_and_volume() {
+        let mut rig = Rig::new().with_element(ElementType::Sequential, 0, SR as u64);
+        rig.add_clip(0, 2, SR as usize, 0.5);
+        rig.send(EngineMessage::Play);
+        for _ in 0..2 { rig.block(); }
+        let loud = peak(&rig.block());
+        assert!(loud > 0.4);
+
+        rig.send(EngineMessage::SetLayerMix { bank_id: 0, cue_id: 0, layer_id: 0, volume: 0.5, pan: 0.0, mute: false, solo: false });
+        let half = peak(&rig.block());
+        assert!((half - loud * 0.5).abs() < 0.02, "volume 0.5 should halve output ({loud} -> {half})");
+
+        rig.send(EngineMessage::SetLayerMix { bank_id: 0, cue_id: 0, layer_id: 0, volume: 1.0, pan: 0.0, mute: true, solo: false });
+        assert_eq!(peak(&rig.block()), 0.0, "muted layer must be silent");
+
+        // Soloing another layer silences this one.
+        rig.send(EngineMessage::SetLayerMix { bank_id: 0, cue_id: 0, layer_id: 0, volume: 1.0, pan: 0.0, mute: false, solo: false });
+        rig.send(EngineMessage::AddLayerToCue { bank_id: 0, cue_id: 0 });
+        rig.send(EngineMessage::SetLayerMix { bank_id: 0, cue_id: 0, layer_id: 1, volume: 1.0, pan: 0.0, mute: false, solo: true });
+        assert_eq!(peak(&rig.block()), 0.0, "non-soloed layer must be silent while another layer is soloed");
+    }
+
+    #[test]
+    fn hard_pan_left_silences_right() {
+        let mut rig = Rig::new().with_element(ElementType::Sequential, 0, SR as u64);
+        rig.add_clip(0, 2, SR as usize, 0.5);
+        rig.send(EngineMessage::SetLayerMix { bank_id: 0, cue_id: 0, layer_id: 0, volume: 1.0, pan: -1.0, mute: false, solo: false });
+        rig.send(EngineMessage::Play);
+        for _ in 0..2 { rig.block(); }
+        let out = rig.block();
+        let right: Vec<f32> = out.iter().skip(1).step_by(2).copied().collect();
+        assert!(peak(&out) > 0.4);
+        assert_eq!(peak(&right), 0.0);
+    }
+
+    #[test]
+    fn clip_tail_shorter_than_resampler_chunk_is_played() {
+        // 1500 frames is not a multiple of the 1024-frame resampler chunk.
+        let mut rig = Rig::new().with_element(ElementType::Sequential, 0, SR as u64);
+        rig.add_clip(0, 2, 1500, 0.5);
+        rig.send(EngineMessage::Play);
+        let mut out = Vec::new();
+        for _ in 0..6 { out.extend(rig.block()); }
+        let frame_1400 = out[1400 * 2];
+        assert!(frame_1400.abs() > 0.3, "tail of the clip should be audible, got {frame_1400}");
+    }
+
+    #[test]
+    fn clip_timing_matches_the_timeline() {
+        let mut rig = Rig::new().with_element(ElementType::Sequential, 0, SR as u64);
+        rig.add_clip(0, 2, 1500, 0.5);
+        rig.send(EngineMessage::Play);
+        let mut out = Vec::new();
+        for _ in 0..4 { out.extend(rig.block()); }
+        assert!(out[10 * 2] > 0.4, "audio starts at the clip start, got {}", out[20]);
+        assert!(out[1490 * 2] > 0.3, "the last frames are not cut off, got {}", out[1490 * 2]);
+        assert!(out[1600 * 2].abs() < 0.01, "silence after the clip ends");
+    }
+
+    #[test]
+    fn element_starting_mid_block_is_not_skipped() {
+        let mut rig = Rig::new().with_element(ElementType::Sequential, 100, SR as u64);
+        rig.add_clip(0, 2, SR as usize, 0.5);
+        rig.send(EngineMessage::Play);
+        let first = rig.block();
+        assert_eq!(peak(&first[..200]), 0.0, "nothing before the element start");
+        assert!(peak(&first) > 0.3, "element starting inside the first block should sound in that block");
+    }
+
+    #[test]
+    fn bank_and_cue_ids_are_not_reused() {
+        let mut rig = Rig::new();
+        rig.send(EngineMessage::CreateBank { name: "A".into(), load_priority: crate::LoadPriority::OnDemand }); // id 1
+        rig.send(EngineMessage::CreateBank { name: "B".into(), load_priority: crate::LoadPriority::OnDemand }); // id 2
+        rig.send(EngineMessage::DeleteBank(1));
+        rig.send(EngineMessage::CreateBank { name: "C".into(), load_priority: crate::LoadPriority::OnDemand }); // must be id 3
+        rig.send(EngineMessage::CreateCue { bank_id: 0, name: "c1".into() }); // id 1
+        rig.send(EngineMessage::DeleteCue { bank_id: 0, cue_id: 1 });
+        rig.send(EngineMessage::CreateCue { bank_id: 0, name: "c2".into() }); // must be id 2
+        rig.block();
+        let s = rig.last_session().unwrap();
+        let banks: Vec<(u64, &str)> = s.banks.iter().map(|b| (b.id, b.name.as_str())).collect();
+        assert_eq!(banks, vec![(0, "Default Bank"), (2, "B"), (3, "C")]);
+        let cues: Vec<(u64, &str)> = s.banks[0].cue_infos.iter().map(|c| (c.id, c.name.as_str())).collect();
+        assert_eq!(cues, vec![(0, "Default Cue"), (2, "c2")]);
+    }
+
+    #[test]
+    fn deleting_active_cue_clears_selection_and_stops() {
+        let mut rig = Rig::new();
+        rig.send(EngineMessage::Play);
+        rig.send(EngineMessage::DeleteCue { bank_id: 0, cue_id: 0 });
+        rig.block();
+        assert_eq!(rig.last_session().unwrap().active_cue, None);
+        assert!(!rig.engine.is_playing);
+    }
+
+    #[test]
+    fn replace_session_retires_old_session() {
+        let mut rig = Rig::new();
+        let mut session = Session::new("Loaded".into());
+        let mut bank = crate::Bank::new(5, "Loaded Bank".into(), crate::LoadPriority::Essential);
+        bank.add_cue(crate::Cue::new(7, "Loaded Cue".into(), SR));
+        session.add_bank(bank);
+        rig.send(EngineMessage::ReplaceSession { session: Box::new(session), active_cue: Some((5, 7)) });
+        rig.block();
+        let s = rig.last_session().unwrap();
+        assert_eq!(s.name, "Loaded");
+        assert_eq!(s.active_cue, Some((5, 7)));
+        assert!(matches!(rig._garbage.pop(), Some(Garbage::Session(old)) if old.name == "Default Session"));
+    }
+
+    #[test]
+    fn non_stereo_devices_are_supported() {
+        let (_tx, erx) = HeapRb::<EngineMessage>::new(16).split();
+        let (etx, _rx) = HeapRb::<UIEvent>::new(1 << 12).split();
+        let (gtx, _grx) = HeapRb::<Garbage>::new(4).split();
+        for channels in [1usize, 6] {
+            let (_tx, erx) = HeapRb::<EngineMessage>::new(16).split();
+            let (etx, _rx) = HeapRb::<UIEvent>::new(1 << 12).split();
+            let (gtx, _grx) = HeapRb::<Garbage>::new(4).split();
+            let mut engine = AudioEngine::new(erx, etx, gtx, SR, channels);
+            let mut buf = vec![1.0f32; 256 * channels];
+            engine.process_block(&mut buf);
+            assert!(buf.iter().all(|s| *s == 0.0));
+        }
+        let mut engine = AudioEngine::new(erx, etx, gtx, SR, 2);
+        let mut buf = vec![1i16; 512];
+        engine.process_block_typed(&mut buf);
+        assert!(buf.iter().all(|s| *s == 0));
+    }
 }

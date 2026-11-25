@@ -1,6 +1,6 @@
 use crate::{
     bank::{Bank, BankId, LoadPriority, BankCategory},
-    cue::{CueId, CueInfo},
+    cue::CueInfo,
 };
 
 /// Information about a bank for the DAW interface
@@ -23,7 +23,11 @@ impl From<&Bank> for BankInfo {
             id: bank.id,
             name: bank.name.clone(),
             description: bank.description.clone(),
-            cue_infos: bank.cues.values().map(CueInfo::from).collect(),
+            cue_infos: {
+                let mut cues: Vec<CueInfo> = bank.cues.values().map(CueInfo::from).collect();
+                cues.sort_by_key(|c| c.id);
+                cues
+            },
             load_priority: bank.load_priority,
             memory_budget: bank.memory_budget,
             is_loaded: bank.is_loaded,

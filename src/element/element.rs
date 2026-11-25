@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use rubato::{Resampler, SincFixedIn};
+use rubato::{Resampler, SincFixedIn, SincInterpolationParameters, SincInterpolationType, WindowFunction};
 use crate::asset_manager::{AssetId, SharedClipData};
 use serde_json::Value;
 use std::cell::Cell;
@@ -54,7 +54,20 @@ impl ElementType {
     }
 }
 
+/// Maximum number of source channels a clip may have. Bounded so the audio thread can
+/// build its per-block input slice table on the stack instead of allocating.
+pub const MAX_CLIP_CHANNELS: usize = 8;
+
+/// Number of output channels clips are rendered into (the engine mixes in stereo).
+pub const MIX_CHANNELS: usize = 2;
+
+/// Input chunk size handed to the resampler per call.
+const RESAMPLER_CHUNK_FRAMES: usize = 1024;
+
 /// A sound clip within an element, holding the sound data and its resampler.
+///
+/// Construct with [`SoundClip::new`] off the audio thread: building the sinc resampler and
+/// its buffers allocates, so the engine expects to receive fully built clips.
 pub struct SoundClip {
     pub id: u64,
     pub element_id: u64,
@@ -62,14 +75,208 @@ pub struct SoundClip {
     pub shared_data: Arc<SharedClipData>,
     /// Position of clip relative to its containing element (in samples)
     pub element_offset_samples: u64,
+    /// Linear gain applied to this clip.
+    pub gain: f32,
+    /// Sample rate the resampler converts to (the engine/cue rate).
+    pub target_sample_rate: u32,
     /// Each clip has its own resampler to convert its audio to the engine's sample rate.
     pub resampler: SincFixedIn<f32>,
-    /// A buffer to hold resampled audio that hasn't been sent to the output yet.
+    /// Resampled audio (always `MIX_CHANNELS` channels) that hasn't been sent to the output yet.
+    /// Capacity is reserved up front so refilling it never allocates.
     pub resampled_buffer: Vec<Vec<f32>>,
+    /// Scratch output for the resampler (one channel per source channel), preallocated.
+    pub scratch: Vec<Vec<f32>>,
+    /// Zero-padded input for the final partial chunk / flush (one chunk per source channel).
+    pub pad: Vec<Vec<f32>>,
     /// Keep track of how many input frames have been consumed by the resampler.
     pub input_frames_consumed: usize,
     /// Keep track of how many frames from the `resampled_buffer` have been played.
     pub output_frames_consumed: usize,
+    /// True once the resampler has been flushed after the last input frame.
+    pub flushed: bool,
+}
+
+impl SoundClip {
+    /// Build a clip that plays `shared_data` resampled to `target_sample_rate`.
+    pub fn new(
+        id: u64,
+        element_id: u64,
+        asset_id: AssetId,
+        shared_data: Arc<SharedClipData>,
+        element_offset_samples: u64,
+        target_sample_rate: u32,
+    ) -> Result<Self, String> {
+        let source_rate = shared_data.source.get_format().sample_rate;
+        let channels = shared_data.resampler_input.len();
+        if channels == 0 || channels > MAX_CLIP_CHANNELS {
+            return Err(format!("unsupported channel count {channels} (1..={MAX_CLIP_CHANNELS})"));
+        }
+        if source_rate == 0 || target_sample_rate == 0 {
+            return Err("sample rate must be non-zero".to_string());
+        }
+        let resampler = SincFixedIn::<f32>::new(
+            target_sample_rate as f64 / source_rate as f64,
+            2.0,
+            SincInterpolationParameters {
+                sinc_len: 256,
+                f_cutoff: 0.95,
+                interpolation: SincInterpolationType::Linear,
+                oversampling_factor: 256,
+                window: WindowFunction::BlackmanHarris2,
+            },
+            RESAMPLER_CHUNK_FRAMES,
+            channels,
+        )
+        .map_err(|e| e.to_string())?;
+        let max_out = resampler.output_frames_max();
+        Ok(Self {
+            id,
+            element_id,
+            asset_id,
+            shared_data,
+            element_offset_samples,
+            gain: 1.0,
+            target_sample_rate,
+            resampler,
+            resampled_buffer: vec![Vec::with_capacity(max_out); MIX_CHANNELS],
+            scratch: vec![vec![0.0; max_out]; channels],
+            pad: vec![vec![0.0; RESAMPLER_CHUNK_FRAMES]; channels],
+            input_frames_consumed: 0,
+            output_frames_consumed: 0,
+            flushed: false,
+        }
+        .rewound())
+    }
+
+    fn rewound(mut self) -> Self {
+        self.rewind();
+        self
+    }
+
+    /// Return to the start of the clip with a clean resampler state.
+    pub fn rewind(&mut self) {
+        self.input_frames_consumed = 0;
+        self.output_frames_consumed = 0;
+        self.resampled_buffer.iter_mut().for_each(|ch| ch.clear());
+        // SincFixedIn withholds its lookahead instead of delaying the output, so output
+        // frame 0 is input frame 0 and no delay compensation is needed after a reset.
+        self.resampler.reset();
+        self.flushed = false;
+    }
+
+    /// Number of source frames in the clip.
+    pub fn input_len(&self) -> usize {
+        self.shared_data.resampler_input.first().map_or(0, |ch| ch.len())
+    }
+
+    /// Length of the clip on the output timeline, in samples at `target_sample_rate`.
+    pub fn output_len(&self) -> u64 {
+        let source_rate = self.shared_data.source.get_format().sample_rate.max(1) as f64;
+        (self.input_len() as f64 * self.target_sample_rate as f64 / source_rate).ceil() as u64
+    }
+
+    /// Drop any buffered output and position the resampler input for an absolute timeline position.
+    pub fn retime(&mut self, position: u64, clip_absolute_start: u64) {
+        self.rewind();
+        self.input_frames_consumed = if position < clip_absolute_start {
+            0
+        } else {
+            let source_rate = self.shared_data.source.get_format().sample_rate as f64;
+            let ratio = self.target_sample_rate as f64 / source_rate;
+            let within_output = position - clip_absolute_start;
+            let within_input = (within_output as f64 / ratio).round() as usize;
+            self.input_len().min(within_input)
+        };
+    }
+
+    /// True once every source frame has been resampled and every buffered frame played.
+    pub fn is_finished(&self) -> bool {
+        self.input_frames_consumed >= self.input_len() && self.flushed && self.buffered_frames() == 0
+    }
+
+    fn buffered_frames(&self) -> usize {
+        self.resampled_buffer[0].len() - self.output_frames_consumed
+    }
+
+    /// Mix up to `frames` frames of this clip into the interleaved stereo buffer `out`,
+    /// scaled by `gains` (per output channel). Returns the sum of squares of what was written.
+    /// Does not allocate.
+    pub fn render_into(&mut self, out: &mut [f32], frames: usize, gains: [f32; MIX_CHANNELS]) -> f32 {
+        let mut sum_sq = 0.0f32;
+        let mut written = 0usize;
+        let gains = [gains[0] * self.gain, gains[1] * self.gain];
+        while written < frames {
+            // 1. Drain previously resampled output.
+            let available = self.buffered_frames();
+            if available > 0 {
+                let n = available.min(frames - written);
+                for i in 0..n {
+                    for ch in 0..MIX_CHANNELS {
+                        let s = self.resampled_buffer[ch][self.output_frames_consumed + i] * gains[ch];
+                        out[(written + i) * MIX_CHANNELS + ch] += s;
+                        sum_sq += s * s;
+                    }
+                }
+                written += n;
+                self.output_frames_consumed += n;
+                if self.output_frames_consumed == self.resampled_buffer[0].len() {
+                    self.resampled_buffer.iter_mut().for_each(|c| c.clear());
+                    self.output_frames_consumed = 0;
+                }
+                continue;
+            }
+
+            // 2. Resample the next chunk of input into the (now fully drained) buffer.
+            self.resampled_buffer.iter_mut().for_each(|c| c.clear());
+            self.output_frames_consumed = 0;
+            let channels = self.shared_data.resampler_input.len();
+            let start = self.input_frames_consumed;
+            let remaining = self.input_len().saturating_sub(start);
+            let needed = self.resampler.input_frames_next();
+            let result = if remaining >= needed {
+                let mut slices: [&[f32]; MAX_CLIP_CHANNELS] = [&[]; MAX_CLIP_CHANNELS];
+                for (slot, ch) in slices.iter_mut().zip(self.shared_data.resampler_input.iter()) {
+                    *slot = &ch[start..];
+                }
+                self.resampler.process_into_buffer(&slices[..channels], &mut self.scratch, None)
+            } else if remaining > 0 || !self.flushed {
+                // Final short chunk, then one chunk of silence to push out the filter's
+                // delayed tail. Pad into a preallocated buffer (rubato's helper allocates).
+                if remaining == 0 {
+                    self.flushed = true;
+                }
+                for (pad, src) in self.pad.iter_mut().zip(self.shared_data.resampler_input.iter()) {
+                    pad[..remaining].copy_from_slice(&src[start..start + remaining]);
+                    pad[remaining..needed].fill(0.0);
+                }
+                let mut slices: [&[f32]; MAX_CLIP_CHANNELS] = [&[]; MAX_CLIP_CHANNELS];
+                for (slot, pad) in slices.iter_mut().zip(self.pad.iter()) {
+                    *slot = &pad[..needed];
+                }
+                self.resampler.process_into_buffer(&slices[..channels], &mut self.scratch, None)
+            } else {
+                break;
+            };
+            let produced = match result {
+                Ok((_, produced)) => produced,
+                Err(_) => {
+                    // Never panic on the audio thread; treat the clip as finished.
+                    self.input_frames_consumed = self.input_len();
+                    self.flushed = true;
+                    break;
+                }
+            };
+            self.input_frames_consumed = (start + needed.min(remaining.max(1))).min(self.input_len());
+            if produced == 0 {
+                continue;
+            }
+            for ch in 0..MIX_CHANNELS {
+                let src = ch.min(channels - 1);
+                self.resampled_buffer[ch].extend_from_slice(&self.scratch[src][..produced]);
+            }
+        }
+        sum_sq
+    }
 }
 
 /// Represents an element containing clips with interactive behaviors.
@@ -84,14 +291,22 @@ pub struct Element {
     pub duration_samples: u64,
     // State for element playback behavior
     pub current_index: usize, // For sequential/round-robin
-    pub last_playhead: u64,   // Track last playhead position to detect loops
-    pub loop_count: u32,      // Track number of times element has looped
+    pub last_playhead: u64,   // Last playhead position the element was evaluated at
+    /// Number of times the element has been re-entered (passes) since the last reset.
+    pub loop_count: u32,
+    /// True while the playhead is inside the element during the current pass.
+    pub pass_active: bool,
+    /// True once the element has been played since the last reset.
+    pub has_played: bool,
     pub clip_weights: Vec<f32>, // Reusable buffer for weighted (crossfade) behaviors
     pub last_random_index: Option<usize>, // Avoid immediate repeats for Random
     // Fixed-size active mix set used by engine mixing loop (indices into clips + weight)
     pub active_mix: [(u16, f32); 4],
     pub active_mix_len: u8,
     pub compiled_conditional: Option<CompiledConditional>,
+    /// Behavior parameters in export/runtime JSON form (e.g. conditional rules, crossfade
+    /// curve). Kept verbatim so editors can round-trip them; see `set_behavior_params`.
+    pub behavior_params: Option<Value>,
 }
 
 impl Element {
@@ -115,12 +330,35 @@ impl Element {
             current_index: 0,
             last_playhead: 0,
             loop_count: 0,
+            pass_active: false,
+            has_played: false,
             clip_weights: Vec::new(),
             last_random_index: None,
             active_mix: [(0,0.0); 4],
             active_mix_len: 0,
             compiled_conditional: None,
+            behavior_params: None,
         }
+    }
+
+    /// Set behavior parameters (export JSON form). Conditional rules are compiled immediately;
+    /// call this off the audio thread.
+    pub fn set_behavior_params(&mut self, params: Option<Value>) {
+        self.compiled_conditional = None;
+        if let Some(p) = params.as_ref() {
+            if p.get("rules").is_some() {
+                self.compile_conditional_from_params(p);
+            }
+        }
+        self.behavior_params = params;
+    }
+
+    /// Copy of this element's structure and behavior parameters, without clips.
+    pub fn duplicate_without_clips(&self, id: u64, name: String) -> Self {
+        let mut copy = Element::new(id, self.layer_id, self.element_type, name, self.start_time_samples, self.duration_samples);
+        copy.compiled_conditional = self.compiled_conditional.clone();
+        copy.behavior_params = self.behavior_params.clone();
+        copy
     }
 
     /// Reset the element's playback state
@@ -128,26 +366,55 @@ impl Element {
         self.current_index = 0;
         self.last_playhead = 0;
         self.loop_count = 0;
+        self.pass_active = false;
+        self.has_played = false;
         self.last_random_index = None;
-        
+
         for clip in &mut self.clips {
-            clip.input_frames_consumed = 0;
-            clip.output_frames_consumed = 0;
-            clip.resampled_buffer.iter_mut().for_each(|ch| ch.clear());
+            clip.rewind();
         }
     }
 
-    /// Reset element state for a specific playhead position
+    /// True if `playhead` falls inside the element's time span.
+    pub fn contains(&self, playhead: u64) -> bool {
+        playhead >= self.start_time_samples && playhead < self.start_time_samples + self.duration_samples
+    }
+
+    /// Update pass state for a seek. Landing inside the element counts as being in (and having
+    /// played) the current pass, so the clip choice does not change; landing outside means the
+    /// next entry starts a new pass.
     pub fn reset_to_position(&mut self, position: u64) {
         self.last_playhead = position;
-        
-        if position < self.start_time_samples {
-            self.current_index = 0;
-            self.loop_count = 0;
-        } else if self.duration_samples > 0 {
-            let position_in_element = position - self.start_time_samples;
-            self.loop_count = (position_in_element / self.duration_samples) as u32;
+        if self.contains(position) {
+            self.pass_active = true;
+            self.has_played = true;
+        } else {
+            self.pass_active = false;
         }
+    }
+
+    /// Mark a pass boundary (e.g. the cue loop wrapped). The next time the element is evaluated
+    /// inside its bounds it starts a new pass and advances its clip selection.
+    pub fn begin_new_pass(&mut self) {
+        self.pass_active = false;
+    }
+
+    /// Track entering/leaving the element. Returns whether `playhead` is inside the element.
+    fn update_pass(&mut self, playhead: u64) -> bool {
+        if !self.contains(playhead) {
+            self.pass_active = false;
+            return false;
+        }
+        if !self.pass_active {
+            self.pass_active = true;
+            if self.has_played {
+                self.loop_count = self.loop_count.wrapping_add(1);
+                self.on_loop();
+            }
+            self.has_played = true;
+        }
+        self.last_playhead = playhead;
+        true
     }
 
     /// Select which clip index (if any) is active for behaviors that yield a single clip.
@@ -158,24 +425,7 @@ impl Element {
             return None;
         }
 
-        // Check if we're within the element's time bounds
-        let element_end = self.start_time_samples + self.duration_samples;
-        if playhead >= self.start_time_samples && playhead < element_end {
-            // We're within the element's bounds
-            
-            // Check if we've crossed a loop boundary
-            if self.duration_samples > 0 {
-                let position_in_element = playhead - self.start_time_samples;
-                let current_loop = (position_in_element / self.duration_samples) as u32;
-                
-                if current_loop > self.loop_count {
-                    self.loop_count = current_loop;
-                    self.on_loop();
-                }
-            }
-            
-            self.last_playhead = playhead;
-            
+        if self.update_pass(playhead) {
             match self.element_type {
                 ElementType::Sequential | ElementType::RoundRobin | ElementType::Random => {
                     Some(self.current_index.min(self.clips.len() - 1))
@@ -218,8 +468,9 @@ impl Element {
         true
     }
 
-    /// Called when the element loops to advance to the next clip
+    /// Called when the element starts a new pass to advance to the next clip
     fn on_loop(&mut self) {
+        if self.clips.is_empty() { return; }
         match self.element_type {
             ElementType::Sequential => {
                 // advance until end then hold last
@@ -247,20 +498,11 @@ impl Element {
 
     /// Recompute clip resampler consumption for a new absolute playhead position (similar to Seek logic).
     pub fn retime_clips_for_playhead(&mut self, position: u64, cue_sample_rate: u32) {
+        let _ = cue_sample_rate; // clips carry their own target rate
         self.last_playhead = position;
         for clip in self.clips.iter_mut() {
-            clip.output_frames_consumed = 0;
-            clip.resampled_buffer.iter_mut().for_each(|ch| ch.clear());
-            let source_rate = clip.shared_data.source.get_format().sample_rate;
-            let ratio = cue_sample_rate as f64 / source_rate as f64;
-            let clip_input_len = clip.shared_data.resampler_input.get(0).map_or(0, |ch| ch.len());
             let clip_absolute_start = self.start_time_samples + clip.element_offset_samples;
-            if position < clip_absolute_start { clip.input_frames_consumed = 0; }
-            else {
-                let position_within_clip_output = position - clip_absolute_start;
-                let position_within_clip_input = (position_within_clip_output as f64 / ratio).round() as usize;
-                clip.input_frames_consumed = clip_input_len.min(position_within_clip_input);
-            }
+            clip.retime(position, clip_absolute_start);
         }
     }
 
@@ -324,16 +566,7 @@ impl Element {
     pub fn prepare_mix_set(&mut self, playhead: u64) -> u8 {
         self.active_mix_len = 0;
         if self.clips.is_empty() { return 0; }
-        let element_end = self.start_time_samples + self.duration_samples;
-        if !(playhead >= self.start_time_samples && playhead < element_end) { return 0; }
-
-        // Loop detection (reuse logic from selection path)
-        if self.duration_samples > 0 {
-            let position_in_element = playhead - self.start_time_samples;
-            let current_loop = (position_in_element / self.duration_samples) as u32;
-            if current_loop > self.loop_count { self.loop_count = current_loop; self.on_loop(); }
-        }
-        self.last_playhead = playhead;
+        if !self.update_pass(playhead) { return 0; }
 
         match self.element_type {
             ElementType::Crossfade => {
@@ -404,7 +637,10 @@ pub struct ClipInfo {
     pub name: String,
     /// Start position of the clip relative to its containing element (in samples)
     pub element_offset_samples: u64,
+    /// Length on the engine timeline (samples at the engine rate)
     pub length_samples: u64,
+    /// Clip gain in decibels
+    pub gain_db: f32,
 }
 
 /// Information about an element, sent to the UI for rendering.
@@ -419,18 +655,20 @@ pub struct ElementInfo {
     pub start_time_samples: u64,
     /// Duration of the element in samples (0 = auto-size based on clips)
     pub duration_samples: u64,
+    /// Behavior parameters in export JSON form (see `Element::behavior_params`)
+    pub behavior_params: Option<Value>,
 }
 
 impl From<&SoundClip> for ClipInfo {
     fn from(clip: &SoundClip) -> Self {
-        use crate::sound::TimeUnit;
         Self {
             id: clip.id,
             element_id: clip.element_id,
-            asset_id: clip.shared_data.source.get_path().to_string(),
+            asset_id: clip.asset_id.clone(),
             name: clip.shared_data.source.get_name().to_string(),
             element_offset_samples: clip.element_offset_samples,
-            length_samples: clip.shared_data.source.get_length(TimeUnit::Samples),
+            length_samples: clip.output_len(),
+            gain_db: if clip.gain > 0.0 { 20.0 * clip.gain.log10() } else { f32::NEG_INFINITY },
         }
     }
 }
@@ -445,6 +683,7 @@ impl From<&Element> for ElementInfo {
             clips: element.clips.iter().map(ClipInfo::from).collect(),
             start_time_samples: element.start_time_samples,
             duration_samples: element.duration_samples,
+            behavior_params: element.behavior_params.clone(),
         }
     }
 }

@@ -5,7 +5,6 @@ use runtime::layer::layer::Layer;
 use runtime::element::element::{Element, ElementType, SoundClip};
 use runtime::asset_manager::SharedClipData;
 use runtime::sound::{SoundSource, SoundFormat};
-use rubato::{SincFixedIn, SincInterpolationParameters, SincInterpolationType};
 use serde_json::json;
 
 // ---------- Helpers ----------
@@ -19,15 +18,8 @@ fn make_shared(len: usize, sample_rate: u32, channels: usize) -> SharedClipData 
 }
 
 fn make_clip(id: u64, element_id: u64, shared: &SharedClipData, offset: u64) -> SoundClip {
-    let channels = shared.resampler_input.len();
-    let resampler = SincFixedIn::<f32>::new(
-        1.0,
-        2.0,
-        SincInterpolationParameters { sinc_len: 32, f_cutoff: 0.95, interpolation: SincInterpolationType::Linear, oversampling_factor: 64, window: rubato::WindowFunction::BlackmanHarris2 },
-        128,
-        channels,
-    ).unwrap();
-    SoundClip { id, element_id, asset_id: format!("asset_{id}"), shared_data: std::sync::Arc::new(shared.clone()), element_offset_samples: offset, resampler, resampled_buffer: Vec::new(), input_frames_consumed: 0, output_frames_consumed: 0 }
+    let sr = shared.source.get_format().sample_rate;
+    SoundClip::new(id, element_id, format!("asset_{id}"), std::sync::Arc::new(shared.clone()), offset, sr).unwrap()
 }
 
 // ---------- Session & Bank ----------
@@ -98,7 +90,7 @@ fn cue_playback_state_cycle() {
 #[test]
 fn layer_seek_updates_elements() {
     let mut layer = Layer::new(10, "Layer".into());
-    let mut el = Element::new(55, layer.id, ElementType::Sequential, "El".into(), 0, 500);
+    let el = Element::new(55, layer.id, ElementType::Sequential, "El".into(), 0, 500);
     layer.add_element(el);
     layer.seek(250);
     let el_ref = layer.get_element(55).unwrap();

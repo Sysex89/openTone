@@ -2,6 +2,7 @@ use std::path::PathBuf;
 use crate::{
     session::{Session, SessionId, GlobalSettings},
     bank::{BankId, BankInfo},
+    cue::CueId,
 };
 
 /// Information about a session for the DAW interface
@@ -13,7 +14,8 @@ pub struct SessionInfo {
     pub project_path: Option<PathBuf>,
     pub banks: Vec<BankInfo>,
     pub loaded_bank_ids: Vec<BankId>,
-    // Future global session loop (currently per-cue; placeholder for export persistence)
+    /// The cue the engine is currently playing/editing, if any. Filled in by the engine.
+    pub active_cue: Option<(BankId, CueId)>,
 }
 
 impl From<&Session> for SessionInfo {
@@ -23,8 +25,13 @@ impl From<&Session> for SessionInfo {
             name: session.name.clone(),
             global_settings: session.global_settings.clone(),
             project_path: session.project_path.clone(),
-            banks: session.banks.values().map(BankInfo::from).collect(),
+            banks: {
+                let mut banks: Vec<BankInfo> = session.banks.values().map(BankInfo::from).collect();
+                banks.sort_by_key(|b| b.id);
+                banks
+            },
             loaded_bank_ids: session.loaded_banks().to_vec(),
+            active_cue: None,
         }
     }
 }

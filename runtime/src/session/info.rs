@@ -1,7 +1,7 @@
 use crate::{
     bank::{BankId, BankInfo},
     cue::CueId,
-    session::{GlobalSettings, Session, SessionId},
+    session::{GlobalSettings, ParameterInfo, Session, SessionId},
 };
 use std::path::PathBuf;
 
@@ -16,9 +16,9 @@ pub struct SessionInfo {
     pub loaded_bank_ids: Vec<BankId>,
     /// The cue the engine is currently playing/editing, if any. Filled in by the engine.
     pub active_cue: Option<(BankId, CueId)>,
-    /// Engine parameters read by conditional rules anywhere in the session, by name, with
-    /// their current values. Filled in by the engine.
-    pub parameters: Vec<(String, f32)>,
+    /// Engine parameters the session defines or its conditional rules read, sorted by
+    /// name. Filled in by the engine.
+    pub parameters: Vec<ParameterInfo>,
     /// Whether there is an edit to undo / redo. Filled in by the engine.
     pub can_undo: bool,
     pub can_redo: bool,

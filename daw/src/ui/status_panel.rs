@@ -174,6 +174,7 @@ impl StatusPanel {
 pub fn new_project(state: &mut DawState, engine_handle: &mut runtime::AudioEngineHandle) {
     state.imported_assets.clear();
     state.saved_assets.clear();
+    state.saved_parameter_values.clear();
     state.reset_for_new_session();
     engine_handle.send(EngineMessage::NewProject {
         name: "Untitled".to_string(),
@@ -247,6 +248,9 @@ pub fn save_project(
     state.status_message = match save_project_logic(state, engine_handle, save_as) {
         Ok(Some(path)) => {
             state.saved_assets = state.imported_assets.clone();
+            if let Some(session) = &state.session {
+                state.saved_parameter_values = crate::project_util::parameter_values(session);
+            }
             Some(format!("Saved {}", path.display()))
         }
         Ok(None) => return,
@@ -413,6 +417,15 @@ pub fn finish_project_load(state: &mut DawState, engine_handle: &mut runtime::Au
                 state.imported_assets.push(asset.path.clone());
             }
         }
+        // Bring the definitions of the parameters its rules read, unless already defined.
+        for (name, definition) in loaded.session.parameters {
+            if !engine_handle.session().parameters.contains_key(&name) {
+                engine_handle.send(EngineMessage::DefineParameter {
+                    name,
+                    definition: Some(definition),
+                });
+            }
+        }
         let mut banks: Vec<runtime::Bank> = loaded.session.banks.into_values().collect();
         banks.sort_by_key(|b| b.id);
         let count = banks.len();
@@ -443,6 +456,15 @@ pub fn finish_project_load(state: &mut DawState, engine_handle: &mut runtime::Au
     }
     state.viewport.view_offset_samples = 0;
     engine_handle.replace_session(loaded.session, loaded.active_cue);
+    for (name, value) in project
+        .ui_state
+        .iter()
+        .flat_map(|ui| ui.parameter_values.iter())
+    {
+        engine_handle.set_parameter(name, *value);
+    }
+    // As the engine holds them (kept in range), so loading alone changes nothing.
+    state.saved_parameter_values = engine_handle.parameters_set();
 
     state.status_message = Some(format!("Loaded {}{problems}", path.display()));
 }

@@ -57,6 +57,7 @@ fn export_conditional_element_json_structure() {
                     loop_end: None,
                 }],
             }],
+            parameters: vec![],
         },
         ui_state: None,
         metadata: None,

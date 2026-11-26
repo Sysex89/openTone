@@ -105,6 +105,12 @@ fn project(dir: &Path, rate: u32) -> Project {
                     loop_end: Some(2 * second),
                 }],
             }],
+            parameters: vec![ProjectParameter {
+                name: "tension".into(),
+                default: 0.2,
+                min: 0.0,
+                max: 1.0,
+            }],
         },
         ui_state: None,
         metadata: None,
@@ -162,6 +168,11 @@ fn an_export_loads_and_plays_after_being_moved() {
         })
         .collect();
     assert_eq!(names, [("Low", vec!["Late"]), ("Layer 1", vec!["Choice"])]);
+    assert_eq!(
+        loaded.session.parameters.get("tension"),
+        Some(&runtime::ParameterDef::new(0.2, 0.0, 1.0)),
+        "parameter definitions come through"
+    );
     handle.replace_session(loaded.session, cue);
     handle.send(EngineMessage::Play);
 
@@ -173,7 +184,13 @@ fn an_export_loads_and_plays_after_being_moved() {
     };
     let near = |a: f32, b: f32| (a - b).abs() < 1e-3;
 
-    // First second: the conditional element; `tension` is unset, so the default clip.
+    assert_eq!(
+        handle.parameter("tension"),
+        0.2,
+        "unset, it reads its default"
+    );
+    // First second: the conditional element; `tension` is below the rule's 0.5, so the
+    // default clip.
     let out = render(&mut handle, SR as usize);
     assert!(near(out[100], 0.5), "{}", out[100]);
     assert_eq!(out[30_000], 0.0, "the half-second clip has ended");

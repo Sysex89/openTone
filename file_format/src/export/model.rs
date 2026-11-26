@@ -15,6 +15,18 @@ pub struct RuntimeSession {
     pub cues: Vec<RuntimeCue>,
     pub assets: Vec<RuntimeAssetRef>,
     pub manifest_hash: u64,
+    /// Definitions of the engine parameters the cues' rules read, sorted by name.
+    pub parameters: Vec<RuntimeParameter>,
+}
+
+/// An engine parameter's definition: the value it has until the game sets it, and the range
+/// set values are kept in.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RuntimeParameter {
+    pub name: String,
+    pub default: f32,
+    pub min: f32,
+    pub max: f32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -11,7 +11,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use runtime::{
     AudioData, AudioEngineHandle, Clip, Element, ElementType, EngineMessage, LoadPriority,
-    create_engine,
+    ParameterDef, create_engine,
 };
 use serde_json::{Value, json};
 
@@ -181,9 +181,11 @@ fn every_kind_of_rule_is_shown_and_parameters_are_listed() {
     // Drawing the rules must not rewrite them.
     assert_eq!(rules(&harness).len(), 5);
     assert_eq!(rules(&harness)[4]["target_clip"], 5);
+    let parameters = &harness.state().state.session.as_ref().unwrap().parameters;
+    assert_eq!(parameters.len(), 1);
     assert_eq!(
-        harness.state().state.session.as_ref().unwrap().parameters,
-        [("tension".to_string(), 0.0)]
+        (parameters[0].name.as_str(), parameters[0].value),
+        ("tension", 0.0)
     );
 }
 
@@ -349,6 +351,40 @@ fn ctrl_d_duplicates_the_selection_once_per_press() {
 }
 
 #[test]
+fn duplicates_go_after_the_selection() {
+    let mut harness = harness(app());
+    // Element 0 covers the first second, element 1 the next.
+    let state = &mut harness.state_mut().state;
+    SelectionHandler::select_element_with_modifiers(state, 0, false);
+    SelectionHandler::select_element_with_modifiers(state, 1, true);
+    harness.run_steps(2);
+    press(&mut harness, Modifiers::COMMAND, Key::D);
+    let starts: Vec<(String, u64)> = harness
+        .state()
+        .engine
+        .session()
+        .get_bank(0)
+        .unwrap()
+        .get_cue(0)
+        .unwrap()
+        .layers[0]
+        .elements
+        .iter()
+        .map(|e| (e.name.clone(), e.start_time_samples / SR as u64))
+        .collect();
+    assert_eq!(
+        starts,
+        [
+            ("Conditional".into(), 0),
+            ("Crossfade".into(), 1),
+            ("Conditional Copy".into(), 2),
+            ("Crossfade Copy".into(), 3)
+        ],
+        "the copies follow, spaced as the originals"
+    );
+}
+
+#[test]
 fn editing_text_keeps_the_keys() {
     let mut harness = harness(app());
     harness.state_mut().state.select_element(0);
@@ -496,23 +532,42 @@ fn a_bank_file_is_imported_as_a_new_bank() {
     let dir = temp_dir("bank");
     let mut harness = harness(app());
     add_file_clip(&mut harness, &dir);
+    // A rule reading a defined parameter: the bank file carries the definition.
+    let engine = &mut harness.state_mut().engine;
+    engine.send(EngineMessage::SetElementBehaviorParams {
+        bank_id: 0,
+        cue_id: 0,
+        element_id: 0,
+        params: Some(
+            json!({"default_clip": 0, "rules": [{"target_clip": 0, "predicate":
+            {"kind": "ExternalParamCmp", "key": "tension", "op": "Gt", "value": 0.5}}]}),
+        ),
+    });
+    let definition = ParameterDef::new(0.5, 0.0, 2.0);
+    engine.send(EngineMessage::DefineParameter {
+        name: "tension".into(),
+        definition: Some(definition),
+    });
+    harness.run_steps(2);
     let path = dir.join("Default Bank.rgxbank");
     let bank_file = daw::project_util::build_bank_project(&harness.state().state, 0).unwrap();
     daw::ui::status_panel::write_project(&path, &bank_file).unwrap();
-
-    let app = harness.state_mut();
-    daw::ui::status_panel::start_project_load(&mut app.state, &app.engine, path, true).unwrap();
-    // The bank's audio loads on a background thread.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while harness.state().state.pending_project.is_some() {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the import never finished"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(5));
-        harness.run_steps(1);
-    }
+    harness
+        .state_mut()
+        .engine
+        .send(EngineMessage::DefineParameter {
+            name: "tension".into(),
+            definition: None,
+        });
     harness.run_steps(2);
+
+    // The bank's audio loads on a background thread.
+    load(&mut harness, &path, true);
+    assert_eq!(
+        harness.state().engine.session().parameters.get("tension"),
+        Some(&definition),
+        "the definition comes with the bank"
+    );
 
     let session = harness.state().engine.session();
     assert_eq!(
@@ -1356,6 +1411,117 @@ fn imported_assets_are_an_unsaved_change() {
         harness.query_by_label("Unsaved changes").is_none(),
         "nothing left to lose"
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Start loading the project at `path` (or importing its banks) and wait until it is in.
+fn load(harness: &mut Harness<'_, App>, path: &std::path::Path, import_banks: bool) {
+    let app = harness.state_mut();
+    daw::ui::status_panel::start_project_load(
+        &mut app.state,
+        &app.engine,
+        path.into(),
+        import_banks,
+    )
+    .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while harness.state().state.pending_project.is_some() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the load never finished"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        harness.run_steps(1);
+    }
+    harness.run_steps(2);
+}
+
+#[test]
+fn parameters_are_defined_in_the_inspector_and_saved_with_their_test_values() {
+    let dir = temp_dir("parameters");
+    let path = dir.join("song.rgxproj");
+    let mut harness = harness(app());
+    harness
+        .state_mut()
+        .engine
+        .send(EngineMessage::SetElementBehaviorParams {
+            bank_id: 0,
+            cue_id: 0,
+            element_id: 0,
+            params: Some(serde_json::json!({"default_clip": 0, "rules": [
+                {"target_clip": 1, "predicate":
+                    {"kind": "ExternalParamCmp", "key": "tension", "op": "Gt", "value": 0.5}}
+            ]})),
+        });
+    harness
+        .state_mut()
+        .engine
+        .send(EngineMessage::SaveProject { path: path.clone() });
+    harness.run_steps(3);
+    harness.get_by_label("Starts at 0; any value.");
+
+    click(&mut harness, "Define");
+    let defined = |harness: &Harness<'_, App>| {
+        harness
+            .state()
+            .engine
+            .session()
+            .parameters
+            .get("tension")
+            .copied()
+    };
+    assert_eq!(defined(&harness), Some(ParameterDef::new(0.0, 0.0, 1.0)));
+    harness.get_by_label("default");
+    harness.get_by_label("range");
+    assert_eq!(harness.state().state.window_title, "song.rgxproj* - Regxis");
+
+    // A test value is an unsaved change too.
+    click(&mut harness, "Save");
+    assert_eq!(harness.state().state.window_title, "song.rgxproj - Regxis");
+    harness.state_mut().engine.set_parameter("tension", 0.7);
+    harness.run_steps(2);
+    assert_eq!(harness.state().state.window_title, "song.rgxproj* - Regxis");
+    click(&mut harness, "Save");
+    assert_eq!(harness.state().state.window_title, "song.rgxproj - Regxis");
+    let saved = std::fs::File::open(&path).unwrap();
+    let project = file_format::project::load::load_project_from_reader(saved).unwrap();
+    assert_eq!(
+        project.session.parameters,
+        [file_format::project::model::ProjectParameter {
+            name: "tension".into(),
+            default: 0.0,
+            min: 0.0,
+            max: 1.0
+        }]
+    );
+    assert_eq!(
+        project.ui_state.unwrap().parameter_values,
+        [("tension".to_string(), 0.7)].into()
+    );
+
+    // Reset goes back to the default, which the file does not hold as the test value.
+    click(&mut harness, "Reset");
+    assert_eq!(harness.state().engine.parameter("tension"), 0.0);
+    assert!(harness.query_by_label("Reset").is_none());
+    assert_eq!(harness.state().state.window_title, "song.rgxproj* - Regxis");
+
+    // Loading brings back the definition and the test value, unmodified.
+    harness.state_mut().engine.send(EngineMessage::NewProject {
+        name: "Untitled".into(),
+        sample_rate: None,
+    });
+    harness.run_steps(2);
+    load(&mut harness, &path, false);
+    assert_eq!(defined(&harness), Some(ParameterDef::new(0.0, 0.0, 1.0)));
+    assert_eq!(harness.state().engine.parameter("tension"), 0.7);
+    assert_eq!(harness.state().state.window_title, "song.rgxproj - Regxis");
+
+    // Removing the definition is undoable.
+    harness.get_by_label("Remove definition").click();
+    harness.run_steps(3);
+    assert_eq!(defined(&harness), None);
+    press(&mut harness, Modifiers::COMMAND, Key::Z);
+    assert!(defined(&harness).is_some());
     let _ = std::fs::remove_dir_all(&dir);
 }
 

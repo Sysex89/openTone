@@ -17,6 +17,9 @@ pub struct DawState {
     /// The asset list as the project file last saved or loaded holds it, to tell whether
     /// the list has unsaved changes (the engine tracks everything else).
     pub saved_assets: Vec<String>,
+    /// The parameter values set to try out rules, as the project file last saved or loaded
+    /// holds them.
+    pub saved_parameter_values: std::collections::BTreeMap<String, f32>,
 
     // Playback state
     pub playhead_position: u64,
@@ -216,6 +219,7 @@ impl DawState {
 
             imported_assets: Vec::new(),
             saved_assets: Vec::new(),
+            saved_parameter_values: Default::default(),
             playhead_position: 0,
             sample_rate,
             loop_enabled: false,

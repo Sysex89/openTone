@@ -33,9 +33,12 @@ pub fn project_name(state: &DawState) -> String {
 }
 
 /// Whether the project has changed since it was last saved, loaded or created: the session
-/// (tracked by the engine) or the asset list (kept by the editor).
+/// (tracked by the engine), the asset list (kept by the editor) or the parameter values set
+/// to try out rules.
 pub fn is_modified(state: &DawState, engine: &AudioEngineHandle) -> bool {
-    engine.is_modified() || state.assets_modified()
+    engine.is_modified()
+        || state.assets_modified()
+        || engine.parameters_set() != state.saved_parameter_values
 }
 
 /// Do `action` now if nothing is unsaved; otherwise ask first.

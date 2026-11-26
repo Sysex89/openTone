@@ -6,14 +6,14 @@ use file_format::project::model::{
     CmpOp, ConditionPredicate, ConditionRule, ConditionStrategy, ConditionalSpec, CrossfadeSpec,
     ElementPlaybackMode,
 };
-use runtime::{ClipInfo, ElementInfo, ElementType, EngineMessage};
+use runtime::{ClipInfo, ElementInfo, ElementType, EngineMessage, ParameterDef, ParameterInfo};
 
 /// Lowest clip gain the gain control reaches, in decibels.
 pub const MIN_CLIP_GAIN_DB: f32 = -60.0;
 
 /// Side panel editing what is selected: an element's behavior settings (crossfade curve,
-/// conditional rules) or a clip's gain. Also lists the engine parameters the session's rules
-/// read, so they can be tried out while playing.
+/// conditional rules) or a clip's gain. Also lists the engine parameters, to define them and
+/// try them out while playing.
 pub struct Inspector;
 
 impl Inspector {
@@ -490,8 +490,9 @@ fn predicate_editor(
     changed
 }
 
-/// Values of the engine parameters the session's rules read. A game sets these at run time;
-/// here they are set by hand to hear what the rules do. They are not saved with the project.
+/// The engine parameters the session defines or its rules read. Each has a value to try the
+/// rules with (a game sets these at run time; here they are set by hand and saved with the
+/// project) and a definition: the value it starts at and the range it is kept in.
 fn parameters_section(ui: &mut egui::Ui, engine: &mut AudioEngineHandle, state: &DawState) {
     let Some(session) = &state.session else {
         return;
@@ -501,19 +502,115 @@ fn parameters_section(ui: &mut egui::Ui, engine: &mut AudioEngineHandle, state: 
     }
     ui.separator();
     ui.strong("Parameters");
-    ui.small("Test values for the parameters that rules read; not saved.");
-    for (name, value) in &session.parameters {
-        let mut value = *value;
+    ui.small(
+        "Values to try the rules with, saved with the project. A game starts each parameter \
+         at its default and sets it within its range.",
+    );
+    for parameter in &session.parameters {
+        ui.push_id(&parameter.name, |ui| parameter_row(ui, engine, parameter));
+    }
+}
+
+fn parameter_row(ui: &mut egui::Ui, engine: &mut AudioEngineHandle, parameter: &ParameterInfo) {
+    let name = &parameter.name;
+    let def = parameter.definition;
+    // Drag speed: a 200-point drag crosses the range.
+    let speed = def.map_or(0.01, |d| ((d.max - d.min) / 200.0).max(0.001) as f64);
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new(name).strong());
+        let mut value = parameter.value;
+        let mut field = egui::DragValue::new(&mut value).speed(speed);
+        if let Some(def) = def {
+            field = field.range(def.min..=def.max);
+        }
+        if ui
+            .add(field)
+            .on_hover_text("The value the rules read now")
+            .changed()
+        {
+            engine.set_parameter(name, value);
+        }
+        if parameter.is_set
+            && ui
+                .small_button("Reset")
+                .on_hover_text("Back to the default, as in a game that never sets it")
+                .clicked()
+        {
+            engine.reset_parameter(name);
+        }
+    });
+    ui.indent("definition", |ui| {
+        if !parameter.read_by_rules {
+            ui.small("No rule reads it.");
+        }
+        let define = |engine: &mut AudioEngineHandle, definition: Option<ParameterDef>| {
+            engine.send(EngineMessage::DefineParameter {
+                name: name.clone(),
+                definition,
+            });
+        };
+        let Some(def) = def else {
+            ui.horizontal(|ui| {
+                ui.small("Starts at 0; any value.");
+                if ui
+                    .small_button("Define")
+                    .on_hover_text("Give it a default and a range")
+                    .clicked()
+                {
+                    let value = parameter.value;
+                    define(
+                        engine,
+                        Some(ParameterDef::new(0.0, value.min(0.0), value.max(1.0))),
+                    );
+                }
+            });
+            return;
+        };
+        let (mut default, mut min, mut max) = (def.default, def.min, def.max);
+        let mut changed = false;
         ui.horizontal(|ui| {
+            ui.label("default");
+            changed |= ui
+                .add(
+                    egui::DragValue::new(&mut default)
+                        .range(def.min..=def.max)
+                        .speed(speed),
+                )
+                .on_hover_text("The value until the game sets it")
+                .changed();
+        });
+        ui.horizontal(|ui| {
+            // Each end pushes the other along rather than crossing it.
+            ui.label("range");
             if ui
-                .add(egui::DragValue::new(&mut value).speed(0.01))
+                .add(egui::DragValue::new(&mut min).speed(speed))
+                .on_hover_text("Lowest value")
                 .changed()
             {
-                engine.set_parameter(name, value);
+                max = max.max(min);
+                changed = true;
             }
-            ui.label(name);
+            ui.label("to");
+            if ui
+                .add(egui::DragValue::new(&mut max).speed(speed))
+                .on_hover_text("Highest value")
+                .changed()
+            {
+                min = min.min(max);
+                changed = true;
+            }
+            if ui
+                .add(Icon::Delete.button(ui, "Remove definition").small())
+                .on_hover_text("Remove the definition: it starts at 0 and takes any value")
+                .clicked()
+            {
+                define(engine, None);
+            }
         });
-    }
+        if changed {
+            define(engine, Some(ParameterDef::new(default, min, max)));
+        }
+    });
 }
 
 /// Shortest element the timing fields allow, in seconds.

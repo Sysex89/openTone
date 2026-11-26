@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use crate::state::DawState;
@@ -5,7 +6,7 @@ use file_format::behavior::{behavior_from_params, behavior_params, rescale_param
 use file_format::project::model::*;
 use runtime::element::Element;
 use runtime::layer::Layer;
-use runtime::{Bank, BankId, Clip, Cue, CueId, ElementType, LoadPriority, Session};
+use runtime::{Bank, BankId, Clip, Cue, CueId, ElementType, LoadPriority, ParameterDef, Session};
 
 fn element_type_name(t: ElementType) -> &'static str {
     match t {
@@ -90,6 +91,7 @@ pub fn build_project_from_state(state: &DawState) -> Option<Project> {
         zoom: Some(state.viewport.zoom),
         snap_enabled: Some(state.snap_enabled),
         snap_interval_samples: Some(state.snap_interval_samples),
+        parameter_values: parameter_values(session_info),
     };
     let metadata = Some(ProjectMetadata {
         title: Some(session_info.name.clone()),
@@ -105,6 +107,19 @@ pub fn build_project_from_state(state: &DawState) -> Option<Project> {
         session: ProjectSession {
             sample_rate: state.sample_rate,
             banks,
+            parameters: session_info
+                .parameters
+                .iter()
+                .filter_map(|p| {
+                    let def = p.definition?;
+                    Some(ProjectParameter {
+                        name: p.name.clone(),
+                        default: def.default,
+                        min: def.min,
+                        max: def.max,
+                    })
+                })
+                .collect(),
         },
         ui_state: Some(ui_state),
         metadata,
@@ -117,6 +132,16 @@ pub fn build_project_from_state(state: &DawState) -> Option<Project> {
         extras: None,
     };
     Some(project)
+}
+
+/// The parameter values set in the editor, as saved with the project.
+pub fn parameter_values(session: &runtime::SessionInfo) -> BTreeMap<String, f32> {
+    session
+        .parameters
+        .iter()
+        .filter(|p| p.is_set)
+        .map(|p| (p.name.clone(), p.value))
+        .collect()
 }
 
 /// A project holding only bank `bank_id` of the current session: the contents of a bank file
@@ -137,6 +162,26 @@ pub fn build_bank_project(state: &DawState, bank_id: BankId) -> Option<Project> 
             assets.push(clip.asset_path.clone());
         }
     }
+    // The definitions of the parameters the bank's rules read.
+    let read: Vec<&str> = bank
+        .cues
+        .iter()
+        .flat_map(|c| c.layers.iter())
+        .flat_map(|l| l.elements.iter())
+        .filter_map(|e| match &e.behavior {
+            ElementPlaybackMode::Conditional(spec) => Some(spec.rules.iter()),
+            _ => None,
+        })
+        .flatten()
+        .filter_map(|rule| match &rule.predicate {
+            ConditionPredicate::ExternalParamCmp { key, .. } => Some(key.as_str()),
+            _ => None,
+        })
+        .collect();
+    project
+        .session
+        .parameters
+        .retain(|p| read.contains(&p.name.as_str()));
     project.session.banks = vec![bank];
     project.assets = assets
         .into_iter()
@@ -195,6 +240,12 @@ pub fn build_session_from_project(
     let mut session = Session::new(title);
     session.global_settings.sample_rate = engine_rate;
     session.project_path = path;
+    session.parameters = project
+        .session
+        .parameters
+        .iter()
+        .map(|p| (p.name.clone(), ParameterDef::new(p.default, p.min, p.max)))
+        .collect();
 
     let wanted_cue = project
         .ui_state
@@ -328,15 +379,27 @@ mod tests {
             ElementPlaybackMode::Conditional(ConditionalSpec {
                 strategy: ConditionStrategy::FirstMatch,
                 default_clip: Some(0),
-                rules: vec![ConditionRule {
-                    predicate: ConditionPredicate::LoopCountModulo {
-                        modulo: 2,
-                        equals: 1,
+                rules: vec![
+                    ConditionRule {
+                        predicate: ConditionPredicate::LoopCountModulo {
+                            modulo: 2,
+                            equals: 1,
+                        },
+                        target_clip: 0,
+                        weight: None,
+                        priority: Some(1),
                     },
-                    target_clip: 0,
-                    weight: None,
-                    priority: Some(1),
-                }],
+                    ConditionRule {
+                        predicate: ConditionPredicate::ExternalParamCmp {
+                            key: "tension".into(),
+                            op: CmpOp::Ge,
+                            value: 0.5,
+                        },
+                        target_clip: 0,
+                        weight: None,
+                        priority: None,
+                    },
+                ],
             }),
         ];
         let elements = behaviors
@@ -394,12 +457,27 @@ mod tests {
                         }],
                     },
                 ],
+                parameters: vec![
+                    ProjectParameter {
+                        name: "calm".into(),
+                        default: 1.0,
+                        min: 0.0,
+                        max: 1.0,
+                    },
+                    ProjectParameter {
+                        name: "tension".into(),
+                        default: 0.25,
+                        min: -1.0,
+                        max: 1.0,
+                    },
+                ],
             },
             ui_state: Some(UiState {
                 last_selected_cue: Some("Hit".into()),
                 zoom: Some(100.0),
                 snap_enabled: Some(true),
                 snap_interval_samples: Some(4800),
+                parameter_values: Default::default(),
             }),
             metadata: Some(ProjectMetadata {
                 title: Some("Demo".into()),
@@ -418,6 +496,18 @@ mod tests {
     fn state_from_session(session: &Session, active: Option<(BankId, CueId)>) -> DawState {
         let mut info = SessionInfo::from(session);
         info.active_cue = active;
+        // Filled in by the engine otherwise: here only the definitions.
+        info.parameters = session
+            .parameters
+            .iter()
+            .map(|(name, def)| runtime::ParameterInfo {
+                name: name.clone(),
+                value: def.default,
+                is_set: false,
+                definition: Some(*def),
+                read_by_rules: false,
+            })
+            .collect();
         let mut state = DawState::new(ENGINE_RATE);
         state.update_session(info);
         state
@@ -552,9 +642,18 @@ mod tests {
         assert_eq!(music.session.banks[0].name, "Music");
         assert_eq!(music.assets.len(), 1, "only the audio the bank uses");
         assert_eq!(music.assets[0].path, wav);
+        let names = |p: &Project| -> Vec<String> {
+            p.session
+                .parameters
+                .iter()
+                .map(|p| p.name.clone())
+                .collect()
+        };
+        assert_eq!(names(&music), ["tension"], "the definitions its rules read");
         let sfx = build_bank_project(&state, 1).unwrap();
         assert_eq!(sfx.session.banks[0].name, "SFX");
         assert!(sfx.assets.is_empty());
+        assert!(names(&sfx).is_empty());
         assert!(build_bank_project(&state, 9).is_none());
 
         // The file loads back as a session with that one bank.

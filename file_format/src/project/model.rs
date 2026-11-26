@@ -1,5 +1,6 @@
 use crate::version::ProjectFileVersion;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Project {
@@ -15,6 +16,20 @@ pub struct Project {
 pub struct ProjectSession {
     pub sample_rate: u32,
     pub banks: Vec<ProjectBank>,
+    /// Definitions of the engine parameters conditional rules read (added in project
+    /// format 1.7; older files have none).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parameters: Vec<ProjectParameter>,
+}
+
+/// An engine parameter's definition: the value it has until a game sets it, and the range
+/// set values are kept in.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectParameter {
+    pub name: String,
+    pub default: f32,
+    pub min: f32,
+    pub max: f32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -137,6 +152,10 @@ pub struct UiState {
     pub zoom: Option<f32>,
     pub snap_enabled: Option<bool>,
     pub snap_interval_samples: Option<u64>,
+    /// Values the editor's parameter controls were set to, to try out rules (added in
+    /// project format 1.7). Parameters left out read their default.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub parameter_values: BTreeMap<String, f32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

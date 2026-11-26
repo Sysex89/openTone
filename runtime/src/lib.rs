@@ -24,7 +24,7 @@ pub use export::{LoadedExport, load_export, session_from_export};
 pub use graph::ElementActivity;
 pub use handle::{AudioEngineHandle, EngineMessage, UIEvent};
 pub use layer::{Layer, LayerId, LayerInfo};
-pub use session::{GlobalSettings, Session, SessionId, SessionInfo};
+pub use session::{GlobalSettings, ParameterDef, ParameterInfo, Session, SessionId, SessionInfo};
 
 /// Sample rate used when no audio output device is available.
 pub const DEFAULT_SAMPLE_RATE: u32 = 48_000;

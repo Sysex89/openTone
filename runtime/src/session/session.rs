@@ -1,5 +1,6 @@
 use crate::bank::{Bank, BankId};
-use std::collections::HashMap;
+use crate::session::ParameterDef;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 
 /// Unique identifier for a session
@@ -33,6 +34,9 @@ pub struct Session {
     pub banks: HashMap<BankId, Bank>,
     pub global_settings: GlobalSettings,
     pub project_path: Option<PathBuf>,
+    /// Definitions of engine parameters, by name. Parameters that rules read need not have
+    /// one; see [`crate::session::parameter`].
+    pub parameters: BTreeMap<String, ParameterDef>,
 
     // Runtime state
     loaded_banks: Vec<BankId>,
@@ -48,6 +52,7 @@ impl Session {
             banks: HashMap::new(),
             global_settings: GlobalSettings::default(),
             project_path: None,
+            parameters: BTreeMap::new(),
             loaded_banks: Vec::new(),
             next_bank_id: 0,
         }

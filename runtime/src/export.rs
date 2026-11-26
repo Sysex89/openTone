@@ -21,7 +21,7 @@ use file_format::export::serialize::deserialize_runtime;
 use crate::assets::AssetLoader;
 use crate::element::{Element, ElementType};
 use crate::layer::Layer;
-use crate::{Bank, BankId, Cue, CueId, LoadPriority, Session};
+use crate::{Bank, BankId, Cue, CueId, LoadPriority, ParameterDef, Session};
 
 /// A session built from an export.
 pub struct LoadedExport {
@@ -83,6 +83,11 @@ pub fn session_from_export(
 
     let mut session = Session::new(name.to_string());
     session.global_settings.sample_rate = engine_rate;
+    session.parameters = export
+        .parameters
+        .iter()
+        .map(|p| (p.name.clone(), ParameterDef::new(p.default, p.min, p.max)))
+        .collect();
     for (bank_index, export_bank) in export.banks.iter().enumerate() {
         let bank_id = bank_index as BankId;
         let bank_name = export_bank

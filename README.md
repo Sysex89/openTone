@@ -48,6 +48,9 @@ engine.send(runtime::EngineMessage::Play);
 engine.set_parameter("tension", 0.8); // read by conditional rules
 ```
 
+Parameters the editor defines come with the export: until the game sets one it reads its
+default, and values set are kept in its range.
+
 Call `engine.poll_events()` regularly (e.g. once per frame). To try an export from the
 command line:
 

@@ -251,6 +251,7 @@ fn the_audio_thread_never_allocates() {
         bank_id: 0,
         cue_id: 0,
         element_id: 2,
+        offset_samples: None,
     });
     rig.render(5, 512);
     let first_clip = rig

@@ -66,16 +66,33 @@ pub fn delete_selection(state: &mut DawState, engine: &mut AudioEngineHandle) {
     state.interaction.resizing_element = None;
 }
 
-/// Copy each selected element, clips included, into its own layer (one undo step).
+/// Copy each selected element, clips included, into its own layer (one undo step). The
+/// copies go right after the selection, as laid out in it: each one moves by the span from
+/// the earliest start to the latest end.
 pub fn duplicate_selection(state: &DawState, engine: &mut AudioEngineHandle) {
     let (Some(bank_id), Some(cue_id)) = (state.current_bank_id, state.current_cue_id) else {
         return;
     };
-    for element_id in selected_elements(state) {
+    let selected = selected_elements(state);
+    let spans: Vec<(u64, u64)> = state
+        .current_cue()
+        .into_iter()
+        .flat_map(|cue| cue.layers.iter())
+        .flat_map(|layer| layer.elements.iter())
+        .filter(|e| selected.contains(&e.id))
+        .map(|e| {
+            let start = e.start_time_samples;
+            (start, start.saturating_add(e.duration_samples))
+        })
+        .collect();
+    let first = spans.iter().map(|s| s.0).min().unwrap_or(0);
+    let last = spans.iter().map(|s| s.1).max().unwrap_or(0);
+    for element_id in selected {
         engine.send(EngineMessage::DuplicateElementInCue {
             bank_id,
             cue_id,
             element_id,
+            offset_samples: Some(last.saturating_sub(first)),
         });
     }
 }

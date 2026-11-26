@@ -118,12 +118,19 @@ fn sample_project() -> Project {
                     loop_end: Some(900),
                 }],
             }],
+            parameters: vec![ProjectParameter {
+                name: "tension".into(),
+                default: 0.25,
+                min: 0.0,
+                max: 2.0,
+            }],
         },
         ui_state: Some(UiState {
             last_selected_cue: Some("C".into()),
             zoom: Some(150.0),
             snap_enabled: Some(false),
             snap_interval_samples: Some(441),
+            parameter_values: [("tension".to_string(), 1.5)].into(),
         }),
         metadata: None,
         assets: vec![ProjectAsset {

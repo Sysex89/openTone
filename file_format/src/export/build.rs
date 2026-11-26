@@ -3,7 +3,7 @@ use crate::{
     diagnostics::ExportDiagnostic,
     export::model::{
         RuntimeAssetRef, RuntimeBank, RuntimeClip, RuntimeCue, RuntimeElement, RuntimeLayer,
-        RuntimePlaybackMode, RuntimeSession,
+        RuntimeParameter, RuntimePlaybackMode, RuntimeSession,
     },
     keys::{AssetKey, ClipKey, CueKey, ElementKey, hash_str},
     project::model::{ElementPlaybackMode, Project},
@@ -135,6 +135,20 @@ pub fn build_export(project: &Project, opts: &ExportOptions) -> Result<ExportArt
         manifest_hasher = hash_mix(manifest_hasher, c.key.0);
     }
 
+    let mut parameters: Vec<RuntimeParameter> = project
+        .session
+        .parameters
+        .iter()
+        .map(|p| RuntimeParameter {
+            name: p.name.clone(),
+            default: p.default,
+            min: p.min,
+            max: p.max,
+        })
+        .collect();
+    parameters.sort_by(|a, b| a.name.cmp(&b.name));
+    parameters.dedup_by(|a, b| a.name == b.name);
+
     let session = RuntimeSession {
         version: CURRENT_EXPORT_VERSION,
         sample_rate: opts.target_sample_rate,
@@ -142,6 +156,7 @@ pub fn build_export(project: &Project, opts: &ExportOptions) -> Result<ExportArt
         cues: runtime_cues,
         assets: asset_refs,
         manifest_hash: manifest_hasher,
+        parameters,
     };
 
     Ok(ExportArtifact {

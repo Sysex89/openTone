@@ -27,12 +27,20 @@ fn load_app_icon() -> Option<IconData> {
 fn main() -> eframe::Result<()> {
     let engine_handle = runtime::start_audio_engine();
 
-    #[allow(unused_mut)] // only changed on Linux
-    let mut native_options = eframe::NativeOptions::default();
+    // Maximized, and restored to a size that fits the side panels and the full width of the
+    // transport row and timeline between them.
+    let mut viewport = eframe::egui::ViewportBuilder::default()
+        .with_inner_size([1500.0, 900.0])
+        .with_min_inner_size([1024.0, 600.0])
+        .with_maximized(true);
     if let Some(icon) = load_app_icon() {
-        // Configure icon using viewport builder API.
-        native_options.viewport = eframe::egui::ViewportBuilder::default().with_icon(icon);
+        viewport = viewport.with_icon(icon);
     }
+    #[allow(unused_mut)] // only changed on Linux
+    let mut native_options = eframe::NativeOptions {
+        viewport,
+        ..Default::default()
+    };
 
     // Files dropped from the file manager only arrive through X11 (see `platform::X11_ENV`).
     #[cfg(target_os = "linux")]

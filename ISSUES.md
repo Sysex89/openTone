@@ -3,11 +3,13 @@
 Known problems and missing pieces, roughly by priority within each group. Remove an entry
 when it is fixed; add new ones as they are found.
 
-## Missing features
+## Bugs
 
-1. **Engine parameters have no definition.** A parameter exists only as a name inside
-   `ExternalParamCmp` rules: it has no default (unset reads as 0) or range, and the test
-   values set in the editor's inspector are not saved with the project.
+1. **The centre panel does not shrink below about 700 px.** The transport row (about
+   700 px) and the track rows (about 660 px) neither wrap nor shrink, and the timeline
+   takes the widest of them as its width rather than the panel's. In a window narrower
+   than about 1500 px the right-hand part of all three lies under the inspector. The editor
+   opens maximized, so this shows on screens narrower than that or in a smaller window.
 
 ## Housekeeping
 

@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use runtime::{
     AudioData, AudioEngine, AudioEngineHandle, Clip, ElementType, EngineMessage, LoadPriority,
-    Session, SessionInfo, UIEvent, create_engine,
+    ParameterDef, Session, SessionInfo, UIEvent, create_engine,
 };
 
 const SR: u32 = 48_000;
@@ -358,21 +358,42 @@ fn element_starting_mid_block_is_not_skipped() {
 }
 
 #[test]
-fn duplicating_an_element_copies_its_clips() {
-    let mut rig = Rig::new().with_element(ElementType::Sequential, 0, 1000);
+fn duplicating_an_element_copies_its_clips_after_it() {
+    let mut rig = Rig::new().with_element(ElementType::Sequential, 100, 1000);
     rig.add_clip(0, dc_clip(1, 1000, 0.25));
     rig.send(EngineMessage::DuplicateElementInCue {
         bank_id: 0,
         cue_id: 0,
         element_id: 0,
+        offset_samples: None,
     });
     let session = rig.last_session().unwrap();
     let elements = &session.banks[0].cue_infos[0].layers[0].elements;
     assert_eq!(elements.len(), 2);
+    assert_eq!(
+        elements[1].start_time_samples, 1100,
+        "where the original ends"
+    );
+    assert_eq!(elements[1].duration_samples, 1000);
     assert_eq!(elements[1].clips.len(), 1);
     assert_ne!(elements[1].clips[0].id, elements[0].clips[0].id);
     rig.send(EngineMessage::Play);
-    assert_eq!(left(&rig.block())[0], 0.5, "both copies play");
+    let out = left(&rig.render(4096));
+    assert_eq!(out[1099], 0.25);
+    assert_eq!(out[1100], 0.25, "the copy plays on from there");
+    assert_eq!(out[2099], 0.25);
+    assert_eq!(out[2100], 0.0);
+
+    // Several elements are copied by the span they cover, keeping their spacing.
+    rig.send(EngineMessage::DuplicateElementInCue {
+        bank_id: 0,
+        cue_id: 0,
+        element_id: 0,
+        offset_samples: Some(5000),
+    });
+    let session = rig.last_session().unwrap();
+    let elements = &session.banks[0].cue_infos[0].layers[0].elements;
+    assert_eq!(elements[2].start_time_samples, 5100);
 }
 
 #[test]
@@ -666,7 +687,14 @@ fn parameter_rules_follow_set_parameter() {
             {"kind": "ExternalParamCmp", "key": "tension", "op": "Gt", "value": 0.5}}]
     }));
     let session = rig.last_session().unwrap();
-    assert_eq!(session.parameters, [("tension".to_string(), 0.0)]);
+    let names: Vec<_> = session
+        .parameters
+        .iter()
+        .map(|p| (p.name.as_str(), p.value))
+        .collect();
+    assert_eq!(names, [("tension", 0.0)]);
+    assert!(session.parameters[0].read_by_rules);
+    assert!(!session.parameters[0].is_set);
     rig.send(EngineMessage::Play);
     assert_eq!(left(&rig.block())[100], 0.25, "unset parameters read as 0");
     rig.handle.set_parameter("tension", 0.8);
@@ -692,6 +720,92 @@ fn parameter_rules_follow_set_parameter() {
     });
     assert_eq!(left(&rig.block())[100], 0.5);
     assert_eq!(rig.handle.parameter("later"), 3.0);
+}
+
+#[test]
+fn defined_parameters_start_at_their_default_and_stay_in_range() {
+    let mut rig = conditional_rig(serde_json::json!({
+        "default_clip": 0,
+        "rules": [{"target_clip": 1, "predicate":
+            {"kind": "ExternalParamCmp", "key": "tension", "op": "Gt", "value": 0.5}}]
+    }));
+    rig.send(EngineMessage::Play);
+    assert_eq!(left(&rig.block())[100], 0.25);
+
+    rig.send(EngineMessage::SaveProject {
+        path: "song.rgxproj".into(),
+    });
+
+    // A default above the threshold switches the rule on while nothing is set.
+    rig.send(EngineMessage::DefineParameter {
+        name: "tension".into(),
+        definition: Some(ParameterDef::new(0.75, 0.0, 1.0)),
+    });
+    assert_eq!(rig.handle.parameter("tension"), 0.75);
+    assert_eq!(
+        left(&rig.block())[100],
+        0.5,
+        "the default reaches the audio thread"
+    );
+    let info = rig.last_session().unwrap().parameters[0].clone();
+    assert_eq!(info.definition, Some(ParameterDef::new(0.75, 0.0, 1.0)));
+    assert!(!info.is_set);
+    assert!(rig.handle.is_modified(), "a definition is an edit");
+
+    // Set values are kept in the range.
+    rig.handle.set_parameter("tension", 7.0);
+    assert_eq!(rig.handle.parameter("tension"), 1.0);
+    rig.handle.set_parameter("tension", 0.1);
+    assert_eq!(left(&rig.block())[100], 0.25);
+    assert_eq!(
+        rig.handle.parameters_set(),
+        [("tension".to_string(), 0.1)].into()
+    );
+    rig.handle.reset_parameter("tension");
+    assert_eq!(rig.handle.parameter("tension"), 0.75);
+    assert_eq!(left(&rig.block())[100], 0.5);
+    assert!(rig.handle.parameters_set().is_empty());
+
+    // Undo takes the definition back; the parameter reads 0 again.
+    rig.send(EngineMessage::Undo);
+    assert_eq!(rig.handle.parameter("tension"), 0.0);
+    assert_eq!(left(&rig.block())[100], 0.25);
+    assert!(!rig.handle.is_modified());
+    rig.send(EngineMessage::Redo);
+    assert_eq!(rig.handle.parameter("tension"), 0.75);
+
+    // A definition no rule reads is still listed; values set for names nobody defines or
+    // reads are not.
+    rig.send(EngineMessage::DefineParameter {
+        name: "calm".into(),
+        definition: Some(ParameterDef::default()),
+    });
+    rig.handle.set_parameter("stray", 2.0);
+    rig.handle.set_parameter("calm", 0.5);
+    let listed: Vec<_> = rig
+        .last_session()
+        .unwrap()
+        .parameters
+        .iter()
+        .map(|p| (p.name.clone(), p.read_by_rules))
+        .collect();
+    assert_eq!(listed, [("calm".into(), false), ("tension".into(), true)]);
+    assert_eq!(
+        rig.handle.parameters_set(),
+        [("calm".to_string(), 0.5)].into()
+    );
+    rig.send(EngineMessage::DefineParameter {
+        name: "calm".into(),
+        definition: None,
+    });
+    assert_eq!(rig.last_session().unwrap().parameters.len(), 1);
+
+    // A new session starts with nothing set.
+    rig.handle.set_parameter("tension", 0.2);
+    let session = rig.handle.session().clone();
+    rig.handle.replace_session(session, Some((0, 0)));
+    assert_eq!(rig.handle.parameter("tension"), 0.75);
+    assert!(rig.handle.parameters_set().is_empty());
 }
 
 /// Clip level heard on each of `passes` loop passes of a 50% RandomChance rule.

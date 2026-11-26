@@ -42,6 +42,7 @@ fn demo_project() -> Project {
                     loop_end: None,
                 }],
             }],
+            parameters: vec![],
         },
         ui_state: None,
         metadata: None,
@@ -106,6 +107,20 @@ fn export_survives_the_file_encoding() {
         });
     project.session.banks[0].cues[0].layers[0].pan = Some(-0.5);
     project.session.banks[0].cues[0].layers[0].name = Some("Pads".into());
+    project.session.parameters = vec![
+        ProjectParameter {
+            name: "tension".into(),
+            default: 0.25,
+            min: 0.0,
+            max: 2.0,
+        },
+        ProjectParameter {
+            name: "danger".into(),
+            default: -1.0,
+            min: -1.0,
+            max: 1.0,
+        },
+    ];
     let session = build_export(&project, &ExportOptions::default())
         .expect("export")
         .session;
@@ -121,6 +136,16 @@ fn export_survives_the_file_encoding() {
     assert_eq!(decoded.cues[0].name.as_deref(), Some("Cue1"));
     assert_eq!(decoded.cues[0].layers[0].name.as_deref(), Some("Pads"));
     assert_eq!(element.name.as_deref(), Some("Elem1"));
+    let parameters: Vec<_> = decoded
+        .parameters
+        .iter()
+        .map(|p| (p.name.as_str(), p.default, p.min, p.max))
+        .collect();
+    assert_eq!(
+        parameters,
+        [("danger", -1.0, -1.0, 1.0), ("tension", 0.25, 0.0, 2.0)],
+        "parameter definitions, by name"
+    );
 
     // Without debug names, no names are written.
     let unnamed = build_export(

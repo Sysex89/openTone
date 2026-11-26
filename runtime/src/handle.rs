@@ -1,6 +1,6 @@
 //! The control side of the engine: owns the editable session and feeds the audio thread.
 
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -15,7 +15,10 @@ use crate::engine::{Command, EngineEvent, Garbage};
 use crate::graph::CueGraph;
 use crate::graph::ElementActivity;
 use crate::layer::Layer;
-use crate::{Bank, BankId, Cue, CueId, LoadPriority, Session, SessionInfo};
+use crate::session::parameter::effective_value;
+use crate::{
+    Bank, BankId, Cue, CueId, LoadPriority, ParameterDef, ParameterInfo, Session, SessionInfo,
+};
 
 /// Most graphs and preview sounds that may be queued for, held by, or waiting to come back
 /// from the audio thread at once. The garbage queue holds this many, so the audio thread can
@@ -144,11 +147,13 @@ pub enum EngineMessage {
         cue_id: CueId,
         element_id: u64,
     },
-    /// Copy an element, clips included.
+    /// Copy an element, clips included, onto the same layer. The copy starts
+    /// `offset_samples` after the original, or with `None` right where the original ends.
     DuplicateElementInCue {
         bank_id: BankId,
         cue_id: CueId,
         element_id: u64,
+        offset_samples: Option<u64>,
     },
     CreateBank {
         name: String,
@@ -210,11 +215,23 @@ pub enum EngineMessage {
         name: String,
         sample_rate: Option<u32>,
     },
-    /// Set an engine parameter, read by `ExternalParamCmp` conditional rules. Parameters
-    /// that were never set read as 0. Takes effect at the audio thread's next block.
+    /// Set an engine parameter, read by `ExternalParamCmp` conditional rules. A parameter
+    /// the session defines is kept in its range; until set it reads its default (0 without
+    /// a definition). Takes effect at the audio thread's next block. Not an edit: values
+    /// are not undone, and a new or replaced session starts with none set.
     SetParameter {
         name: String,
         value: f32,
+    },
+    /// Forget the value set for a parameter, so it reads its default again.
+    ResetParameter {
+        name: String,
+    },
+    /// Define a parameter (replacing any definition it has), or with `None` remove its
+    /// definition. An edit, saved with the session.
+    DefineParameter {
+        name: String,
+        definition: Option<ParameterDef>,
     },
     /// Take back the last edit to the session. Edits sent between two
     /// [`AudioEngineHandle::poll_events`] calls undo together.
@@ -303,6 +320,8 @@ enum UndoKey {
     ClipGain(u64),
     Behavior(BankId, CueId, u64),
     LoopRange,
+    /// A parameter's definition, by a hash of its name.
+    Parameter(u64),
 }
 
 /// A handle to the audio engine: the UI edits through it and reads events from it.
@@ -338,8 +357,9 @@ pub struct AudioEngineHandle {
     next_load_id: u64,
     pub sample_rate: u32,
     is_playing: bool,
-    /// Engine parameters by name: the ID the audio thread knows them by, and their value.
-    params: HashMap<String, (u32, f32)>,
+    /// Engine parameters by name: the ID the audio thread knows them by, and the value set
+    /// (none until set, or after a reset).
+    params: HashMap<String, (u32, Option<f32>)>,
     /// Seed for the next graph's random choices.
     seed: u64,
     undo: Vec<Snapshot>,
@@ -419,11 +439,14 @@ impl AudioEngineHandle {
             EngineMessage::Seek(position) => self.outbox.push_back(Command::Seek(position)),
             EngineMessage::NextPass => self.outbox.push_back(Command::NextPass),
             EngineMessage::SetParameter { name, value } => {
-                let id = self.param_entry(&name).0;
-                self.params.insert(name, (id, value));
-                self.outbox.push_back(Command::SetParam { id, value });
-                self.session_updated();
+                let value = match self.session.parameters.get(&name) {
+                    Some(def) => def.clamp(value),
+                    None if value.is_nan() => 0.0,
+                    None => value,
+                };
+                self.store_parameter(name, Some(value));
             }
+            EngineMessage::ResetParameter { name } => self.store_parameter(name, None),
             EngineMessage::Undo => self.step_history(true),
             EngineMessage::Redo => self.step_history(false),
             EngineMessage::SetLoopEnabled { enabled } => {
@@ -470,9 +493,56 @@ impl AudioEngineHandle {
         });
     }
 
-    /// Current value of an engine parameter (0 if it was never set).
+    /// Forget the value set for a parameter; see [`EngineMessage::ResetParameter`].
+    pub fn reset_parameter(&mut self, name: &str) {
+        self.send(EngineMessage::ResetParameter {
+            name: name.to_string(),
+        });
+    }
+
+    /// Current value of an engine parameter: the one set, or else its default (0 for a
+    /// parameter the session does not define).
     pub fn parameter(&self, name: &str) -> f32 {
-        self.params.get(name).map_or(0.0, |p| p.1)
+        effective_value(
+            self.session.parameters.get(name),
+            self.params.get(name).and_then(|p| p.1),
+        )
+    }
+
+    /// The parameters given a value (and not reset since), with their values. Only those the
+    /// session defines or its rules read: what the editor saves as test values.
+    pub fn parameters_set(&self) -> BTreeMap<String, f32> {
+        let read = self.parameters_read();
+        self.params
+            .iter()
+            .filter_map(|(name, (_, value))| Some((name, (*value)?)))
+            .filter(|(name, _)| {
+                self.session.parameters.contains_key(name.as_str()) || read.contains(name.as_str())
+            })
+            .map(|(name, value)| (name.clone(), value))
+            .collect()
+    }
+
+    /// Names of the parameters conditional rules anywhere in the session read.
+    fn parameters_read(&self) -> BTreeSet<&str> {
+        self.session
+            .banks
+            .values()
+            .flat_map(|bank| bank.cues.values())
+            .flat_map(|cue| cue.layers.iter())
+            .flat_map(|layer| layer.elements.iter())
+            .flat_map(|element| element.parameter_keys())
+            .collect()
+    }
+
+    /// Record a parameter's set value (`None`: unset) and pass what it now reads as to the
+    /// audio thread.
+    fn store_parameter(&mut self, name: String, set: Option<f32>) {
+        let id = self.param_entry(&name).0;
+        let value = effective_value(self.session.parameters.get(&name), set);
+        self.params.insert(name, (id, set));
+        self.outbox.push_back(Command::SetParam { id, value });
+        self.session_updated();
     }
 
     /// Make random choices (Random elements, RandomChance rules) repeatable: graphs built
@@ -499,13 +569,20 @@ impl AudioEngineHandle {
         self.join_next_edit = true;
     }
 
-    /// ID and value of a parameter, giving it an ID if it has none yet.
-    fn param_entry(&mut self, name: &str) -> (u32, f32) {
+    /// Forget every value set, so each parameter reads its default.
+    fn unset_parameters(&mut self) {
+        for entry in self.params.values_mut() {
+            entry.1 = None;
+        }
+    }
+
+    /// ID and set value of a parameter, giving it an ID if it has none yet.
+    fn param_entry(&mut self, name: &str) -> (u32, Option<f32>) {
         let next_id = self.params.len() as u32;
         *self
             .params
             .entry(name.to_string())
-            .or_insert((next_id, 0.0))
+            .or_insert((next_id, None))
     }
 
     /// Remember the session as it is, before an edit changes it. Edits join the current step
@@ -1186,6 +1263,7 @@ impl AudioEngineHandle {
                 bank_id,
                 cue_id,
                 element_id,
+                offset_samples,
             } => {
                 if let Some(cue) = cue_mut(&mut self.session, bank_id, cue_id)
                     && let Some(original) = cue
@@ -1196,13 +1274,28 @@ impl AudioEngineHandle {
                         .cloned()
                 {
                     let id = cue.next_element_id();
-                    let copy = original
-                        .duplicate(id, format!("{} Copy", original.name), || cue.next_clip_id());
+                    let mut copy =
+                        original.duplicate(id, format!("{} Copy", original.name), || {
+                            cue.next_clip_id()
+                        });
+                    copy.start_time_samples = original
+                        .start_time_samples
+                        .saturating_add(offset_samples.unwrap_or(original.duration_samples));
                     if let Some(layer) = cue.get_layer_mut(original.layer_id) {
                         layer.elements.push(copy);
                     }
                 }
             }
+            EngineMessage::DefineParameter { name, definition } => match definition {
+                Some(def) => {
+                    self.session
+                        .parameters
+                        .insert(name, ParameterDef::new(def.default, def.min, def.max));
+                }
+                None => {
+                    self.session.parameters.remove(&name);
+                }
+            },
             EngineMessage::CreateBank {
                 name,
                 load_priority,
@@ -1299,6 +1392,7 @@ impl AudioEngineHandle {
             } => {
                 self.session = *session;
                 self.active_cue = active_cue;
+                self.unset_parameters();
                 self.new_version();
                 self.saved_version = self.version;
                 return self.restart();
@@ -1307,6 +1401,7 @@ impl AudioEngineHandle {
                 let rate = sample_rate.unwrap_or(self.sample_rate);
                 self.session = default_session(name, rate);
                 self.active_cue = Some((0, 0));
+                self.unset_parameters();
                 self.new_version();
                 self.saved_version = self.version;
                 return self.restart();
@@ -1319,6 +1414,7 @@ impl AudioEngineHandle {
             | EngineMessage::SetLoopEnabled { .. }
             | EngineMessage::SetLoopRange { .. }
             | EngineMessage::SetParameter { .. }
+            | EngineMessage::ResetParameter { .. }
             | EngineMessage::Undo
             | EngineMessage::Redo => {}
         }
@@ -1347,18 +1443,21 @@ impl AudioEngineHandle {
     fn session_updated(&mut self) {
         let mut info = SessionInfo::from(&self.session);
         info.active_cue = self.active_cue;
-        let keys: BTreeSet<&str> = self
-            .session
-            .banks
-            .values()
-            .flat_map(|bank| bank.cues.values())
-            .flat_map(|cue| cue.layers.iter())
-            .flat_map(|layer| layer.elements.iter())
-            .flat_map(|element| element.parameter_keys())
+        let read = self.parameters_read();
+        let names: BTreeSet<&str> = read
+            .iter()
+            .copied()
+            .chain(self.session.parameters.keys().map(String::as_str))
             .collect();
-        info.parameters = keys
+        info.parameters = names
             .into_iter()
-            .map(|key| (key.to_string(), self.parameter(key)))
+            .map(|name| ParameterInfo {
+                name: name.to_string(),
+                value: self.parameter(name),
+                is_set: self.params.get(name).is_some_and(|p| p.1.is_some()),
+                definition: self.session.parameters.get(name).copied(),
+                read_by_rules: read.contains(name),
+            })
             .collect();
         info.can_undo = self.can_undo();
         info.can_redo = self.can_redo();
@@ -1394,6 +1493,7 @@ impl AudioEngineHandle {
             .wrapping_add(1_442_695_040_888_963_407);
         let seed = self.seed;
         let params = &mut self.params;
+        let definitions = &self.session.parameters;
         let active = self
             .active_cue
             .and_then(|key| Some((key, self.session.get_bank(key.0)?.get_cue(key.1)?)));
@@ -1401,7 +1501,8 @@ impl AudioEngineHandle {
             Some((key, cue)) => Command::SetGraph {
                 graph: CueGraph::build(key, cue, seed, &mut |name| {
                     let next_id = params.len() as u32;
-                    *params.entry(name.to_string()).or_insert((next_id, 0.0))
+                    let (id, set) = *params.entry(name.to_string()).or_insert((next_id, None));
+                    (id, effective_value(definitions.get(name), set))
                 }),
                 reset,
             },
@@ -1520,6 +1621,12 @@ fn undo_scope(message: &EngineMessage) -> UndoScope {
             element_id,
             ..
         } => Some(UndoKey::Behavior(*bank_id, *cue_id, *element_id)),
+        M::DefineParameter { name, .. } => {
+            use std::hash::{Hash, Hasher};
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            name.hash(&mut hasher);
+            Some(UndoKey::Parameter(hasher.finish()))
+        }
         _ => None,
     };
     UndoScope::Step(key)

@@ -93,6 +93,12 @@ pub fn session_from_export(
     session.global_settings.sample_rate = engine_rate;
     session.global_settings.master_volume = export.master_volume.max(0.0);
     session.global_settings.fade_ms = export.fade_ms;
+    session.global_settings.duck = export.duck.into();
+    session.parameter_labels = export
+        .parameter_labels
+        .iter()
+        .map(|p| (p.name.clone(), p.labels.clone()))
+        .collect();
     session.parameters = export
         .parameters
         .iter()
@@ -252,6 +258,22 @@ pub fn session_from_export(
             cue.rules = rules;
         }
     }
+    session.state_groups = export
+        .state_groups
+        .iter()
+        .map(|group| crate::StateGroup {
+            name: group.name.clone(),
+            voice: (&group.voice).into(),
+            states: group
+                .states
+                .iter()
+                .map(|(name, cue)| crate::NamedState {
+                    name: name.clone(),
+                    cue: cue.and_then(|key| ids.get(&key).copied()),
+                })
+                .collect(),
+        })
+        .collect();
     LoadedExport {
         session,
         first_cue,

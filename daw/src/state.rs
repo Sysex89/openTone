@@ -81,6 +81,14 @@ pub struct DawState {
     pub close_confirmed: bool,
     /// The window title last set, so it is only sent when it changes.
     pub window_title: String,
+    /// A connection to a running game's live link, while there is one.
+    pub live: Option<crate::live_client::LiveClient>,
+    /// The port the "Connect to Game" dialog offers, and whether the dialog is open.
+    pub live_port: u16,
+    pub connect_open: bool,
+    /// The connected game's music, if it plays the cue on show: its playhead (at the
+    /// editor's rate) and what its elements chose, by element name. Updated each frame.
+    pub game_view: Option<crate::ui::game_panel::GameView>,
 }
 
 /// A project being loaded on a background thread; decoding its audio can take a while.
@@ -300,6 +308,10 @@ impl DawState {
             clipboard: Vec::new(),
             close_confirmed: false,
             window_title: String::new(),
+            live: None,
+            live_port: crate::live_client::DEFAULT_PORT,
+            connect_open: false,
+            game_view: None,
         }
     }
 

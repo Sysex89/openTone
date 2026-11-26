@@ -14,9 +14,11 @@ pub mod ui {
     pub mod bank_browser;
     pub mod context_menu;
     pub mod curve_editor;
+    pub mod game_panel;
     pub mod icons;
     pub mod inspector;
     pub mod shortcuts;
+    pub mod states_panel;
     pub mod status_panel;
     pub mod timeline;
     pub mod timeline_marks;
@@ -44,5 +46,6 @@ pub mod utils {
 }
 
 // Project utilities (serialization helpers)
+pub mod live_client;
 pub mod project_util;
 pub mod recent;

@@ -51,6 +51,9 @@ impl BankBrowser {
                             engine.send(runtime::EngineMessage::SetFadeTime { ms: fade_ms });
                         }
                     });
+                    let duck = session.global_settings.duck;
+                    crate::ui::states_panel::ducking_section(ui, engine, duck);
+                    crate::ui::states_panel::states_section(ui, engine, state);
                     ui.separator();
                 }
 

@@ -69,6 +69,7 @@ pub fn draw_ui(state: &mut DawState, engine_handle: &mut AudioEngineHandle, ui: 
 
     // Show UI components
     StatusPanel::show(state, engine_handle, ui);
+    crate::ui::game_panel::show(state, ui);
     BankBrowser::show(state, engine_handle, ui);
     AssetBrowser::show(state, engine_handle, ui);
     Inspector::show(state, engine_handle, ui);

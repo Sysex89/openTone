@@ -43,6 +43,7 @@ pub fn handle_engine_events(state: &mut DawState, engine_handle: &mut AudioEngin
                 state.playhead_position = position;
             }
             UIEvent::CueChanged { .. }
+            | UIEvent::StateChanged { .. }
             | UIEvent::VoiceStarted { .. }
             | UIEvent::VoiceEnded { .. }
             | UIEvent::MarkerReached { .. }

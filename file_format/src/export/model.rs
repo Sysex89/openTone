@@ -5,7 +5,10 @@
 
 use crate::LoadPriority;
 use crate::keys::{AssetKey, ClipKey, CueKey, ElementKey};
-use crate::project::model::{CueEnter, CueJump, CueLeave, CueMarker, CueStinger};
+use crate::project::model::{
+    CueEnter, CueJump, CueLeave, CueMarker, CueStinger, DuckingSettings, ParameterLabels,
+    StateVoiceFile,
+};
 use crate::version::ExportFileVersion;
 use serde::{Deserialize, Serialize};
 
@@ -23,6 +26,18 @@ pub struct RuntimeSession {
     pub fade_ms: u32,
     /// Definitions of the engine parameters the cues' rules read, sorted by name.
     pub parameters: Vec<RuntimeParameter>,
+    pub duck: DuckingSettings,
+    pub parameter_labels: Vec<ParameterLabels>,
+    pub state_groups: Vec<RuntimeStateGroup>,
+}
+
+/// A set of states of which one holds at a time; cues named by key.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RuntimeStateGroup {
+    pub name: String,
+    pub voice: StateVoiceFile,
+    /// Each state's name and the cue it plays.
+    pub states: Vec<(String, Option<CueKey>)>,
 }
 
 /// An engine parameter's definition: the value it has until the game sets it, the range set

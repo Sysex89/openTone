@@ -85,6 +85,25 @@ Within a cue, jump regions move the playhead while a parameter condition holds: 
 reaches the region's end or the next marker inside it, it jumps to the region's start (a
 loop that lets go when the condition does) or to a marker.
 
+A game can name situations instead of cues. The composer sets up state groups ("Music":
+explore, combat), each state naming a cue for the music or for a named bed;
+`engine.set_state("Music", "combat")` changes that voice as the cues' settings say.
+Parameters may have labelled values, set with `engine.set_parameter_label("tension",
+"calm")`.
+
+`engine.duck()` dips the music and beds (not stingers) under dialogue, by the session's
+depth and attack; `engine.unduck()` brings them back over its release. Calls nest, so
+overlapping lines each duck and unduck.
+
+`engine.find_element(bank_id, cue_id, "Drums")` finds an element by name;
+`engine.chosen_clips(...)` names the clips it plays now and `engine.playhead(voice)` gives a
+voice's position.
+
+`engine.enable_live_link(port)` lets the editor watch the game on the same machine: its
+"Connect to Game…" shows the game's voices, parameters, states and ducking, and its
+playhead and choices on the cue on show. Nothing comes back to the game. Call
+`poll_events` regularly for the link to send.
+
 `poll_events` reports where the music is, each with its voice and exact timeline position:
 `UIEvent::MarkerReached` (with the marker's name), `Looped`, `Jumped`, `CueEnded`,
 `CueChanged`, `VoiceStarted` and `VoiceEnded`. They arrive after the audio block they happen

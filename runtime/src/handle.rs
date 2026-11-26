@@ -21,7 +21,8 @@ use crate::layer::{Layer, VolumeCurve};
 use crate::session::parameter::effective_value;
 use crate::voice::{EntryPlan, ExitPlan, MAIN_VOICE, Plan, StingerPlan, VoiceId};
 use crate::{
-    Bank, BankId, Cue, CueId, LoadPriority, ParameterDef, ParameterInfo, Session, SessionInfo,
+    Bank, BankId, Cue, CueId, Ducking, LoadPriority, ParameterDef, ParameterInfo, Session,
+    SessionInfo, StateGroup, StateVoice,
 };
 
 /// Most graphs and preview sounds that may be queued for, held by, or waiting to come back
@@ -395,6 +396,42 @@ pub enum EngineMessage {
     SetFadeTime {
         ms: u32,
     },
+    /// Set how the music and beds dip while the game asks ([`AudioEngineHandle::duck`]).
+    SetDucking {
+        duck: Ducking,
+    },
+    /// Set a parameter's labelled values: what a game may set it to by name.
+    SetParameterLabels {
+        name: String,
+        labels: Vec<(String, f32)>,
+    },
+    /// Add a state group (on the music, with no states yet).
+    AddStateGroup {
+        name: String,
+    },
+    /// Replace the state group at `index`.
+    SetStateGroup {
+        index: usize,
+        group: StateGroup,
+    },
+    DeleteStateGroup {
+        index: usize,
+    },
+    /// Put a state group in one of its states, as a game does: its voice changes to the
+    /// state's cue (see [`StateGroup`]). Unknown names are ignored. Not an edit.
+    SetState {
+        group: String,
+        state: String,
+    },
+    /// Set a parameter to one of its labelled values. Unknown labels are ignored. Not an
+    /// edit.
+    SetParameterLabel {
+        name: String,
+        label: String,
+    },
+    /// Duck the music and beds, or let them come back (see [`AudioEngineHandle::duck`]). Not
+    /// an edit.
+    Duck(bool),
     /// Take back the last edit to the session. Edits sent between two
     /// [`AudioEngineHandle::poll_events`] calls undo together.
     Undo,
@@ -507,6 +544,11 @@ pub enum UIEvent {
     VoiceEnded {
         voice: VoiceId,
     },
+    /// A state group was put in a state ([`EngineMessage::SetState`]).
+    StateChanged {
+        group: String,
+        state: String,
+    },
 }
 
 /// What a background load is for.
@@ -563,6 +605,9 @@ enum UndoKey {
     Parameter(u64),
     MasterVolume,
     FadeTime,
+    Ducking,
+    ParameterLabels(u64),
+    StateGroup(usize),
 }
 
 /// A handle to the audio engine: the UI edits through it and reads events from it.
@@ -600,6 +645,18 @@ pub struct AudioEngineHandle {
     /// Changes of cue going through a bridge: once the voice plays the bridge, it changes on
     /// to the cue after it.
     after_bridge: HashMap<VoiceId, Bridge>,
+    /// Where each voice other than the music has got to, as last reported.
+    voice_playheads: HashMap<VoiceId, u64>,
+    /// The voices of state groups' beds, by bed name.
+    beds: HashMap<String, VoiceId>,
+    /// Each state group's state, as last set.
+    states_now: BTreeMap<String, String>,
+    /// Calls to `duck` not yet matched by `unduck`.
+    duck_count: u32,
+    /// Where the music's playhead has got to, as last reported.
+    main_playhead: u64,
+    /// The live link to an editor, once the game turns it on.
+    live: Option<crate::live::LiveLink>,
     ui_events: VecDeque<UIEvent>,
     loads: LoadQueue,
     pending_loads: HashMap<u64, PendingLoad>,
@@ -615,7 +672,7 @@ pub struct AudioEngineHandle {
     /// Seed for the next graph's random choices.
     seed: u64,
     /// The master volume and fade length last sent to the audio thread.
-    output_sent: Option<(f32, u32)>,
+    output_sent: Option<(f32, u32, Ducking)>,
     undo: Vec<Snapshot>,
     redo: Vec<Snapshot>,
     /// Identifies the session's contents: every edit gives it a new number, undo and redo
@@ -655,6 +712,12 @@ impl AudioEngineHandle {
             voices: BTreeMap::new(),
             next_voice: MAIN_VOICE + 1,
             after_bridge: HashMap::new(),
+            voice_playheads: HashMap::new(),
+            beds: HashMap::new(),
+            states_now: BTreeMap::new(),
+            duck_count: 0,
+            main_playhead: 0,
+            live: None,
             ui_events: VecDeque::new(),
             loads: LoadQueue::new(AssetLoader::new(sample_rate)),
             pending_loads: HashMap::new(),
@@ -716,6 +779,34 @@ impl AudioEngineHandle {
                 bank_id,
                 cue_id,
             } => self.play_stinger_as(voice, (bank_id, cue_id)),
+            EngineMessage::SetState { group, state } => self.set_state_now(&group, &state),
+            EngineMessage::SetParameterLabel { name, label } => {
+                let value = self
+                    .session
+                    .parameter_labels
+                    .get(&name)
+                    .and_then(|labels| labels.iter().find(|(l, _)| *l == label))
+                    .map(|&(_, value)| value);
+                if let Some(value) = value {
+                    self.send(EngineMessage::SetParameter {
+                        name,
+                        value,
+                        immediate: false,
+                    });
+                }
+            }
+            EngineMessage::Duck(on) => {
+                let was = self.duck_count > 0;
+                if on {
+                    self.duck_count += 1;
+                } else {
+                    self.duck_count = self.duck_count.saturating_sub(1);
+                }
+                let is = self.duck_count > 0;
+                if was != is {
+                    self.outbox.push_back(Command::Duck(is));
+                }
+            }
             EngineMessage::StopVoice { voice } => {
                 let fade = self
                     .voice_cue(voice)
@@ -1204,7 +1295,10 @@ impl AudioEngineHandle {
         let mut playhead = None;
         while let Some(event) = self.events.try_pop() {
             match event {
-                EngineEvent::Playhead(p) => playhead = Some(p),
+                EngineEvent::Playhead(p) => {
+                    playhead = Some(p);
+                    self.main_playhead = p;
+                }
                 EngineEvent::Param { id, value, moving } => {
                     if moving {
                         self.params_gliding.insert(id, value);
@@ -1319,8 +1413,13 @@ impl AudioEngineHandle {
                         cue_id: cue.1,
                     });
                 }
+                EngineEvent::VoicePlayhead { voice, position } => {
+                    self.voice_playheads.insert(voice, position);
+                }
                 EngineEvent::VoiceEnded { voice } => {
                     self.voices.remove(&voice);
+                    self.voice_playheads.remove(&voice);
+                    self.beds.retain(|_, v| *v != voice);
                     self.after_bridge.remove(&voice);
                     self.ui_events.push_back(UIEvent::VoiceEnded { voice });
                 }
@@ -1337,6 +1436,12 @@ impl AudioEngineHandle {
         self.finish_loads();
         self.flush();
         self.undo_step_open = false;
+        if self.live.as_mut().is_some_and(|live| live.due()) {
+            let snapshot = self.live_snapshot();
+            if let Some(live) = &self.live {
+                live.send(&snapshot);
+            }
+        }
         self.ui_events.drain(..)
     }
 
@@ -1965,6 +2070,27 @@ impl AudioEngineHandle {
                 };
             }
             EngineMessage::SetFadeTime { ms } => self.session.global_settings.fade_ms = ms,
+            EngineMessage::SetDucking { duck } => self.session.global_settings.duck = duck,
+            EngineMessage::SetParameterLabels { name, labels } => {
+                if labels.is_empty() {
+                    self.session.parameter_labels.remove(&name);
+                } else {
+                    self.session.parameter_labels.insert(name, labels);
+                }
+            }
+            EngineMessage::AddStateGroup { name } => {
+                self.session.state_groups.push(StateGroup::new(name));
+            }
+            EngineMessage::SetStateGroup { index, group } => {
+                if let Some(slot) = self.session.state_groups.get_mut(index) {
+                    *slot = group;
+                }
+            }
+            EngineMessage::DeleteStateGroup { index } => {
+                if index < self.session.state_groups.len() {
+                    self.session.state_groups.remove(index);
+                }
+            }
             EngineMessage::RenameBank { bank_id, new_name } => {
                 if let Some(bank) = self.session.get_bank_mut(bank_id) {
                     bank.name = new_name;
@@ -2011,6 +2137,13 @@ impl AudioEngineHandle {
                     bank.remove_cue(cue_id);
                 }
                 self.forget_cues_in_rules(|key| key == (bank_id, cue_id));
+                for group in &mut self.session.state_groups {
+                    for state in &mut group.states {
+                        if state.cue == Some((bank_id, cue_id)) {
+                            state.cue = None;
+                        }
+                    }
+                }
                 if self.active_cue == Some((bank_id, cue_id)) {
                     self.active_cue = None;
                     self.is_playing = false;
@@ -2053,6 +2186,9 @@ impl AudioEngineHandle {
             | EngineMessage::PlayAlongside { .. }
             | EngineMessage::PlayStinger { .. }
             | EngineMessage::StopVoice { .. }
+            | EngineMessage::SetState { .. }
+            | EngineMessage::SetParameterLabel { .. }
+            | EngineMessage::Duck(_)
             | EngineMessage::Undo
             | EngineMessage::Redo => {}
         }
@@ -2064,6 +2200,8 @@ impl AudioEngineHandle {
         self.is_playing = false;
         self.pending_cue = None;
         self.after_bridge.clear();
+        self.beds.clear();
+        self.states_now.clear();
         // Beds and stingers of the old session end with it.
         if !self.voices.is_empty() {
             self.outbox.push_back(Command::Stop);
@@ -2108,6 +2246,7 @@ impl AudioEngineHandle {
             .iter()
             .copied()
             .chain(self.session.parameters.keys().map(String::as_str))
+            .chain(self.session.parameter_labels.keys().map(String::as_str))
             .collect();
         info.parameters = names
             .into_iter()
@@ -2116,6 +2255,12 @@ impl AudioEngineHandle {
                 value: self.parameter(name),
                 is_set: self.params.get(name).is_some_and(|p| p.1.is_some()),
                 definition: self.session.parameters.get(name).copied(),
+                labels: self
+                    .session
+                    .parameter_labels
+                    .get(name)
+                    .cloned()
+                    .unwrap_or_default(),
                 is_read: read.contains(name),
             })
             .collect();
@@ -2173,12 +2318,13 @@ impl AudioEngineHandle {
             (None, command) => self.outbox.push_back(command),
         }
         let settings = &self.session.global_settings;
-        let output = (settings.master_volume, settings.fade_ms);
+        let output = (settings.master_volume, settings.fade_ms, settings.duck);
         if self.output_sent != Some(output) {
             self.output_sent = Some(output);
             self.outbox.push_back(Command::SetOutput {
                 master_volume: output.0,
                 fade_ms: output.1,
+                duck: output.2,
             });
         }
     }
@@ -2248,6 +2394,218 @@ impl AudioEngineHandle {
     /// Fade a voice out and end it; see [`EngineMessage::StopVoice`].
     pub fn stop_voice(&mut self, voice: VoiceId) {
         self.send(EngineMessage::StopVoice { voice });
+    }
+
+    /// Put a state group in one of its states, as a game does; see
+    /// [`EngineMessage::SetState`].
+    pub fn set_state(&mut self, group: &str, state: &str) {
+        self.send(EngineMessage::SetState {
+            group: group.to_string(),
+            state: state.to_string(),
+        });
+    }
+
+    /// The state a group was last set to.
+    pub fn state(&self, group: &str) -> Option<&str> {
+        self.states_now.get(group).map(String::as_str)
+    }
+
+    /// Every group's state, as last set, by group name.
+    pub fn states(&self) -> &BTreeMap<String, String> {
+        &self.states_now
+    }
+
+    /// Set a parameter to one of its labelled values, gliding there at its speed; see
+    /// [`EngineMessage::SetParameterLabel`].
+    pub fn set_parameter_label(&mut self, name: &str, label: &str) {
+        self.send(EngineMessage::SetParameterLabel {
+            name: name.to_string(),
+            label: label.to_string(),
+        });
+    }
+
+    /// Duck the music and beds (not stingers) as the session's [`Ducking`] says, until a
+    /// matching [`Self::unduck`]: calls nest, so overlapping lines of dialogue each duck and
+    /// unduck.
+    pub fn duck(&mut self) {
+        self.send(EngineMessage::Duck(true));
+    }
+
+    /// Undo one [`Self::duck`]; the music comes back up when none is left.
+    pub fn unduck(&mut self) {
+        self.send(EngineMessage::Duck(false));
+    }
+
+    /// Whether the music is ducked.
+    pub fn is_ducked(&self) -> bool {
+        self.duck_count > 0
+    }
+
+    /// Let an editor on this machine watch what the engine plays: listen on `127.0.0.1:port`
+    /// (0: a free port) and send connected editors a snapshot several times a second, from
+    /// [`Self::poll_events`]. Read-only: nothing comes back. Returns the port.
+    pub fn enable_live_link(&mut self, port: u16) -> std::io::Result<u16> {
+        if let Some(live) = &self.live {
+            return Ok(live.port);
+        }
+        let live = crate::live::LiveLink::start(port)?;
+        let port = live.port;
+        self.live = Some(live);
+        Ok(port)
+    }
+
+    /// What the live link reports: the voices, parameters, states and the music's choices.
+    pub fn live_snapshot(&self) -> crate::live::LiveSnapshot {
+        use file_format::live::{LiveElement, LiveParameter, LiveVoice};
+        let names = |key: (BankId, CueId)| {
+            let bank = self.session.get_bank(key.0);
+            let cue = bank.and_then(|b| b.get_cue(key.1));
+            (
+                bank.map_or_else(String::new, |b| b.name.clone()),
+                cue.map_or_else(String::new, |c| c.name.clone()),
+            )
+        };
+        let mut voices = Vec::new();
+        if let Some(key) = self.active_cue {
+            let (bank, cue) = names(key);
+            voices.push(LiveVoice {
+                voice: MAIN_VOICE,
+                bank,
+                cue,
+                playhead: self.main_playhead,
+                playing: self.is_playing,
+            });
+        }
+        for (&voice, &key) in &self.voices {
+            let (bank, cue) = names(key);
+            voices.push(LiveVoice {
+                voice,
+                bank,
+                cue,
+                playhead: self.voice_playheads.get(&voice).copied().unwrap_or(0),
+                playing: true,
+            });
+        }
+        let read = self.parameters_read();
+        let names_read: BTreeSet<&str> = read
+            .iter()
+            .copied()
+            .chain(self.session.parameters.keys().map(String::as_str))
+            .collect();
+        let parameters = names_read
+            .into_iter()
+            .map(|name| LiveParameter {
+                name: name.to_string(),
+                value: self.parameter(name),
+                now: self.parameter_now(name),
+            })
+            .collect();
+        let elements = self
+            .active_cue
+            .and_then(|key| Some((key, self.session.get_bank(key.0)?.get_cue(key.1)?)))
+            .map(|(key, cue)| {
+                cue.layers
+                    .iter()
+                    .flat_map(|l| l.elements.iter())
+                    .filter_map(|element| {
+                        let clips = self.chosen_clips(key.0, key.1, element.id);
+                        (!clips.is_empty()).then(|| LiveElement {
+                            name: element.name.clone(),
+                            clips,
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        crate::live::LiveSnapshot {
+            session: self.session.name.clone(),
+            sample_rate: self.sample_rate,
+            voices,
+            parameters,
+            states: self
+                .states_now
+                .iter()
+                .map(|(g, s)| (g.clone(), s.clone()))
+                .collect(),
+            ducked: self.duck_count > 0,
+            elements,
+        }
+    }
+
+    /// The first element of a cue named `name`, if any.
+    pub fn find_element(&self, bank_id: BankId, cue_id: CueId, name: &str) -> Option<u64> {
+        let cue = self.session.get_bank(bank_id)?.get_cue(cue_id)?;
+        cue.layers
+            .iter()
+            .flat_map(|l| l.elements.iter())
+            .find(|e| e.name == name)
+            .map(|e| e.id)
+    }
+
+    /// The names of the clips an element is playing now (none while the playhead is outside
+    /// it or it has not played).
+    pub fn chosen_clips(&self, bank_id: BankId, cue_id: CueId, element_id: u64) -> Vec<String> {
+        let activity = self.element_activity(bank_id, cue_id, element_id);
+        find_element(&self.session, bank_id, cue_id, element_id)
+            .map(|element| {
+                element
+                    .clips
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| *i < 64 && activity.clips & (1 << i) != 0)
+                    .map(|(_, clip)| clip.name.clone())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Where a voice's playhead has got to (the music's, as `UIEvent::UpdatePlayhead`
+    /// reports it; others' after each block). `None` for a voice not playing.
+    pub fn playhead(&self, voice: VoiceId) -> Option<u64> {
+        if voice == MAIN_VOICE {
+            self.active_cue.map(|_| self.main_playhead)
+        } else {
+            self.voice_playheads.get(&voice).copied()
+        }
+    }
+
+    /// Change a state group's voice to the cue of its state `state`.
+    fn set_state_now(&mut self, group: &str, state: &str) {
+        let Some(found) = self.session.state_groups.iter().find(|g| g.name == group) else {
+            return;
+        };
+        let Some(named) = found.states.iter().find(|s| s.name == state) else {
+            return;
+        };
+        let (voice, cue) = (found.voice.clone(), named.cue);
+        self.states_now.insert(group.to_string(), state.to_string());
+        self.ui_events.push_back(UIEvent::StateChanged {
+            group: group.to_string(),
+            state: state.to_string(),
+        });
+        match (voice, cue) {
+            (StateVoice::Music, Some(cue)) => {
+                self.after_bridge.remove(&MAIN_VOICE);
+                self.start_transition(MAIN_VOICE, cue, None, None);
+            }
+            (StateVoice::Music, None) => {}
+            (StateVoice::Bed(bed), Some(cue)) => match self.beds.get(&bed).copied() {
+                Some(voice) => {
+                    self.after_bridge.remove(&voice);
+                    self.start_transition(voice, cue, None, None);
+                }
+                None => {
+                    let voice = self.new_voice_id();
+                    self.beds.insert(bed, voice);
+                    self.play_alongside_as(voice, cue);
+                }
+            },
+            (StateVoice::Bed(bed), None) => {
+                if let Some(voice) = self.beds.remove(&bed) {
+                    self.send(EngineMessage::StopVoice { voice });
+                }
+            }
+        }
     }
 
     /// The voices playing besides the music, with their cues, by ID.
@@ -2556,7 +2914,10 @@ fn undo_scope(message: &EngineMessage) -> UndoScope {
         | M::TransitionTo { .. }
         | M::PlayAlongside { .. }
         | M::PlayStinger { .. }
-        | M::StopVoice { .. } => {
+        | M::StopVoice { .. }
+        | M::SetState { .. }
+        | M::SetParameterLabel { .. }
+        | M::Duck(_) => {
             return UndoScope::None;
         }
         M::ReplaceSession { .. } | M::NewProject { .. } => return UndoScope::ClearsHistory,
@@ -2604,6 +2965,14 @@ fn undo_scope(message: &EngineMessage) -> UndoScope {
         M::MoveClip { .. } => Some(UndoKey::MoveClip),
         M::SetMasterVolume { .. } => Some(UndoKey::MasterVolume),
         M::SetFadeTime { .. } => Some(UndoKey::FadeTime),
+        M::SetDucking { .. } => Some(UndoKey::Ducking),
+        M::SetParameterLabels { name, .. } => {
+            use std::hash::{Hash, Hasher};
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            name.hash(&mut hasher);
+            Some(UndoKey::ParameterLabels(hasher.finish()))
+        }
+        M::SetStateGroup { index, .. } => Some(UndoKey::StateGroup(*index)),
         M::SetClipGain { clip_id, .. } => Some(UndoKey::ClipGain(*clip_id)),
         M::SetClipTrim { clip_id, .. } => Some(UndoKey::ClipTrim(*clip_id)),
         M::SetClipFades { clip_id, .. } => Some(UndoKey::ClipFades(*clip_id)),

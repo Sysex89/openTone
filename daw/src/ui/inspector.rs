@@ -1519,6 +1519,7 @@ fn parameter_row(ui: &mut egui::Ui, engine: &mut AudioEngineHandle, parameter: &
             engine.reset_parameter(name);
         }
     });
+    labels_editor(ui, engine, parameter);
     ui.indent("definition", |ui| {
         if !parameter.is_read {
             ui.small("Nothing reads it.");
@@ -1619,6 +1620,75 @@ fn parameter_row(ui: &mut egui::Ui, engine: &mut AudioEngineHandle, parameter: &
                 engine,
                 Some(ParameterDef::new(default, min, max).with_speed(rise, fall)),
             );
+        }
+    });
+}
+
+/// A parameter's labelled values (what a game may set it to by name), editable, with a
+/// choice that sets the value by label to try it.
+fn labels_editor(ui: &mut egui::Ui, engine: &mut AudioEngineHandle, parameter: &ParameterInfo) {
+    let name = &parameter.name;
+    ui.indent("labels", |ui| {
+        let mut labels = parameter.labels.clone();
+        let mut changed = false;
+        let mut remove = None;
+        for (index, (label, value)) in labels.iter_mut().enumerate() {
+            ui.push_id(("label", index), |ui| {
+                ui.horizontal(|ui| {
+                    changed |= ui
+                        .add(egui::TextEdit::singleline(label).desired_width(70.0))
+                        .on_hover_text("A name a game may set the parameter by")
+                        .changed();
+                    ui.label("=");
+                    changed |= ui
+                        .add(egui::DragValue::new(value).speed(0.01))
+                        .on_hover_text("The value it stands for")
+                        .changed();
+                    if ui
+                        .add(Icon::Close.button(ui, "Remove label").small())
+                        .on_hover_text("Remove label")
+                        .clicked()
+                    {
+                        remove = Some(index);
+                    }
+                });
+            });
+        }
+        if let Some(index) = remove {
+            labels.remove(index);
+            changed = true;
+        }
+        ui.horizontal(|ui| {
+            if ui
+                .small_button("Add a label")
+                .on_hover_text("Name a value, for the game to set the parameter by name")
+                .clicked()
+            {
+                labels.push((format!("label {}", labels.len() + 1), parameter.value));
+                changed = true;
+            }
+            if !parameter.labels.is_empty() {
+                let current = parameter
+                    .labels
+                    .iter()
+                    .find(|(_, v)| *v == parameter.value)
+                    .map_or("(between labels)".to_string(), |(l, _)| l.clone());
+                egui::ComboBox::from_label("Set to")
+                    .selected_text(current)
+                    .show_ui(ui, |ui| {
+                        for (label, _) in &parameter.labels {
+                            if ui.selectable_label(false, label).clicked() {
+                                engine.set_parameter_label(name, label);
+                            }
+                        }
+                    });
+            }
+        });
+        if changed {
+            engine.send(EngineMessage::SetParameterLabels {
+                name: name.clone(),
+                labels,
+            });
         }
     });
 }

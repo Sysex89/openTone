@@ -28,6 +28,8 @@ pub struct SessionInfo {
     /// Audio files that clips use but that could not be read, sorted. Filled in by the
     /// engine.
     pub missing_files: Vec<String>,
+    /// Named states a game sets.
+    pub state_groups: Vec<crate::session::StateGroup>,
 }
 
 impl From<&Session> for SessionInfo {
@@ -49,6 +51,7 @@ impl From<&Session> for SessionInfo {
             can_redo: false,
             modified: false,
             missing_files: Vec::new(),
+            state_groups: session.state_groups.clone(),
         }
     }
 }

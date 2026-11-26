@@ -22,74 +22,75 @@ a behavior); an element holds *clips* (placed audio).
 The stories still to do come first, in the order to build them: each stage needs only the
 stages before it. Supported stories follow at the end.
 
-## Stage 1: the game's side
-
-With voices and transitions in place, the game can hand musical decisions to the composer.
-
-1. **Named states.** As an integrator, I want to set a named state ("explore", "combat")
-   and let the composer decide which cue each state plays and how it moves there (Wwise
-   states and switches; FMOD labelled parameters), so that game code never names cues.
-   *(Both)*
-   **Partly.** The game changes cue with `transition_to` (or `transition_voice` for a bed),
-   which follows the cues' rules and settings, and sets numbers that rules, volume curves and
-   jump regions read. Parameters have no labelled values, and nothing maps a state to a cue.
-
-2. **What is playing.** As an integrator, I want to read the playhead and which material
-   each element has chosen, so that the game can react to the music's state. *(Both)*
-   **Partly.** `UIEvent::UpdatePlayhead`, the marker, loop, jump, cue and voice events, and
-   `element_activity` exist, but elements are found by ID, and the export gives no way to look
-   them up by name.
-
-3. **Ducking.** As an integrator, I want the music to dip under dialogue and recover
-   afterwards (Wwise ducking; FMOD snapshots), so that speech stays clear. *(Both)*
-   **Partly.** The game can set the master volume, which glides there, but nothing ducks
-   by itself.
-
-4. **Debug a running game.** As a composer, I want to connect the editor to the running
-   game and see the cue, playhead, parameter values and rule choices live (Wwise
-   profiler; FMOD live update), so that I can find why the music did something.
-   *(Both)*
-   **Partly.** In the editor, rules show whether they hold for the current parameter
-   values, and elements show their live choice; the editor cannot watch a running game.
-
-## Stage 2: refinements
+## Stage 1: refinements
 
 Each stands alone; take them as projects ask for them.
 
-5. **Finer control of random choice.** As a composer, I want random choices that avoid
+1. **Finer control of random choice.** As a composer, I want random choices that avoid
    the last several picks, can play every clip once before repeating (shuffle), can
    weight some clips over others, and can remember their history across plays, so that
    variation feels deliberate. *(Both)*
    **Missing.** Random avoids only the clip just played, and gives every other clip an
    equal chance.
 
-6. **Reuse without copying.** As a composer, I want to use the same section in several
+2. **Reuse without copying.** As a composer, I want to use the same section in several
    cues and edit it in one place (Wwise segments in several playlists; FMOD referenced
    events), so that a fix reaches every use. *(Both)*
    **Partly.** Elements can be copied and pasted across cues, sharing their audio, but the
    copies are edited separately.
 
-7. **A tempo map.** As a composer of metred music, I want to give sections a tempo and
+3. **A tempo map.** As a composer of metred music, I want to give sections a tempo and
    metre, which may change partway through, so that transitions can wait for the next bar
    or beat. *(Both: Wwise tempo and time signature per segment; FMOD tempo markers)*
    **Missing.** In both tools the tempo is only a grid for transitions, and FMOD users
    set a "wrong" tempo to get the transition points they want. Markers (story 17) serve
    music in free time, and markers placed on the bars serve metred music meanwhile.
 
-8. **Music calls back the game.** As an integrator, I want events when the music reaches
+4. **Music calls back the game.** As an integrator, I want events when the music reaches
    a marker, a beat or bar, a loop wrap or the end of a cue, so that gameplay (lights,
    animation, enemy waves) can follow the music. *(Both: Wwise music callbacks; FMOD
    marker and beat callbacks)*
    **Partly.** `UIEvent::MarkerReached`, `Looped`, `Jumped`, `CueEnded`, `CueChanged`,
    `VoiceStarted` and `VoiceEnded` report each with its voice and exact position, after the
-   audio block it happens in. Beats and bars wait for a tempo map (story 7).
+   audio block it happens in. Beats and bars wait for a tempo map (story 3).
 
-9. **Effects.** As a composer, I want filters, EQ and reverb on tracks, some driven by
+5. **Effects.** As a composer, I want filters, EQ and reverb on tracks, some driven by
    parameters (Celeste's underwater EQ and cave reverb), so that the music reacts to the
    space the player is in. *(Both)*
    **Missing.** Tracks have volume, pan, mute and solo.
 
 ## Supported
+
+6. **Named states.** As an integrator, I want to set a named state ("explore", "combat")
+   and let the composer decide which cue each state plays and how it moves there (Wwise
+   states and switches; FMOD labelled parameters), so that game code never names cues.
+   *(Both)*
+   **Supported.** State groups, set up in the bank list, give each state a cue for the
+   music or for a named bed; `set_state` changes that voice as the cues' settings and rules
+   say, and the bank list tries each state while playing. Parameters can have labelled
+   values, which `set_parameter_label` sets.
+
+7. **What is playing.** As an integrator, I want to read the playhead and which material
+   each element has chosen, so that the game can react to the music's state. *(Both)*
+   **Supported.** `find_element` finds an element by name and `chosen_clips` names the
+   clips it plays; `playhead` gives any voice's position, and events report markers, loops,
+   jumps and changes as they happen.
+
+8. **Ducking.** As an integrator, I want the music to dip under dialogue and recover
+   afterwards (Wwise ducking; FMOD snapshots), so that speech stays clear. *(Both)*
+   **Supported.** `duck` and `unduck` (calls nest) dip the music and beds by the
+   session's depth, over its attack, and bring them back over its release; stingers stay at
+   full level. The bank list sets the depth and times and tries it.
+
+9. **Debug a running game.** As a composer, I want to connect the editor to the running
+   game and see the cue, playhead, parameter values and rule choices live (Wwise
+   profiler; FMOD live update), so that I can find why the music did something.
+   *(Both)*
+   **Supported.** A game calls `enable_live_link(port)`; the editor's "Connect to Game…"
+   connects to it on the same machine and shows its voices, playheads, parameter values,
+   states and ducking in a Game panel. On the cue on show, the timeline draws the game's
+   playhead and outlines the clips its elements chose. The link only watches: the editor
+   cannot change the game.
 
 10. **More than one piece at once.** As an integrator, I want an ambience bed, a music cue
     and stingers to play together, each controlled separately, so that the score has

@@ -2879,3 +2879,201 @@ fn stopping_ends_every_voice() {
     );
     assert_eq!(peak(&rig.block()), 0.0);
 }
+
+// ---------- The game's side ----------
+
+fn state_group(rig: &mut Rig, index: usize, group: runtime::StateGroup) {
+    rig.send(EngineMessage::AddStateGroup {
+        name: group.name.clone(),
+    });
+    rig.send(EngineMessage::SetStateGroup { index, group });
+}
+
+#[test]
+fn a_music_state_changes_cue_by_the_cues_settings() {
+    let mut rig = two_cue_rig(0);
+    marker(&mut rig, 0, "exit", 2000);
+    transition(
+        &mut rig,
+        0,
+        runtime::ExitAt::NextMarker { named: None },
+        runtime::EnterAt::Start,
+    );
+    state_group(
+        &mut rig,
+        0,
+        runtime::StateGroup {
+            name: "Music".into(),
+            voice: runtime::StateVoice::Music,
+            states: vec![
+                runtime::NamedState {
+                    name: "explore".into(),
+                    cue: Some((0, 0)),
+                },
+                runtime::NamedState {
+                    name: "combat".into(),
+                    cue: Some((0, 1)),
+                },
+            ],
+        },
+    );
+    rig.block();
+    rig.send(EngineMessage::Play);
+    rig.block();
+    rig.handle.set_state("Music", "combat");
+    rig.handle.set_state("Music", "nowhere"); // ignored
+    rig.handle.set_state("Nothing", "combat"); // ignored
+    assert_eq!(rig.handle.state("Music"), Some("combat"));
+    let out = play_frames(&mut rig, 2500 - 512);
+    assert_eq!(out[1999 - 512], 0.5, "waits for the exit point");
+    assert_eq!(frame_of(out[2000 - 512]), 0, "then the combat cue");
+    assert!(rig.events.iter().any(
+        |e| matches!(e, UIEvent::StateChanged { group, state } if group == "Music" && state == "combat")
+    ));
+}
+
+#[test]
+fn a_bed_state_starts_changes_and_stops_its_bed() {
+    let mut rig = two_cue_rig(0);
+    let rain = add_cue(
+        &mut rig,
+        "Rain",
+        dc_clip(1, 10 * SR as usize, 0.125),
+        10 * SR as u64,
+    );
+    state_group(
+        &mut rig,
+        0,
+        runtime::StateGroup {
+            name: "Weather".into(),
+            voice: runtime::StateVoice::Bed("ambience".into()),
+            states: vec![
+                runtime::NamedState {
+                    name: "rain".into(),
+                    cue: Some((0, rain)),
+                },
+                runtime::NamedState {
+                    name: "storm".into(),
+                    cue: Some((0, 1)),
+                },
+                runtime::NamedState {
+                    name: "clear".into(),
+                    cue: None,
+                },
+            ],
+        },
+    );
+    rig.block();
+    rig.send(EngineMessage::Play);
+    rig.block();
+    rig.handle.set_state("Weather", "rain");
+    rig.block();
+    let out = left(&rig.block());
+    assert_eq!(out[10], 0.625, "music and rain");
+    let bed = *rig.handle.voices().keys().next().unwrap();
+    assert!(
+        rig.handle.playhead(bed).is_some_and(|p| p > 0),
+        "its playhead is reported"
+    );
+    rig.handle.set_state("Weather", "storm");
+    rig.block();
+    let out = left(&rig.block());
+    assert!(
+        out[10] > 0.5 && out[10] != 0.625,
+        "the bed changed cue: {}",
+        out[10]
+    );
+    assert_eq!(
+        rig.handle.voices().keys().copied().collect::<Vec<_>>(),
+        [bed]
+    );
+    rig.handle.set_state("Weather", "clear");
+    rig.block();
+    rig.block();
+    assert!(rig.handle.voices().is_empty(), "the bed stopped");
+}
+
+#[test]
+fn labels_set_parameters_by_name() {
+    let mut rig = conditional_rig(serde_json::json!({
+        "default_clip": 0,
+        "rules": [{"target_clip": 1, "predicate":
+            {"kind": "ExternalParamCmp", "key": "tension", "op": "Gt", "value": 0.5}}]
+    }));
+    rig.send(EngineMessage::SetParameterLabels {
+        name: "tension".into(),
+        labels: vec![("calm".into(), 0.0), ("tense".into(), 1.0)],
+    });
+    let info = rig.last_session().unwrap();
+    assert_eq!(info.parameters[0].labels.len(), 2);
+    rig.send(EngineMessage::Play);
+    rig.handle.set_parameter_label("tension", "tense");
+    assert_eq!(rig.handle.parameter("tension"), 1.0);
+    assert_eq!(left(&rig.block())[100], 0.5);
+    rig.handle.set_parameter_label("tension", "furious"); // no such label
+    assert_eq!(rig.handle.parameter("tension"), 1.0);
+    rig.handle.set_parameter_label("tension", "calm");
+    assert_eq!(left(&rig.block())[100], 0.25);
+}
+
+#[test]
+fn elements_are_found_by_name_with_the_clips_they_chose() {
+    let mut rig = Rig::new().with_element(ElementType::Sequential, 0, SR as u64);
+    rig.add_clip(0, dc_clip(1, 1000, 0.5));
+    rig.send(EngineMessage::RenameElementInCue {
+        bank_id: 0,
+        cue_id: 0,
+        element_id: 0,
+        new_name: "Drums".into(),
+    });
+    rig.send(EngineMessage::Play);
+    rig.block();
+    let id = rig.handle.find_element(0, 0, "Drums");
+    assert_eq!(id, Some(0));
+    assert_eq!(rig.handle.find_element(0, 0, "Bass"), None);
+    assert_eq!(rig.handle.chosen_clips(0, 0, 0), ["test"]);
+}
+
+#[test]
+fn ducking_dips_the_music_but_not_stingers() {
+    let mut rig = two_cue_rig(0);
+    let hit = add_cue(&mut rig, "Hit", dc_clip(1, SR as usize, 0.25), SR as u64);
+    // Down 6 dB over 10 ms, back over 20 ms.
+    rig.send(EngineMessage::SetDucking {
+        duck: runtime::Ducking {
+            depth_db: -6.0,
+            attack_ms: 10,
+            release_ms: 20,
+        },
+    });
+    rig.send(EngineMessage::Play);
+    rig.block();
+    rig.handle.duck();
+    rig.handle.duck(); // nested
+    rig.block();
+    let ducked = 0.5 * 10f32.powf(-6.0 / 20.0);
+    let out = left(&rig.block());
+    assert!(
+        (out[0] - ducked).abs() < 1e-4,
+        "down after the attack: {}",
+        out[0]
+    );
+    rig.handle.play_stinger(0, hit);
+    let out = left(&rig.block());
+    assert!(
+        (out[10] - (ducked + 0.25)).abs() < 1e-4,
+        "the stinger at full level"
+    );
+    rig.handle.unduck();
+    let out = left(&rig.block());
+    assert!(
+        (out[10] - (ducked + 0.25)).abs() < 1e-4,
+        "still ducked: one duck left"
+    );
+    rig.handle.unduck();
+    rig.block();
+    rig.block();
+    let out = left(&rig.block());
+    assert!((out[10] - 0.75).abs() < 1e-4, "back up: {}", out[10]);
+    assert!(!rig.handle.is_ducked());
+}

@@ -5,6 +5,7 @@ pub mod behavior;
 pub mod diagnostics;
 pub mod export;
 pub mod keys;
+pub mod live;
 pub mod load_priority;
 pub mod project;
 pub mod version;

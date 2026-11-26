@@ -7,6 +7,7 @@ pub mod engine;
 pub mod export;
 mod graph;
 pub mod handle;
+pub mod live;
 mod voice;
 
 // The editable model: session → banks → cues → layers → elements → clips.
@@ -28,7 +29,10 @@ pub use export::{LoadedExport, load_export, session_from_export};
 pub use graph::ElementActivity;
 pub use handle::{AudioEngineHandle, EngineMessage, PastedElement, UIEvent};
 pub use layer::{Layer, LayerId, LayerInfo, VolumeCurve};
-pub use session::{GlobalSettings, ParameterDef, ParameterInfo, Session, SessionId, SessionInfo};
+pub use session::{
+    Ducking, GlobalSettings, NamedState, ParameterDef, ParameterInfo, Session, SessionId,
+    SessionInfo, StateGroup, StateVoice,
+};
 pub use voice::{MAIN_VOICE, VoiceId};
 
 /// Sample rate used when no audio output device is available.

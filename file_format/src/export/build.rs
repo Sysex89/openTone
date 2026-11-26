@@ -3,7 +3,8 @@ use crate::{
     diagnostics::ExportDiagnostic,
     export::model::{
         RuntimeAssetRef, RuntimeBank, RuntimeClip, RuntimeCue, RuntimeCueRule, RuntimeElement,
-        RuntimeLayer, RuntimeParameter, RuntimePlaybackMode, RuntimeSession, RuntimeVolumeCurve,
+        RuntimeLayer, RuntimeParameter, RuntimePlaybackMode, RuntimeSession, RuntimeStateGroup,
+        RuntimeVolumeCurve,
     },
     keys::{AssetKey, ClipKey, CueKey, ElementKey, hash_str},
     project::model::{CueJump, CueMarker, ElementPlaybackMode, Project},
@@ -194,6 +195,28 @@ pub fn build_export(project: &Project, opts: &ExportOptions) -> Result<ExportArt
         master_volume: project.session.master_volume.max(0.0),
         fade_ms: project.session.fade_ms,
         parameters,
+        duck: project.session.duck,
+        parameter_labels: project.session.parameter_labels.clone(),
+        state_groups: project
+            .session
+            .state_groups
+            .iter()
+            .map(|group| RuntimeStateGroup {
+                name: group.name.clone(),
+                voice: group.voice.clone(),
+                states: group
+                    .states
+                    .iter()
+                    .map(|state| {
+                        let cue = state
+                            .cue
+                            .as_ref()
+                            .and_then(|c| keys.get(&(&c.bank, &c.cue)).copied());
+                        (state.name.clone(), cue)
+                    })
+                    .collect(),
+            })
+            .collect(),
     };
 
     Ok(ExportArtifact {

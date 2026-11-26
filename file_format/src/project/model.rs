@@ -28,6 +28,63 @@ pub struct ProjectSession {
     /// through a cue, in milliseconds (added in project format 1.8).
     #[serde(default = "default_fade_ms")]
     pub fade_ms: u32,
+    /// How the music and beds dip while the game asks (added in project format 1.12, as are
+    /// the fields below).
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub duck: DuckingSettings,
+    /// Labelled values of parameters a game may set by name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parameter_labels: Vec<ParameterLabels>,
+    /// Named states a game sets, each playing a cue.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub state_groups: Vec<ProjectStateGroup>,
+}
+
+/// How the music and beds dip while the game asks. Shared with the export.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct DuckingSettings {
+    pub depth_db: f32,
+    pub attack_ms: u32,
+    pub release_ms: u32,
+}
+
+impl Default for DuckingSettings {
+    fn default() -> Self {
+        Self {
+            depth_db: -12.0,
+            attack_ms: 150,
+            release_ms: 600,
+        }
+    }
+}
+
+/// A parameter's labelled values. Shared with the export.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ParameterLabels {
+    pub name: String,
+    pub labels: Vec<(String, f32)>,
+}
+
+/// Which voice a state group's cues play on. Shared with the export.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub enum StateVoiceFile {
+    #[default]
+    Music,
+    Bed(String),
+}
+
+/// A set of states of which one holds at a time, each naming the cue it plays.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectStateGroup {
+    pub name: String,
+    pub voice: StateVoiceFile,
+    pub states: Vec<ProjectNamedState>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectNamedState {
+    pub name: String,
+    pub cue: Option<CueRef>,
 }
 
 /// Master volume of projects that predate it.

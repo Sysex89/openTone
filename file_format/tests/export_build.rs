@@ -62,6 +62,9 @@ fn demo_project() -> Project {
                 }],
             }],
             parameters: vec![],
+            duck: Default::default(),
+            parameter_labels: Vec::new(),
+            state_groups: Vec::new(),
         },
         ui_state: None,
         metadata: None,
@@ -212,8 +215,9 @@ fn export_survives_the_file_encoding() {
     assert!(decoded.assets.iter().any(|a| a.path == "assets/a.wav"));
 
     // Files from earlier major versions (2.0 without names, 5.0 without parameter speeds,
-    // 6.0 without markers, 7.0 without voices' settings) are refused clearly.
-    for major in [2u8, 5, 6, 7] {
+    // 6.0 without markers, 7.0 without voices' settings, 8.0 without states) are refused
+    // clearly.
+    for major in [2u8, 5, 6, 7, 8] {
         let mut old = bytes.clone();
         old[4..8].copy_from_slice(&[major, 0, 0, 0]);
         let error = deserialize_runtime(&old).unwrap_err().to_string();

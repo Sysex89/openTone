@@ -1,5 +1,5 @@
 use crate::bank::{Bank, BankId};
-use crate::session::ParameterDef;
+use crate::session::{Ducking, ParameterDef, StateGroup};
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 
@@ -16,6 +16,8 @@ pub struct GlobalSettings {
     /// Length of the fade when playback stops, pauses, switches cue or resumes partway
     /// through a cue, in milliseconds. 0 cuts at once.
     pub fade_ms: u32,
+    /// How the music and beds dip while the game asks.
+    pub duck: Ducking,
 }
 
 impl Default for GlobalSettings {
@@ -25,6 +27,7 @@ impl Default for GlobalSettings {
             sample_rate: 48000,
             output_channels: 2,
             fade_ms: file_format::project::model::default_fade_ms(),
+            duck: Ducking::default(),
         }
     }
 }
@@ -40,6 +43,11 @@ pub struct Session {
     /// Definitions of engine parameters, by name. Parameters that rules read need not have
     /// one; see [`crate::session::parameter`].
     pub parameters: BTreeMap<String, ParameterDef>,
+    /// Labelled values of parameters, by parameter name: what a game may set them to by
+    /// name.
+    pub parameter_labels: BTreeMap<String, Vec<(String, f32)>>,
+    /// Named states a game sets, each playing a cue.
+    pub state_groups: Vec<StateGroup>,
 
     // Runtime state
     loaded_banks: Vec<BankId>,
@@ -56,6 +64,8 @@ impl Session {
             global_settings: GlobalSettings::default(),
             project_path: None,
             parameters: BTreeMap::new(),
+            parameter_labels: BTreeMap::new(),
+            state_groups: Vec::new(),
             loaded_banks: Vec::new(),
             next_bank_id: 0,
         }

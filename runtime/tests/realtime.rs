@@ -530,6 +530,26 @@ fn the_audio_thread_never_allocates() {
     }
     rig.render(10, 512);
 
+    // Ducking while beds and stingers play, with nested calls and its shape changed midway.
+    let bed = rig.handle.play_alongside(0, 0);
+    rig.handle.duck();
+    rig.render(5, 512);
+    rig.handle.play_stinger(0, 1);
+    rig.handle.duck();
+    rig.send(EngineMessage::SetDucking {
+        duck: runtime::Ducking {
+            depth_db: -20.0,
+            attack_ms: 5,
+            release_ms: 50,
+        },
+    });
+    rig.render(5, 256);
+    rig.handle.unduck();
+    rig.handle.unduck();
+    rig.render(10, 512);
+    rig.handle.stop_voice(bed);
+    rig.render(5, 512);
+
     // A burst of edits between two blocks (more graphs than may be in flight).
     for i in 0..50 {
         rig.send(EngineMessage::MoveElementInCue {

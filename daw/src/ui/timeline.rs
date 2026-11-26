@@ -108,6 +108,15 @@ impl Timeline {
         timeline_navigation::handle_scroll_and_zoom(state, ui, inner_response);
         timeline_navigation::handle_middle_drag(state, ui, inner_response);
 
+        // The connected game's music, if it plays this cue.
+        state.game_view = state
+            .current_bank()
+            .zip(state.current_cue())
+            .map(|(bank, cue)| (bank.name.clone(), cue.name.clone()))
+            .and_then(|(bank, cue)| {
+                crate::ui::game_panel::game_on_cue(state, &bank, &cue, state.sample_rate)
+            });
+
         // Draw time ruler
         Self::draw_time_ruler(state, engine_handle, ui, timeline_rect);
 
@@ -518,6 +527,12 @@ impl Timeline {
             .map_or(0, |a| a.clips);
         for (index, clip) in element.clips.iter().enumerate() {
             let is_chosen = index < 64 && chosen & (1 << index) != 0;
+            // What the connected game's element of this name chose.
+            let game_chose = state.game_view.as_ref().is_some_and(|game| {
+                game.chosen
+                    .iter()
+                    .any(|(name, clips)| *name == element.name && clips.contains(&clip.name))
+            });
             let lane = clip_lanes.get(&clip.id).copied().unwrap_or(0);
             let lane_offset = lane as f32 * lane_height;
             // Calculate absolute clip position: element start + clip offset
@@ -642,6 +657,14 @@ impl Timeline {
                 egui::Stroke::new(stroke_width, stroke_color),
                 egui::StrokeKind::Middle,
             );
+            if game_chose {
+                ui.painter().rect_stroke(
+                    clip_rect.shrink(3.0),
+                    4.0,
+                    egui::Stroke::new(1.5, state.theme.marker),
+                    egui::StrokeKind::Middle,
+                );
+            }
 
             // While Alt+dragging its gain: follow the pointer up and down, and show the value.
             if let Some(drag) = &mut state.interaction.gain_drag
@@ -895,6 +918,19 @@ impl Timeline {
 
     fn draw_playhead(state: &DawState, ui: &mut egui::Ui, timeline_rect: egui::Rect) {
         let samples_to_pixels = state.viewport.zoom / state.sample_rate as f32;
+        // The game's, dimmer, under the editor's own.
+        if let Some(game) = &state.game_view {
+            let x = timeline_rect.min.x
+                + (game.playhead as i64 - state.viewport.view_offset_samples) as f32
+                    * samples_to_pixels;
+            ui.painter().line_segment(
+                [
+                    egui::pos2(x, timeline_rect.top()),
+                    egui::pos2(x, timeline_rect.bottom()),
+                ],
+                egui::Stroke::new(2.0_f32, state.theme.playhead.gamma_multiply(0.45)),
+            );
+        }
         let playhead_x = timeline_rect.min.x
             + (state.playhead_position as i64 - state.viewport.view_offset_samples) as f32
                 * samples_to_pixels;

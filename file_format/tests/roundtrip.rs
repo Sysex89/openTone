@@ -191,6 +191,26 @@ fn sample_project() -> Project {
                 rise: 0.5,
                 fall: 0.25,
             }],
+            duck: file_format::project::model::DuckingSettings {
+                depth_db: -9.0,
+                attack_ms: 80,
+                release_ms: 900,
+            },
+            parameter_labels: vec![file_format::project::model::ParameterLabels {
+                name: "tension".into(),
+                labels: vec![("calm".into(), 0.0), ("tense".into(), 2.0)],
+            }],
+            state_groups: vec![file_format::project::model::ProjectStateGroup {
+                name: "Music".into(),
+                voice: file_format::project::model::StateVoiceFile::Bed("rain".into()),
+                states: vec![file_format::project::model::ProjectNamedState {
+                    name: "explore".into(),
+                    cue: Some(file_format::project::model::CueRef {
+                        bank: "B".into(),
+                        cue: "C".into(),
+                    }),
+                }],
+            }],
         },
         ui_state: Some(UiState {
             last_selected_cue: Some("C".into()),

@@ -194,6 +194,16 @@ impl StatusPanel {
                     ui.separator();
                     ui.label(format!("Changing to {name} at the exit point…"));
                 }
+                ui.separator();
+                if state.live.is_some() {
+                    ui.label("Watching a game");
+                } else if ui
+                    .button("Connect to Game…")
+                    .on_hover_text("Watch what a running game plays, over its live link")
+                    .clicked()
+                {
+                    state.connect_open = true;
+                }
                 let loading = engine_handle.loads_in_progress();
                 if loading > 0 {
                     ui.separator();

@@ -172,6 +172,32 @@ pub fn build_project_from_state(state: &DawState) -> Option<Project> {
                 .collect(),
             master_volume: session_info.global_settings.master_volume,
             fade_ms: session_info.global_settings.fade_ms,
+            duck: session_info.global_settings.duck.into(),
+            parameter_labels: session_info
+                .parameters
+                .iter()
+                .filter(|p| !p.labels.is_empty())
+                .map(|p| ParameterLabels {
+                    name: p.name.clone(),
+                    labels: p.labels.clone(),
+                })
+                .collect(),
+            state_groups: session_info
+                .state_groups
+                .iter()
+                .map(|group| ProjectStateGroup {
+                    name: group.name.clone(),
+                    voice: (&group.voice).into(),
+                    states: group
+                        .states
+                        .iter()
+                        .map(|state| ProjectNamedState {
+                            name: state.name.clone(),
+                            cue: state.cue.and_then(|key| cue_ref(session_info, key)),
+                        })
+                        .collect(),
+                })
+                .collect(),
         },
         ui_state: Some(ui_state),
         metadata,
@@ -293,6 +319,13 @@ pub fn build_session_from_project(
     session.global_settings.sample_rate = engine_rate;
     session.global_settings.master_volume = project.session.master_volume.max(0.0);
     session.global_settings.fade_ms = project.session.fade_ms;
+    session.global_settings.duck = project.session.duck.into();
+    session.parameter_labels = project
+        .session
+        .parameter_labels
+        .iter()
+        .map(|p| (p.name.clone(), p.labels.clone()))
+        .collect();
     session.project_path = path;
     session.parameters = project
         .session
@@ -433,6 +466,24 @@ pub fn build_session_from_project(
             }
         }
     }
+    let state_groups = project
+        .session
+        .state_groups
+        .iter()
+        .map(|group| runtime::StateGroup {
+            name: group.name.clone(),
+            voice: (&group.voice).into(),
+            states: group
+                .states
+                .iter()
+                .map(|state| runtime::NamedState {
+                    name: state.name.clone(),
+                    cue: state.cue.as_ref().and_then(find),
+                })
+                .collect(),
+        })
+        .collect();
+    session.state_groups = state_groups;
     for ((bank_id, cue_id), found) in rules {
         if let Some(cue) = session
             .get_bank_mut(bank_id)
@@ -648,6 +699,32 @@ mod tests {
                         fall: 0.0,
                     },
                 ],
+                duck: DuckingSettings {
+                    depth_db: -10.0,
+                    attack_ms: 100,
+                    release_ms: 500,
+                },
+                parameter_labels: vec![ParameterLabels {
+                    name: "tension".into(),
+                    labels: vec![("calm".into(), -1.0), ("tense".into(), 1.0)],
+                }],
+                state_groups: vec![ProjectStateGroup {
+                    name: "Music".into(),
+                    voice: StateVoiceFile::Music,
+                    states: vec![
+                        ProjectNamedState {
+                            name: "explore".into(),
+                            cue: Some(CueRef {
+                                bank: "Music".into(),
+                                cue: "Intro".into(),
+                            }),
+                        },
+                        ProjectNamedState {
+                            name: "silence".into(),
+                            cue: None,
+                        },
+                    ],
+                }],
             },
             ui_state: Some(UiState {
                 last_selected_cue: Some("Hit".into()),
@@ -683,6 +760,11 @@ mod tests {
                 is_set: false,
                 definition: Some(*def),
                 is_read: false,
+                labels: session
+                    .parameter_labels
+                    .get(name)
+                    .cloned()
+                    .unwrap_or_default(),
             })
             .collect();
         let mut state = DawState::new(ENGINE_RATE);

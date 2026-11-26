@@ -88,6 +88,8 @@ pub struct ParameterInfo {
     /// Whether anything in the session reads the parameter: a conditional rule, or a track
     /// whose volume follows it.
     pub is_read: bool,
+    /// Labelled values a game may set it to by name.
+    pub labels: Vec<(String, f32)>,
 }
 
 /// The value rules read for a parameter with definition `definition` and set value `set`.

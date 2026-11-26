@@ -95,7 +95,10 @@ pub(crate) enum Command {
         master_volume: f32,
         /// Length of the transport fade, in milliseconds.
         fade_ms: u32,
+        duck: crate::session::Ducking,
     },
+    /// Duck the music and beds (not stingers), or let them come back up.
+    Duck(bool),
 }
 
 /// What the audio thread is done with, sent back to be freed by the handle.
@@ -178,6 +181,11 @@ pub(crate) enum EngineEvent {
     VoiceEnded {
         voice: VoiceId,
     },
+    /// Where a voice other than the music has got to, after a block.
+    VoicePlayhead {
+        voice: VoiceId,
+        position: u64,
+    },
 }
 
 /// The engine as it runs on the audio thread.
@@ -214,6 +222,17 @@ pub struct AudioEngine {
     /// A command that would cut the music off (Stop, Pause, ClearGraph, or a graph that
     /// restarts the transport), held while it fades out. Later commands wait behind it.
     after_fade: Option<Command>,
+    /// Gain of the music and beds for ducking: where it is now, where it is heading, how far
+    /// it moves per frame going down and coming up, and how far down it goes.
+    duck_gain: f32,
+    duck_target: f32,
+    duck_down_step: f32,
+    duck_up_step: f32,
+    duck_depth: f32,
+    /// The ducking gain for each frame of the current block.
+    duck_frames: Box<[f32]>,
+    /// Whether the music and beds are ducked this block.
+    ducking_block: bool,
 }
 
 impl AudioEngine {
@@ -244,6 +263,13 @@ impl AudioEngine {
             fade_frames: 0,
             fade_gain: 1.0,
             after_fade: None,
+            duck_gain: 1.0,
+            duck_target: 1.0,
+            duck_down_step: 1.0,
+            duck_up_step: 1.0,
+            duck_depth: 1.0,
+            duck_frames: vec![1.0; MAX_BLOCK_FRAMES].into(),
+            ducking_block: false,
         }
     }
 
@@ -666,9 +692,22 @@ impl AudioEngine {
             Command::SetOutput {
                 master_volume,
                 fade_ms,
+                duck,
             } => {
                 self.master_target = master_volume.max(0.0);
                 self.fade_frames = (fade_ms as u64 * self.sample_rate as u64 / 1000) as u32;
+                let rate = self.sample_rate as u64;
+                let frames = |ms: u32| (ms as u64 * rate / 1000).max(1) as f32;
+                let depth = 10f32.powf(duck.depth_db.min(0.0) / 20.0);
+                self.duck_down_step = (1.0 - depth) / frames(duck.attack_ms);
+                self.duck_up_step = (1.0 - depth) / frames(duck.release_ms);
+                if self.duck_target < 1.0 {
+                    self.duck_target = depth;
+                }
+                self.duck_depth = depth;
+            }
+            Command::Duck(on) => {
+                self.duck_target = if on { self.duck_depth } else { 1.0 };
             }
             Command::NextPass => {
                 if let Some(slot) = self.slot_of(MAIN_VOICE)
@@ -872,9 +911,28 @@ impl AudioEngine {
         moved
     }
 
+    /// Work out the ducking gain for each frame of the block.
+    fn plan_ducking(&mut self, frames: usize) {
+        self.ducking_block = self.duck_gain != 1.0 || self.duck_target != 1.0;
+        if !self.ducking_block {
+            return;
+        }
+        let (target, mut gain) = (self.duck_target, self.duck_gain);
+        for slot in &mut self.duck_frames[..frames] {
+            gain = if gain > target {
+                (gain - self.duck_down_step).max(target)
+            } else {
+                (gain + self.duck_up_step).min(target)
+            };
+            *slot = gain;
+        }
+        self.duck_gain = gain;
+    }
+
     /// Render every playing voice into the mix. Returns whether the music played.
     fn render_voices(&mut self, frames: usize) -> bool {
         let music_played = self.music_playing();
+        self.plan_ducking(frames);
         // Parameters move once a block, before anything reads them.
         for slot in 0..MAX_VOICES {
             if let Some(voice) = self.voices[slot].as_mut().filter(|v| v.playing) {
@@ -901,6 +959,15 @@ impl AudioEngine {
         }
         for voice in self.voices.iter_mut().flatten() {
             voice.delay = 0;
+            if let Some(id) = voice.id.filter(|&id| id != MAIN_VOICE && voice.playing) {
+                report(
+                    &mut self.events,
+                    EngineEvent::VoicePlayhead {
+                        voice: id,
+                        position: voice.playhead,
+                    },
+                );
+            }
         }
         music_played
     }
@@ -909,6 +976,10 @@ impl AudioEngine {
     /// stops it partway.
     fn render_voice(&mut self, slot: usize, frames: usize) {
         self.voice_mix[..frames * 2].fill(0.0);
+        // Stingers stand out over the ducked music.
+        let ducks = self.voices[slot]
+            .as_ref()
+            .is_some_and(|v| v.role != Role::Stinger);
         let mut from = 0;
         loop {
             let free_slot = self.free_slot();
@@ -953,7 +1024,7 @@ impl AudioEngine {
                     self.hand_over(slot, entering, voice, position);
                     from = at;
                     if self.voices[slot].as_ref().is_some_and(|v| v.finished()) {
-                        self.mix_voice(frames);
+                        self.mix_voice(frames, ducks);
                         self.remove_voice(slot);
                         return;
                     }
@@ -965,22 +1036,29 @@ impl AudioEngine {
                     from = at;
                 }
                 Step::Ended => {
-                    self.mix_voice(frames);
+                    self.mix_voice(frames, ducks);
                     self.end_voice(slot);
                     return;
                 }
             }
         }
-        self.mix_voice(frames);
+        self.mix_voice(frames, ducks);
     }
 
-    /// Add the voice just rendered to the mix.
-    fn mix_voice(&mut self, frames: usize) {
-        for (out, voice) in self.mix[..frames * 2]
-            .iter_mut()
-            .zip(&self.voice_mix[..frames * 2])
-        {
-            *out += voice;
+    /// Add the voice just rendered to the mix, ducked if it `ducks` and ducking is on.
+    fn mix_voice(&mut self, frames: usize, ducks: bool) {
+        let mix = self.mix[..frames * 2].as_chunks_mut::<2>().0;
+        let voice = self.voice_mix[..frames * 2].as_chunks::<2>().0;
+        if ducks && self.ducking_block {
+            for ((out, v), g) in mix.iter_mut().zip(voice).zip(&self.duck_frames[..frames]) {
+                out[0] += v[0] * g;
+                out[1] += v[1] * g;
+            }
+        } else {
+            for (out, v) in mix.iter_mut().zip(voice) {
+                out[0] += v[0];
+                out[1] += v[1];
+            }
         }
     }
 

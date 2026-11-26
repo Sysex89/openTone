@@ -3367,3 +3367,133 @@ fn beds_and_stingers_are_tried_from_the_bank_list_and_stopped_from_the_status_ba
     play(&mut harness, 12);
     assert!(harness.state().engine.voices().is_empty());
 }
+
+// ---------- The game's side ----------
+
+#[test]
+fn state_groups_are_set_up_in_the_bank_list_and_tried_while_playing() {
+    let mut harness = harness(app());
+    harness.state_mut().engine.send(EngineMessage::CreateCue {
+        bank_id: 0,
+        name: "Battle".into(),
+    });
+    harness.run_steps(2);
+    harness.get_by_label("States").click();
+    harness.run_steps(2);
+    click(&mut harness, "Add a state group");
+    click(&mut harness, "Add a state");
+    click(&mut harness, "Add a state");
+    let group =
+        |harness: &Harness<'_, App>| harness.state().engine.session().state_groups[0].clone();
+    assert_eq!(group(&harness).states.len(), 2);
+    // The second state plays Battle.
+    harness
+        .get_all_by_role_and_label(egui::accesskit::Role::ComboBox, "cue")
+        .nth(1)
+        .unwrap()
+        .click();
+    harness.run_steps(3);
+    // The popup's "Battle" (the bank list shows one too, further down).
+    let combo_y = harness
+        .get_all_by_role_and_label(egui::accesskit::Role::ComboBox, "cue")
+        .nth(1)
+        .unwrap()
+        .rect()
+        .top();
+    harness
+        .get_all_by_label("Battle")
+        .min_by(|a, b| {
+            let distance = |n: &egui_kittest::Node<'_>| (n.rect().top() - combo_y).abs();
+            distance(a).total_cmp(&distance(b))
+        })
+        .unwrap()
+        .click();
+    harness.run_steps(3);
+    assert_eq!(group(&harness).states[1].cue, Some((0, 1)));
+
+    // While playing, its Set button changes the music as a game would.
+    harness.state_mut().engine.send(EngineMessage::Play);
+    harness.run_steps(2);
+    harness.get_all_by_label("Set").nth(1).unwrap().click();
+    harness.run_steps(2);
+    assert_eq!(harness.state().engine.state("Group 1"), Some("State 2"));
+    let mut buf = vec![0.0f32; 512 * 2];
+    for _ in 0..12 {
+        harness.state_mut().audio.process_block(&mut buf);
+        harness.run_steps(1);
+    }
+    assert_eq!(harness.state().engine.active_cue(), Some((0, 1)));
+}
+
+#[test]
+fn labels_and_ducking_are_set_in_the_editor() {
+    let mut harness = harness(app());
+    harness
+        .state_mut()
+        .engine
+        .send(EngineMessage::DefineParameter {
+            name: "tension".into(),
+            definition: Some(ParameterDef::new(0.0, 0.0, 1.0)),
+        });
+    harness.run_steps(2);
+    click(&mut harness, "Add a label");
+    harness.state_mut().engine.set_parameter("tension", 1.0);
+    harness.run_steps(2);
+    click(&mut harness, "Add a label");
+    let labels = harness.state().engine.session().parameter_labels["tension"].clone();
+    assert_eq!(
+        labels,
+        [("label 1".to_string(), 0.0), ("label 2".to_string(), 1.0)]
+    );
+    choose(&mut harness, "Set to", "label 1");
+    assert_eq!(harness.state().engine.parameter("tension"), 0.0);
+
+    harness.get_by_label("Ducking").click();
+    harness.run_steps(2);
+    type_number(&mut harness, "Duck by", "-9");
+    type_number(&mut harness, "attack", "40");
+    let duck = harness.state().engine.session().global_settings.duck;
+    assert_eq!((duck.depth_db, duck.attack_ms), (-9.0, 40));
+    click(&mut harness, "Duck");
+    assert!(harness.state().engine.is_ducked());
+    click(&mut harness, "Duck");
+    assert!(!harness.state().engine.is_ducked());
+}
+
+#[test]
+fn the_editor_watches_a_running_game_over_its_live_link() {
+    // The game: an engine of its own, playing its default cue, sharing it on a free port.
+    let (mut game, mut game_audio) = runtime::create_engine(SR, 2);
+    let port = game.enable_live_link(0).unwrap();
+    game.send(EngineMessage::Play);
+
+    let mut harness = harness(app());
+    harness.state_mut().state.connect_open = true;
+    harness.state_mut().state.live_port = port;
+    harness.run_steps(2);
+    click(&mut harness, "Connect");
+    assert!(harness.state().state.live.is_some(), "connected");
+    let mut buf = vec![0.0f32; 512 * 2];
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        game_audio.process_block(&mut buf);
+        game.poll_events().for_each(drop);
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        game.poll_events().for_each(drop);
+        harness.run_steps(1);
+        if harness
+            .query_by_label_contains("music: Default Bank / Default Cue")
+            .is_some()
+        {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the Game panel never showed the cue"
+        );
+    }
+    // The panel grows as the snapshot fills it: let it settle before clicking in it.
+    harness.run_steps(3);
+    click(&mut harness, "Disconnect");
+    assert!(harness.state().state.live.is_none());
+}

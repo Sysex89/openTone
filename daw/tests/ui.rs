@@ -1315,6 +1315,50 @@ fn files_and_folders_dropped_on_the_window_are_imported() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn imported_assets_are_an_unsaved_change() {
+    let dir = temp_dir("asset_unsaved");
+    let wav = dir.join("cello.wav");
+    write_wav(&wav);
+    let path = dir.join("song.rgxproj");
+    let mut harness = harness(app());
+    // As after a first "Save As": the session knows its file and nothing is unsaved.
+    harness
+        .state_mut()
+        .engine
+        .send(EngineMessage::SaveProject { path: path.clone() });
+    harness.run_steps(2);
+    assert_eq!(harness.state().state.window_title, "song.rgxproj - Regxis");
+
+    harness
+        .input_mut()
+        .dropped_files
+        .push(Arc::new(DroppedPath(wav.clone())) as egui::DroppedFileHandle);
+    harness.run_steps(2);
+    assert!(
+        !harness.state().engine.is_modified(),
+        "the session is as saved"
+    );
+    assert_eq!(harness.state().state.window_title, "song.rgxproj* - Regxis");
+    harness.get_by_label("Modified");
+    click(&mut harness, "New Project");
+    harness.get_by_label("Save changes to song.rgxproj before starting a new project?");
+    click(&mut harness, "Cancel");
+
+    click(&mut harness, "Save");
+    let saved = std::fs::File::open(&path).expect("Save wrote the project file");
+    let project = file_format::project::load::load_project_from_reader(saved).unwrap();
+    assert_eq!(project.assets.len(), 1, "with the asset");
+    assert_eq!(harness.state().state.window_title, "song.rgxproj - Regxis");
+    assert!(harness.query_by_label("Modified").is_none());
+    click(&mut harness, "New Project");
+    assert!(
+        harness.query_by_label("Unsaved changes").is_none(),
+        "nothing left to lose"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 // ---------- Waveforms ----------
 
 /// Top edges of the waveform lines painted in the last frame, left to right.

@@ -32,6 +32,12 @@ pub fn project_name(state: &DawState) -> String {
         .map_or_else(|| "Untitled".into(), |n| n.to_string_lossy().into_owned())
 }
 
+/// Whether the project has changed since it was last saved, loaded or created: the session
+/// (tracked by the engine) or the asset list (kept by the editor).
+pub fn is_modified(state: &DawState, engine: &AudioEngineHandle) -> bool {
+    engine.is_modified() || state.assets_modified()
+}
+
 /// Do `action` now if nothing is unsaved; otherwise ask first.
 pub fn request(
     state: &mut DawState,
@@ -39,7 +45,7 @@ pub fn request(
     ctx: &egui::Context,
     action: GuardedAction,
 ) {
-    if engine.is_modified() {
+    if is_modified(state, engine) {
         state.unsaved_prompt = Some(action);
     } else {
         perform(state, engine, ctx, action);
@@ -51,7 +57,7 @@ pub fn request(
 pub fn intercept_close(state: &mut DawState, engine: &AudioEngineHandle, ctx: &egui::Context) {
     if ctx.input(|i| i.viewport().close_requested())
         && !state.close_confirmed
-        && engine.is_modified()
+        && is_modified(state, engine)
     {
         ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         state.unsaved_prompt = Some(GuardedAction::CloseWindow);
@@ -98,7 +104,7 @@ pub fn show(state: &mut DawState, engine: &mut AudioEngineHandle, ctx: &egui::Co
             status_panel::save_project(state, engine, false);
             // A cancelled file dialog or a failed write leaves the edits unsaved: stop here
             // (a failure is reported in the status bar).
-            if !engine.is_modified() {
+            if !is_modified(state, engine) {
                 perform(state, engine, ctx, action);
             }
         }

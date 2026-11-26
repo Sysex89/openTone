@@ -56,7 +56,7 @@ impl StatusPanel {
                     format_time(state.playhead_position, state.sample_rate)
                 ));
                 ui.separator();
-                let modified = state.session.as_ref().is_some_and(|s| s.modified);
+                let modified = unsaved_prompt::is_modified(state, engine_handle);
                 ui.label(project_name(state))
                     .on_hover_text("The project file");
                 if modified {
@@ -173,6 +173,7 @@ impl StatusPanel {
 /// [`unsaved_prompt::request`] to ask first.
 pub fn new_project(state: &mut DawState, engine_handle: &mut runtime::AudioEngineHandle) {
     state.imported_assets.clear();
+    state.saved_assets.clear();
     state.reset_for_new_session();
     engine_handle.send(EngineMessage::NewProject {
         name: "Untitled".to_string(),
@@ -244,7 +245,10 @@ pub fn save_project(
     save_as: bool,
 ) {
     state.status_message = match save_project_logic(state, engine_handle, save_as) {
-        Ok(Some(path)) => Some(format!("Saved {}", path.display())),
+        Ok(Some(path)) => {
+            state.saved_assets = state.imported_assets.clone();
+            Some(format!("Saved {}", path.display()))
+        }
         Ok(None) => return,
         Err(e) => Some(format!("Save failed: {e}")),
     };
@@ -423,6 +427,7 @@ pub fn finish_project_load(state: &mut DawState, engine_handle: &mut runtime::Au
     }
     state.reset_for_new_session();
     state.imported_assets = project.assets.iter().map(|a| a.path.clone()).collect();
+    state.saved_assets = state.imported_assets.clone();
     if let Some(ui) = &project.ui_state {
         if let Some(zoom) = ui.zoom {
             state.viewport.zoom = zoom.clamp(state.config.min_zoom, state.config.max_zoom);

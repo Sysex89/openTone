@@ -14,6 +14,9 @@ pub struct DawState {
     pub current_cue_id: Option<CueId>,
 
     pub imported_assets: Vec<String>,
+    /// The asset list as the project file last saved or loaded holds it, to tell whether
+    /// the list has unsaved changes (the engine tracks everything else).
+    pub saved_assets: Vec<String>,
 
     // Playback state
     pub playhead_position: u64,
@@ -212,6 +215,7 @@ impl DawState {
             current_cue_id: None,
 
             imported_assets: Vec::new(),
+            saved_assets: Vec::new(),
             playhead_position: 0,
             sample_rate,
             loop_enabled: false,
@@ -300,6 +304,11 @@ impl DawState {
         self.interaction.resizing_element = None;
         self.interaction.context_menu = None;
         self.interaction.gain_drag = None;
+    }
+
+    /// Whether the asset list differs from the one in the project file.
+    pub fn assets_modified(&self) -> bool {
+        self.imported_assets != self.saved_assets
     }
 
     /// Add or update a bank

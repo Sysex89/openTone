@@ -51,7 +51,7 @@ pub fn draw_ui(state: &mut DawState, engine_handle: &mut AudioEngineHandle, ui: 
     AssetBrowser::accept_dropped_files(state, ctx);
     update_waveforms(state, engine_handle);
     update_activity(state, engine_handle);
-    update_window_title(state, ctx);
+    update_window_title(state, engine_handle, ctx);
     // While "save changes?" is open, keys belong to it; while the shortcut list is, only `?`
     // and Escape (to close it) do anything.
     if state.unsaved_prompt.is_none()
@@ -126,8 +126,8 @@ fn update_waveforms(state: &mut DawState, engine: &AudioEngineHandle) {
 }
 
 /// "song.rgxproj* - Regxis": the project file, marked while it has unsaved changes.
-fn update_window_title(state: &mut DawState, ctx: &egui::Context) {
-    let modified = state.session.as_ref().is_some_and(|s| s.modified);
+fn update_window_title(state: &mut DawState, engine: &AudioEngineHandle, ctx: &egui::Context) {
+    let modified = unsaved_prompt::is_modified(state, engine);
     let title = format!(
         "{}{} - Regxis",
         unsaved_prompt::project_name(state),

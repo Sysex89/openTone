@@ -23,5 +23,15 @@ a behavior); an element holds *clips* (placed audio).
       for the test parameter values.
 - [ ] **Parameter sliders with a range.** Test values are bare number fields. Depends on
       parameters getting a definition (ISSUES.md, "Engine parameters have no definition").
-- [ ] **Loop range by dragging on the ruler**, and "set loop to selection". The range is
-      set by Alt-clicking near an end or through two number fields.
+- [ ] **Loop range by dragging on the ruler**, and "set loop to selection". The ends are set
+      by dragging them, Alt-clicking near one on the ruler, the ruler's right-click menu,
+      or the two number fields beside the loop button.
+
+## Polish
+
+- [ ] **Open the window at a useful size.** It opens at eframe's default 800×600, which
+      leaves the timeline about 60 px wide between the side panels.
+- [ ] **Duplicate places the copy after the original.** Ctrl+D and "Duplicate Element" put
+      the copy exactly on top of it (the engine's `DuplicateElementInCue` keeps the start).
+- [ ] **Normalised waveform view.** Waveforms are drawn at the audio's true level, so quiet
+      material draws small; an option to scale each clip to its own peak.

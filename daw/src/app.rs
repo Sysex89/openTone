@@ -51,7 +51,7 @@ pub fn draw_ui(state: &mut DawState, engine_handle: &mut AudioEngineHandle, ui: 
     // Handle events from the audio engine
     handle_engine_events(state, engine_handle);
     unsaved_prompt::intercept_close(state, engine_handle, ctx);
-    AssetBrowser::accept_dropped_files(state, ctx);
+    AssetBrowser::accept_dropped_files(state, engine_handle, ctx);
     update_waveforms(state, engine_handle);
     update_activity(state, engine_handle);
     update_window_title(state, engine_handle, ctx);

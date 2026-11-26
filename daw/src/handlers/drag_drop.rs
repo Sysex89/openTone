@@ -21,6 +21,117 @@ fn probe_wav_duration_samples(path: &str, target_sample_rate: u32) -> Option<u64
     Some((seconds * target_sample_rate as f64).round() as u64)
 }
 
+/// Place audio files dropped from the file manager at `pos` (window points), if that is on a
+/// track of the current cue: dropped inside an element they become its clips, where it was
+/// dropped; elsewhere each becomes an element sized to its audio, one after another from
+/// the drop time (later where elements are in the way). One undo step. Returns a line for
+/// the status bar, or `None` if `pos` is not on a track.
+pub fn place_dropped_files(
+    state: &mut DawState,
+    engine: &mut AudioEngineHandle,
+    pos: egui::Pos2,
+    files: &[String],
+) -> Option<String> {
+    let (bank_id, cue_id) = (state.current_bank_id?, state.current_cue_id?);
+    let lanes = state.viewport.timeline_rect;
+    let (ruler, track_height) = (state.config.ruler_height, state.config.track_height);
+    if files.is_empty() || !lanes.contains(pos) || pos.y < lanes.top() + ruler {
+        return None;
+    }
+    let track = y_to_track_index(pos.y, lanes, ruler, track_height);
+    let raw = state.viewport.view_offset_samples
+        + pixels_to_samples(pos.x - lanes.min.x, state.viewport.zoom, state.sample_rate);
+    let time = snap_samples(raw, state.snap_interval_samples, state.snap_enabled).max(0) as u64;
+    let layer = engine
+        .session()
+        .get_bank(bank_id)?
+        .get_cue(cue_id)?
+        .layers
+        .get(track)?;
+    let (layer_id, layer_name) = (layer.id, layer.name.clone());
+    let at = crate::utils::time_format::format_time(time, state.sample_rate);
+
+    // Into the element dropped on: all the files, as clips where they were dropped.
+    if let Some(element) = layer.elements.iter().find(|e| e.contains(time)) {
+        let (element_id, offset, name) = (
+            element.id,
+            time - element.start_time_samples,
+            element.name.clone(),
+        );
+        for (i, file) in files.iter().enumerate() {
+            if i > 0 {
+                engine.continue_undo_step();
+            }
+            engine.load_clip(bank_id, cue_id, element_id, file, offset);
+        }
+        return Some(format!("{} clip(s) added to {name}", files.len()));
+    }
+
+    // Onto empty space: an element per file, one after another.
+    let mut spans: Vec<(u64, u64)> = layer
+        .elements
+        .iter()
+        .map(|e| (e.start_time_samples, e.end_samples()))
+        .collect();
+    let mut cursor = time;
+    for file in files {
+        let length = probe_wav_duration_samples(file, state.sample_rate)
+            .unwrap_or(state.sample_rate as u64)
+            .max(1);
+        let start = crate::handlers::commands::paste_position(
+            std::slice::from_ref(&spans),
+            &[(0, 0, length)],
+            0,
+            cursor,
+        );
+        let before: std::collections::HashSet<u64> = element_ids(engine, bank_id, cue_id, layer_id);
+        let file_name = Path::new(file)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("Element");
+        engine.send(EngineMessage::AddElementToCue {
+            bank_id,
+            cue_id,
+            layer_id,
+            element_type: runtime::ElementType::Sequential,
+            name: format!("{file_name} Element"),
+            start_time_samples: start,
+            duration_samples: length,
+        });
+        // The engine applies edits at once: the new element is the one not there before.
+        let added = element_ids(engine, bank_id, cue_id, layer_id)
+            .into_iter()
+            .find(|id| !before.contains(id))?;
+        engine.continue_undo_step();
+        engine.load_clip(bank_id, cue_id, added, file, 0);
+        spans.push((start, start + length));
+        cursor = start + length;
+    }
+    Some(format!(
+        "placed {} on {layer_name} from {at}",
+        match files.len() {
+            1 => "it".to_string(),
+            n => format!("{n} files"),
+        }
+    ))
+}
+
+/// The IDs of the elements on a layer, as the engine has them now.
+fn element_ids(
+    engine: &AudioEngineHandle,
+    bank_id: runtime::BankId,
+    cue_id: runtime::CueId,
+    layer_id: u64,
+) -> std::collections::HashSet<u64> {
+    engine
+        .session()
+        .get_bank(bank_id)
+        .and_then(|b| b.get_cue(cue_id))
+        .and_then(|c| c.get_layer(layer_id))
+        .map(|l| l.elements.iter().map(|e| e.id).collect())
+        .unwrap_or_default()
+}
+
 /// Handle drag and drop operations
 pub struct DragDropHandler;
 

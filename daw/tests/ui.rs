@@ -2584,3 +2584,210 @@ fn the_desktop_s_copy_and_paste_events_copy_and_paste_elements() {
     let starts: Vec<f32> = cue_layout(&harness, 0, 0)[0].iter().map(|e| e.1).collect();
     assert_eq!(starts, [0.0, 1.0, 3.0]);
 }
+
+// ---------- Files dropped onto a track ----------
+
+/// A mono WAV file `seconds` long.
+fn write_wav_seconds(path: &std::path::Path, seconds: f32) {
+    let spec = hound::WavSpec {
+        channels: 1,
+        sample_rate: SR,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let mut writer = hound::WavWriter::create(path, spec).unwrap();
+    for _ in 0..(seconds * SR as f32) as usize {
+        writer.write_sample(1000i16).unwrap();
+    }
+    writer.finalize().unwrap();
+}
+
+/// Drop `files` with the pointer at `pos` (without a native window, the drop position is
+/// egui's pointer), then wait until the background loads are done.
+fn drop_files_at(harness: &mut Harness<'_, App>, pos: egui::Pos2, files: &[&std::path::Path]) {
+    harness
+        .input_mut()
+        .events
+        .push(egui::Event::PointerMoved(pos));
+    harness.run_steps(1);
+    for file in files {
+        harness
+            .input_mut()
+            .dropped_files
+            .push(Arc::new(DroppedPath(file.to_path_buf())) as egui::DroppedFileHandle);
+    }
+    harness.run_steps(1);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while harness.state().engine.loads_in_progress() > 0 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the loads never finished"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        harness.run_steps(1);
+    }
+    harness.run_steps(2);
+}
+
+#[test]
+fn files_dropped_on_a_track_are_placed_one_after_another_in_one_undo_step() {
+    let dir = temp_dir("drop_on_track");
+    let (a, b) = (dir.join("a.wav"), dir.join("b.wav"));
+    write_wav_seconds(&a, 0.5);
+    write_wav_seconds(&b, 0.5);
+    let mut harness = harness(app());
+    // Empty space on the first track at 3 s.
+    let pos = timeline_pos(&harness, 3.0, 40.0);
+    drop_files_at(&mut harness, pos, &[&a, &b]);
+    assert_eq!(
+        cue_layout(&harness, 0, 0)[0],
+        [
+            ("Conditional".to_string(), 0.0, 2),
+            ("Crossfade".to_string(), 1.0, 0),
+            ("a.wav Element".to_string(), 3.0, 1),
+            ("b.wav Element".to_string(), 3.5, 1),
+        ]
+    );
+    let message = harness.state().state.status_message.clone().unwrap();
+    assert!(
+        message.ends_with("placed 2 files on Layer 0 from 00:03.00"),
+        "{message}"
+    );
+    assert_eq!(
+        harness.state().state.imported_assets.len(),
+        2,
+        "and in Assets"
+    );
+    press(&mut harness, Modifiers::COMMAND, Key::Z);
+    assert_eq!(cue_layout(&harness, 0, 0)[0].len(), 2, "one undo step");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn files_dropped_on_an_element_become_its_clips_and_elsewhere_only_go_to_assets() {
+    let dir = temp_dir("drop_on_element");
+    let (a, b) = (dir.join("a.wav"), dir.join("b.wav"));
+    write_wav_seconds(&a, 0.25);
+    write_wav_seconds(&b, 0.25);
+    let mut harness = harness(app());
+    // Into the Conditional element (0 s to 1 s), at 0.5 s.
+    let pos = timeline_pos(&harness, 0.5, 40.0);
+    drop_files_at(&mut harness, pos, &[&a, &b]);
+    let clips: Vec<(String, u64)> = element(&harness, 0)
+        .clips
+        .iter()
+        .map(|c| (c.name.clone(), c.element_offset_samples))
+        .collect();
+    let half = SR as u64 / 2;
+    assert_eq!(
+        clips,
+        [
+            ("kick.wav".to_string(), 0),
+            ("snare.wav".to_string(), 0),
+            ("a.wav".to_string(), half),
+            ("b.wav".to_string(), half)
+        ]
+    );
+    press(&mut harness, Modifiers::COMMAND, Key::Z);
+    assert_eq!(element(&harness, 0).clips.len(), 2, "one undo step");
+
+    // On the Assets panel: imported, not placed.
+    let c = dir.join("c.wav");
+    write_wav_seconds(&c, 0.25);
+    let assets = harness.get_by_label("Assets").rect().center();
+    drop_files_at(&mut harness, assets, &[&c]);
+    assert_eq!(cue_layout(&harness, 0, 0)[0].len(), 2);
+    assert!(
+        harness
+            .state()
+            .state
+            .imported_assets
+            .iter()
+            .any(|p| p.ends_with("c.wav"))
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ---------- Rule feedback and parameter sliders ----------
+
+#[test]
+fn rules_are_marked_with_how_they_stand_and_defined_parameters_have_sliders() {
+    use egui::accesskit::Role;
+    let mut harness = harness(app());
+    let engine = &mut harness.state_mut().engine;
+    // First match: rule 1 plays snare above 0.5 tension; rule 2 is a coin toss; rule 3
+    // always holds but comes after rule 1.
+    engine.send(EngineMessage::SetElementBehaviorParams {
+        bank_id: 0,
+        cue_id: 0,
+        element_id: 0,
+        params: Some(json!({"default_clip": 0, "rules": [
+            {"target_clip": 1, "priority": 0, "predicate":
+                {"kind": "ExternalParamCmp", "key": "tension", "op": "Gt", "value": 0.5}},
+            {"target_clip": 0, "priority": 1, "predicate":
+                {"kind": "RandomChance", "probability": 0.5}},
+            {"target_clip": 1, "priority": 2, "predicate": {"kind": "Always"}}
+        ]})),
+    });
+    engine.send(EngineMessage::DefineParameter {
+        name: "tension".into(),
+        definition: Some(ParameterDef::new(0.2, 0.0, 1.0)),
+    });
+    harness.state_mut().state.select_element(0);
+    harness.run_steps(3);
+    let marks = |harness: &Harness<'_, App>| -> Vec<String> {
+        [
+            "plays now",
+            "plays unless an earlier rule holds",
+            "holds, not played",
+            "does not hold",
+            "decided in play",
+        ]
+        .into_iter()
+        .flat_map(|mark| {
+            harness
+                .query_all_by_label(mark)
+                .map(move |_| mark.to_string())
+                .collect::<Vec<_>>()
+        })
+        .collect()
+    };
+    // Tension 0.2: rule 1 fails, the coin toss is decided in play, rule 3 plays unless it
+    // comes up.
+    assert_eq!(
+        marks(&harness),
+        [
+            "plays unless an earlier rule holds",
+            "does not hold",
+            "decided in play"
+        ]
+    );
+    harness.get_by_label("Otherwise: not now");
+
+    // The defined parameter is a slider across its range; at 0.8, rule 1 plays.
+    harness
+        .get_by_role_and_label(Role::Slider, "tension")
+        .set_value_accesskit(0.8);
+    harness.run_steps(3);
+    assert_eq!(harness.state().engine.parameter("tension"), 0.8);
+    assert_eq!(
+        marks(&harness),
+        ["plays now", "holds, not played", "decided in play"]
+    );
+
+    // Without its definition it is a number field again, taking any value.
+    harness
+        .state_mut()
+        .engine
+        .send(EngineMessage::DefineParameter {
+            name: "tension".into(),
+            definition: None,
+        });
+    harness.run_steps(3);
+    assert!(
+        harness
+            .query_by_role_and_label(Role::Slider, "tension")
+            .is_none()
+    );
+    harness.get_by_role_and_label(Role::SpinButton, "tension");
+}

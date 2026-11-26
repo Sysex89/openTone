@@ -25,9 +25,11 @@ cargo test --workspace         # run the tests
 
 The editor also runs without an audio device; playback is then silent.
 
-WAV files and folders can be dropped onto the editor's window from a file manager to add
-them to Assets. On a Wayland session that needs the editor to run through XWayland, since
-the windowing library has no Wayland drag and drop:
+WAV files and folders can be dropped onto the editor's window from a file manager: onto a
+track, they are placed there (inside an element as its clips, elsewhere as elements one
+after another); anywhere else, they are added to Assets. On a Wayland session that needs
+the editor to run through XWayland, since the windowing library has no Wayland drag and
+drop:
 
 ```sh
 OPENTONE_X11=1 cargo run --bin daw

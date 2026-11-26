@@ -6,6 +6,7 @@ use file_format::project::model::{
     CmpOp, ConditionPredicate, ConditionRule, ConditionStrategy, ConditionalSpec, CrossfadeSpec,
     ElementPlaybackMode,
 };
+use runtime::element::{CompiledConditional, FallbackStanding, RuleStanding};
 use runtime::{ClipInfo, ElementInfo, ElementType, EngineMessage, ParameterDef, ParameterInfo};
 
 /// Lowest clip gain the gain control reaches, in decibels.
@@ -179,7 +180,8 @@ fn element_section(
     let changed = match &mut mode {
         ElementPlaybackMode::Crossfade(spec) => crossfade_editor(ui, spec),
         ElementPlaybackMode::Conditional(spec) => {
-            conditional_editor(ui, spec, element, state.sample_rate)
+            let param = |name: &str| engine.parameter(name);
+            conditional_editor(ui, spec, element, state.sample_rate, &param)
         }
         _ => false,
     };
@@ -211,13 +213,22 @@ fn crossfade_editor(ui: &mut egui::Ui, spec: &mut CrossfadeSpec) -> bool {
     true
 }
 
+/// The rules of a Conditional element, each marked with how it stands with the parameters'
+/// values now (`param` gives them).
 fn conditional_editor(
     ui: &mut egui::Ui,
     spec: &mut ConditionalSpec,
     element: &ElementInfo,
     sample_rate: u32,
+    param: &dyn Fn(&str) -> f32,
 ) -> bool {
     let mut changed = false;
+    // Judged as playback would judge them (the engine's own reading of the rules).
+    let (standings, fallback) = behavior_params(&ElementPlaybackMode::Conditional(spec.clone()))
+        .map(|params| CompiledConditional::from_params(&params))
+        .map_or((Vec::new(), FallbackStanding::Plays), |rules| {
+            rules.standings(param, element.clips.len())
+        });
     let clip_label = |index: u32| match element.clips.get(index as usize) {
         Some(clip) => format!("{}: {}", index + 1, clip.name),
         None => format!("{}: (no clip)", index + 1),
@@ -274,6 +285,21 @@ fn conditional_editor(
         spec.default_clip = default_clip;
         changed = true;
     }
+    let (text, hover) = match fallback {
+        FallbackStanding::Plays => ("Otherwise plays now", "No rule holds with these values"),
+        FallbackStanding::Unused => ("Otherwise: not now", "A rule plays instead"),
+        FallbackStanding::DecidedInPlay => (
+            "Otherwise plays unless a rule decided in play holds",
+            "Rules that depend on the playhead, the pass or chance are decided as it plays",
+        ),
+    };
+    let color = match fallback {
+        FallbackStanding::Plays => PLAYS_COLOR,
+        FallbackStanding::Unused => ui.visuals().weak_text_color(),
+        FallbackStanding::DecidedInPlay => IN_PLAY_COLOR,
+    };
+    ui.label(egui::RichText::new(text).small().color(color))
+        .on_hover_text(hover);
 
     ui.separator();
     let first_match = matches!(spec.strategy, ConditionStrategy::FirstMatch);
@@ -283,6 +309,9 @@ fn conditional_editor(
         ui.push_id(index, |ui| {
             ui.horizontal(|ui| {
                 ui.label(format!("Rule {}", index + 1));
+                if let Some(&standing) = standings.get(index) {
+                    standing_label(ui, standing, &rule.predicate, param);
+                }
                 if ui
                     .add(Icon::Close.button(ui, "Remove rule").small())
                     .on_hover_text("Remove rule")
@@ -350,6 +379,53 @@ fn conditional_editor(
         changed = true;
     }
     changed
+}
+
+/// Colour of a rule or fallback that plays with the values now.
+const PLAYS_COLOR: egui::Color32 = egui::Color32::from_rgb(110, 200, 120);
+/// Colour of one decided as the element plays.
+const IN_PLAY_COLOR: egui::Color32 = egui::Color32::from_rgb(120, 170, 230);
+
+/// A rule's standing, in a word or two, with what it hangs on in its hover text.
+fn standing_label(
+    ui: &mut egui::Ui,
+    standing: RuleStanding,
+    predicate: &ConditionPredicate,
+    param: &dyn Fn(&str) -> f32,
+) {
+    let weak = ui.visuals().weak_text_color();
+    let (text, color, hover) = match standing {
+        RuleStanding::Plays => ("plays now", PLAYS_COLOR, "It holds, and its clip plays"),
+        RuleStanding::PlaysUnlessEarlier => (
+            "plays unless an earlier rule holds",
+            PLAYS_COLOR,
+            "It holds; a rule tried before it is decided as the element plays",
+        ),
+        RuleStanding::Outranked => (
+            "holds, not played",
+            weak,
+            "It holds, but a rule tried before it plays (or the mix is full)",
+        ),
+        RuleStanding::Fails => ("does not hold", weak, "It does not hold with these values"),
+        RuleStanding::DecidedInPlay => (
+            "decided in play",
+            IN_PLAY_COLOR,
+            "It depends on the playhead, the pass or chance",
+        ),
+        RuleStanding::NoClip => (
+            "no such clip",
+            ui.visuals().error_fg_color,
+            "The clip it plays does not exist",
+        ),
+    };
+    let hover = match predicate {
+        ConditionPredicate::ExternalParamCmp { key, .. } if !key.is_empty() => {
+            format!("{hover}. {key} is {:.2} now.", param(key))
+        }
+        _ => format!("{hover}."),
+    };
+    ui.label(egui::RichText::new(text).small().color(color))
+        .on_hover_text(hover);
 }
 
 fn predicate_kind(predicate: &ConditionPredicate) -> &'static str {
@@ -517,14 +593,25 @@ fn parameter_row(ui: &mut egui::Ui, engine: &mut AudioEngineHandle, parameter: &
     // Drag speed: a 200-point drag crosses the range.
     let speed = def.map_or(0.01, |d| ((d.max - d.min) / 200.0).max(0.001) as f64);
     ui.horizontal(|ui| {
-        ui.label(egui::RichText::new(name).strong());
+        let label = ui.label(egui::RichText::new(name).strong());
         let mut value = parameter.value;
-        let mut field = egui::DragValue::new(&mut value).speed(speed);
-        if let Some(def) = def {
-            field = field.range(def.min..=def.max);
-        }
-        if ui
-            .add(field)
+        // With a range, a slider across it; without one, a number field taking any value.
+        let response = match def {
+            Some(def) if def.max > def.min => ui.add(
+                egui::Slider::new(&mut value, def.min..=def.max)
+                    .clamping(egui::SliderClamping::Always)
+                    .max_decimals(3),
+            ),
+            _ => {
+                let mut field = egui::DragValue::new(&mut value).speed(speed);
+                if let Some(def) = def {
+                    field = field.range(def.min..=def.max);
+                }
+                ui.add(field)
+            }
+        };
+        if response
+            .labelled_by(label.id)
             .on_hover_text("The value the rules read now")
             .changed()
         {

@@ -357,6 +357,9 @@ pub struct CompiledConditional {
 
 #[derive(Debug, Clone)]
 pub struct CompiledRule {
+    /// Where the rule is in the list as written (first-match rules are kept sorted by
+    /// priority instead).
+    pub index: usize,
     pub target_clip: u32,
     pub weight: f32,
     pub priority: u8,
@@ -413,7 +416,9 @@ impl CompiledConditional {
             .and_then(Value::as_array)
             .into_iter()
             .flatten()
-            .map(|r| CompiledRule {
+            .enumerate()
+            .map(|(index, r)| CompiledRule {
+                index,
                 target_clip: r.get("target_clip").and_then(Value::as_u64).unwrap_or(0) as u32,
                 weight: r
                     .get("weight")
@@ -437,7 +442,110 @@ impl CompiledConditional {
     }
 }
 
+/// How a conditional rule stands with the parameters' current values, as an editor shows
+/// it. Rules that depend on the playhead, the pass or chance are decided as the element
+/// plays; the rest can be judged now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RuleStanding {
+    /// It holds and its clip plays: the first that holds (first match), or one of the clips
+    /// mixed.
+    Plays,
+    /// It holds and plays unless a rule tried before it, decided as the element plays,
+    /// holds first (first match).
+    PlaysUnlessEarlier,
+    /// It holds, but another rule plays instead: one tried before it (first match), or the
+    /// mix is full.
+    Outranked,
+    /// It does not hold.
+    Fails,
+    /// Whether it holds is decided as the element plays.
+    DecidedInPlay,
+    /// Its clip does not exist, so it never plays.
+    NoClip,
+}
+
+/// Whether the clip played when no rule holds (the "otherwise" clip) plays.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FallbackStanding {
+    Plays,
+    /// A rule plays instead.
+    Unused,
+    /// It plays unless a rule decided as the element plays holds.
+    DecidedInPlay,
+}
+
+impl CompiledConditional {
+    /// Each rule's standing, in the order the rules were written, and the fallback's, with
+    /// `param` giving each parameter's value and the element holding `clips` clips. Follows
+    /// what playback does (`CueGraph`), for the rules that can be judged without playing.
+    pub fn standings(
+        &self,
+        param: impl Fn(&str) -> f32,
+        clips: usize,
+    ) -> (Vec<RuleStanding>, FallbackStanding) {
+        let first_match = self.strategy == ConditionalStrategy::FirstMatch;
+        let mut standings = vec![RuleStanding::Fails; self.rules.len()];
+        let (mut playing, mut undecided_before) = (0, false);
+        for rule in &self.rules {
+            let standing = if rule.target_clip as usize >= clips {
+                RuleStanding::NoClip
+            } else {
+                match rule.predicate.holds_now(&param) {
+                    None => {
+                        undecided_before = true;
+                        RuleStanding::DecidedInPlay
+                    }
+                    Some(false) => RuleStanding::Fails,
+                    Some(true) => {
+                        let full = if first_match {
+                            playing > 0
+                        } else {
+                            playing >= crate::graph::MAX_ACTIVE_CLIPS
+                        };
+                        if full {
+                            RuleStanding::Outranked
+                        } else {
+                            playing += 1;
+                            if first_match && undecided_before {
+                                RuleStanding::PlaysUnlessEarlier
+                            } else {
+                                RuleStanding::Plays
+                            }
+                        }
+                    }
+                }
+            };
+            if let Some(slot) = standings.get_mut(rule.index) {
+                *slot = standing;
+            }
+        }
+        let fallback = if playing > 0 {
+            FallbackStanding::Unused
+        } else if undecided_before {
+            FallbackStanding::DecidedInPlay
+        } else {
+            FallbackStanding::Plays
+        };
+        (standings, fallback)
+    }
+}
+
 impl CompiledPredicate {
+    /// Whether the predicate holds whatever the playhead, the pass and chance, given the
+    /// parameters' values: `None` if that is decided as the element plays.
+    pub fn holds_now(&self, param: impl Fn(&str) -> f32) -> Option<bool> {
+        match self {
+            Self::Always => Some(true),
+            Self::ExternalParamCmp { key, op, value } => Some(op.compare(param(key), *value)),
+            Self::RandomChance { probability } if *probability <= 0.0 => Some(false),
+            Self::RandomChance { probability } if *probability >= 1.0 => Some(true),
+            Self::LoopCountModulo { modulo: 0, .. } => Some(false),
+            Self::LoopCountModulo { modulo: 1, equals } => Some(*equals == 0),
+            Self::PlayheadRange { start, end } if start >= end => Some(false),
+            _ => None,
+        }
+    }
+
     pub fn from_json(v: &Value) -> Self {
         let kind = v.get("kind").and_then(Value::as_str).unwrap_or("Always");
         match kind {

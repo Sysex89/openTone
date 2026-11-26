@@ -926,6 +926,83 @@ mod tests {
     }
 
     #[test]
+    fn rule_standings_agree_with_what_plays() {
+        use crate::element::{FallbackStanding as F, RuleStanding as R};
+        let mut element = Element::new(7, 0, ElementType::Conditional, "e".into(), 0, 1000);
+        for _ in 0..3 {
+            element.add_clip(Clip::new(audio(100), 0));
+        }
+        // Tried in priority order: 2 (undecided), 3 (no clip 7), 4 (never), 0, then 1.
+        element.set_behavior_params(Some(json!({
+            "strategy": "FirstMatch",
+            "rules": [
+                {"target_clip": 1, "priority": 1, "predicate":
+                    {"kind": "ExternalParamCmp", "key": "tension", "op": "Ge", "value": 0.5}},
+                {"target_clip": 2, "priority": 2, "predicate": {"kind": "Always"}},
+                {"target_clip": 0, "predicate": {"kind": "PlayheadRange", "start": 0, "end": 200}},
+                {"target_clip": 7, "predicate": {"kind": "Always"}},
+                {"target_clip": 1, "predicate": {"kind": "RandomChance", "probability": 0.0}}
+            ]
+        })));
+        let rules = element.conditional().unwrap();
+        let mut params = Vec::new();
+        let n = ElementNode::build(&element, &mut Vec::new(), &mut params, &mut |_| (0, 0.0));
+        let mut state = ElementState::new(1);
+        let mut pick = |playhead, tension: f32| match state.select(&n, playhead, &[(0, tension)]) {
+            Selection::Clips(mix) => mix.entries[0].0,
+            _ => panic!(),
+        };
+
+        let (standings, fallback) = rules.standings(|_| 0.7, 3);
+        assert_eq!(
+            standings,
+            [
+                R::PlaysUnlessEarlier,
+                R::Outranked,
+                R::DecidedInPlay,
+                R::NoClip,
+                R::Fails
+            ]
+        );
+        assert_eq!(fallback, F::Unused);
+        assert_eq!(
+            pick(150, 0.7),
+            0,
+            "the undecided rule holds, and is tried first"
+        );
+        assert_eq!(pick(250, 0.7), 1, "it does not: the parameter rule plays");
+
+        let (standings, _) = rules.standings(|_| 0.2, 3);
+        assert_eq!(standings[..2], [R::Fails, R::PlaysUnlessEarlier]);
+        assert_eq!(pick(250, 0.2), 2);
+
+        // A mix holds at most `MAX_ACTIVE_CLIPS`; with nothing holding, the fallback plays.
+        let always: Vec<_> = (0..6)
+            .map(|i| json!({"target_clip": i % 3, "predicate": {"kind": "Always"}}))
+            .collect();
+        let mix = crate::element::CompiledConditional::from_params(
+            &json!({"strategy": "AllPass", "rules": always}),
+        );
+        let (standings, fallback) = mix.standings(|_| 0.0, 3);
+        assert_eq!(
+            standings,
+            [
+                R::Plays,
+                R::Plays,
+                R::Plays,
+                R::Plays,
+                R::Outranked,
+                R::Outranked
+            ]
+        );
+        assert_eq!(fallback, F::Unused);
+        let none = crate::element::CompiledConditional::from_params(&json!({"rules": [
+            {"target_clip": 1, "predicate": {"kind": "ExternalParamCmp", "key": "x", "op": "Gt", "value": 1.0}}
+        ]}));
+        assert_eq!(none.standings(|_| 0.0, 3), (vec![R::Fails], F::Plays));
+    }
+
+    #[test]
     fn crossfade_weights_sum_to_one_and_move_between_clips() {
         let n = node(ElementType::Crossfade, 3, None);
         for pos in (0..1000).step_by(37) {

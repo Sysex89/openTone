@@ -14,6 +14,8 @@ pub struct ImportReport {
     pub already_listed: usize,
     /// Names of files that are not audio the engine can play.
     pub refused: Vec<String>,
+    /// The audio files now in Assets (added or already there), in the order given.
+    pub files: Vec<String>,
 }
 
 impl ImportReport {
@@ -65,8 +67,10 @@ pub fn import_paths(
         for file in files {
             if AssetBrowser::is_listed(state, &file) {
                 report.already_listed += 1;
+                report.files.push(file.display().to_string());
             } else if AssetBrowser::import(state, &file).is_ok() {
                 report.added += 1;
+                report.files.push(file.display().to_string());
             } else {
                 let name = file.file_name().unwrap_or(file.as_os_str());
                 report.refused.push(name.to_string_lossy().into_owned());
@@ -292,9 +296,14 @@ impl AssetBrowser {
         .on_disabled_hover_text(in_use_text(used))
     }
 
-    /// Import files dropped onto the window from the file manager, and while files are
-    /// being dragged over it, say what dropping them will do.
-    pub fn accept_dropped_files(state: &mut DawState, ctx: &egui::Context) {
+    /// Import files dropped onto the window from the file manager, placing them on the track
+    /// they were dropped on, if any; and while files are being dragged over the window, say
+    /// what dropping them will do.
+    pub fn accept_dropped_files(
+        state: &mut DawState,
+        engine: &mut runtime::AudioEngineHandle,
+        ctx: &egui::Context,
+    ) {
         let (hovering, dropped) = ctx.input(|i| {
             let paths = i
                 .raw
@@ -305,8 +314,26 @@ impl AssetBrowser {
             (!i.raw.hovered_files.is_empty(), paths)
         });
         if !dropped.is_empty() {
+            // The system's pointer; without a native window (tests), egui's.
+            let pointer = crate::platform::pointer_in_window(ctx).or_else(|| {
+                ctx.input(|i| i.viewport().inner_rect)
+                    .is_none()
+                    .then(|| ctx.input(|i| i.pointer.latest_pos()))
+                    .flatten()
+            });
             let report = import_paths(state, dropped);
-            state.status_message = Some(report.message());
+            let mut message = report.message();
+            if let Some(pos) = pointer
+                && let Some(placed) = crate::handlers::drag_drop::place_dropped_files(
+                    state,
+                    engine,
+                    pos,
+                    &report.files,
+                )
+            {
+                message = format!("{message}; {placed}");
+            }
+            state.status_message = Some(message);
         }
         if hovering {
             let painter = ctx.layer_painter(egui::LayerId::new(
@@ -318,7 +345,7 @@ impl AssetBrowser {
             painter.text(
                 screen.center(),
                 egui::Align2::CENTER_CENTER,
-                "Drop to add WAV files to Assets",
+                "Drop on a track to place the files there, anywhere else to add them to Assets",
                 egui::FontId::proportional(24.0),
                 egui::Color32::WHITE,
             );
@@ -474,6 +501,7 @@ mod tests {
             refused: ["a.txt", "b.mp3", "c.ogg", "d.flac"]
                 .map(String::from)
                 .to_vec(),
+            files: Vec::new(),
         };
         assert_eq!(
             report.message(),

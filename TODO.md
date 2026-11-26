@@ -8,16 +8,13 @@ a behavior); an element holds *clips* (placed audio).
 
 ## Next
 
-- [ ] **Drop files from the file manager straight onto a track.** Files dropped on the
-      window go into Assets; placing them on a track needs the drop position, which the
-      windowing library (winit 0.30) does not report on any platform.
+- [ ] **File drops on Wayland without `OPENTONE_X11`.** winit 0.31 (in beta) receives
+      drag and drop on Wayland, with positions on every platform; it waits on egui moving
+      to winit 0.31. That would also replace `platform::pointer_in_window`, which reads the
+      pointer from the system because winit 0.30 reports no drop position.
 
 ## Adaptive behaviors
 
-- [ ] **Rule feedback in the inspector.** Mark the conditional rules that currently hold
-      for the test parameter values.
-- [ ] **Parameter sliders with a range.** Test values are number fields, kept in the
-      parameter's range when it has a definition.
 - [ ] **Loop range by dragging on the ruler**, and "set loop to selection". The ends are set
       by dragging them, Alt-clicking near one on the ruler, the ruler's right-click menu,
       or the two number fields beside the loop button.

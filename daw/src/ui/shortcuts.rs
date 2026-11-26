@@ -49,6 +49,7 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
             ),
             ("Right-click", "Menu for what is under the pointer"),
             ("Click or drag on the ruler", "Move the playhead"),
+            ("Shift+drag on the ruler", "Loop over the range dragged"),
             (
                 "Drag a loop end, or Alt+click the ruler",
                 "Move the loop's start or end",

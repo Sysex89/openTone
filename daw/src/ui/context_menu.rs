@@ -213,6 +213,10 @@ fn element_menu(
         }
         return true;
     }
+    if ui.button("Set Loop to Selection").clicked() {
+        commands::loop_selection(state, engine);
+        return true;
+    }
     let delete = egui::Button::new(if several {
         "Delete Elements"
     } else {

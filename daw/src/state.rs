@@ -126,6 +126,8 @@ pub struct ViewportState {
     pub timeline_rect: egui::Rect,
     /// Turn the page when the playhead moves out of view.
     pub follow_playhead: bool,
+    /// Draw each clip's waveform scaled to its own peak rather than at its true level.
+    pub normalize_waveforms: bool,
     /// The playhead position the view last saw, to tell when it moves.
     pub last_playhead: u64,
 }
@@ -239,6 +241,7 @@ impl DawState {
                 view_offset_samples: 0,
                 timeline_rect: egui::Rect::NOTHING,
                 follow_playhead: true,
+                normalize_waveforms: false,
                 last_playhead: 0,
             },
             selection: SelectionState {

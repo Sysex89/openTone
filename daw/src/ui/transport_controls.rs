@@ -88,6 +88,11 @@ impl TransportControls {
             }
             ui.toggle_value(&mut state.viewport.follow_playhead, "Follow")
                 .on_hover_text("Turn the page when the playhead leaves the view");
+            ui.toggle_value(&mut state.viewport.normalize_waveforms, "Normalise")
+                .on_hover_text(
+                    "Draw each clip's waveform scaled to its own peak, so quiet material shows \
+                     its shape (the sound is unchanged)",
+                );
 
             ui.separator();
 

@@ -152,8 +152,32 @@ impl Timeline {
             egui::Sense::click_and_drag(),
         );
 
-        // Press or drag with the primary button to move the playhead; right-click for the
-        // ruler's menu.
+        // Press or drag with the primary button to move the playhead; Shift+drag to draw a
+        // loop range; right-click for the ruler's menu.
+        let anchor_id = ui.scope_id().with("ruler_loop_anchor");
+        // From where the button went down: a drag is only recognised once the pointer has
+        // moved a little.
+        if ruler_response.drag_started_by(egui::PointerButton::Primary)
+            && ui.input(|i| i.modifiers.shift)
+            && let Some(pos) = ui.input(|i| i.pointer.press_origin())
+        {
+            let anchor = time_at_x(state, timeline_rect, pos.x);
+            ui.memory_mut(|m| m.data.insert_temp(anchor_id, anchor));
+        }
+        let loop_anchor: Option<u64> = ui.memory(|m| m.data.get_temp(anchor_id));
+        if let Some(anchor) = loop_anchor {
+            if ruler_response.dragged()
+                && let Some(pos) = ruler_response.interact_pointer_pos()
+            {
+                let time = time_at_x(state, timeline_rect, pos.x);
+                if time != anchor {
+                    commands::set_loop_range(state, engine_handle, anchor, time);
+                }
+            }
+            if !ruler_response.dragged() {
+                ui.memory_mut(|m| m.data.remove::<u64>(anchor_id));
+            }
+        }
         if ruler_response.clicked_by(egui::PointerButton::Secondary)
             && let Some(pos) = ruler_response.interact_pointer_pos()
         {
@@ -161,6 +185,8 @@ impl Timeline {
             ContextMenu::open(state, pos, MenuTarget::Ruler { time });
         }
         if ruler_response.is_pointer_button_down_on()
+            && loop_anchor.is_none()
+            && !ui.input(|i| i.modifiers.shift)
             && ui.input(|i| i.pointer.primary_down())
             && let Some(pos) = ruler_response.hover_pos()
         {
@@ -653,8 +679,9 @@ impl Timeline {
         drag.sent_db = Some(drag.db);
     }
 
-    /// The clip's audio as one vertical min/max line per pixel column, scaled by its gain,
-    /// once its overview has been computed.
+    /// The clip's audio as one vertical min/max line per pixel column, scaled by its gain
+    /// (or, normalised, to the peak of the part it plays), once its overview has been
+    /// computed. A silenced clip draws its centre line either way.
     fn draw_waveform(
         state: &DawState,
         ui: &egui::Ui,
@@ -670,15 +697,21 @@ impl Timeline {
         if !visible.is_positive() {
             return;
         }
-        let gain = if clip.gain_db == f32::NEG_INFINITY {
-            0.0
-        } else {
-            10f32.powf(clip.gain_db / 20.0)
-        };
         let half_height = area.height() / 2.0;
         let center = area.center().y;
         let frames_per_pixel = state.sample_rate as f32 / state.viewport.zoom;
         let length = (clip.length_samples as usize).min(peaks.frames());
+        let gain = if clip.gain_db == f32::NEG_INFINITY {
+            0.0
+        } else if state.viewport.normalize_waveforms {
+            let peak = peaks
+                .range(0, length)
+                .map_or(0.0, |(lo, hi)| lo.abs().max(hi.abs()));
+            // Digital silence stays a line rather than being blown up.
+            if peak > 1e-6 { 1.0 / peak } else { 1.0 }
+        } else {
+            10f32.powf(clip.gain_db / 20.0)
+        };
         let y = |sample: f32| center - (sample * gain).clamp(-1.0, 1.0) * half_height;
         let stroke = egui::Stroke::new(1.0_f32, state.theme.clip_waveform);
         let mut lines = Vec::new();
@@ -884,7 +917,9 @@ impl Timeline {
             );
             let pointer = ui.input(|i| i.pointer.clone());
             let mut changed = false;
-            if pointer.any_pressed() {
+            // Shift+drag on the ruler draws a new range instead.
+            let shift = ui.input(|i| i.modifiers.shift);
+            if pointer.any_pressed() && !shift {
                 if start_handle.contains(pos) {
                     ui.memory_mut(|m| {
                         m.data

@@ -407,6 +407,54 @@ pub fn move_playhead(state: &mut DawState, engine: &mut AudioEngineHandle, time:
     engine.send(EngineMessage::Seek(time));
 }
 
+/// Loop from `a` to `b` (in either order, snapped to the grid), turning the loop on.
+pub fn set_loop_range(state: &mut DawState, engine: &mut AudioEngineHandle, a: u64, b: u64) {
+    let snap =
+        |t: u64| snap_samples(t as i64, state.snap_interval_samples, state.snap_enabled) as u64;
+    let (start, end) = (snap(a.min(b)), snap(a.max(b)));
+    apply_loop(state, engine, start, end);
+}
+
+/// Loop over the selected elements, exactly: from the earliest start to the latest end.
+pub fn loop_selection(state: &mut DawState, engine: &mut AudioEngineHandle) {
+    let selected = selected_elements(state);
+    let spans: Vec<(u64, u64)> = state
+        .current_cue()
+        .into_iter()
+        .flat_map(|cue| cue.layers.iter())
+        .flat_map(|layer| layer.elements.iter())
+        .filter(|e| selected.contains(&e.id))
+        .map(|e| {
+            (
+                e.start_time_samples,
+                e.start_time_samples + e.duration_samples,
+            )
+        })
+        .collect();
+    let (Some(start), Some(end)) = (
+        spans.iter().map(|s| s.0).min(),
+        spans.iter().map(|s| s.1).max(),
+    ) else {
+        return;
+    };
+    apply_loop(state, engine, start, end);
+}
+
+/// Loop from `start` to `end` (at least 10 ms, as the engine keeps it), turning the loop on.
+fn apply_loop(state: &mut DawState, engine: &mut AudioEngineHandle, start: u64, end: u64) {
+    let min_len = (state.sample_rate as u64 / 100).max(1);
+    state.loop_start = start;
+    state.loop_end = end.max(start + min_len);
+    if !state.loop_enabled {
+        state.loop_enabled = true;
+        engine.send(EngineMessage::SetLoopEnabled { enabled: true });
+    }
+    engine.send(EngineMessage::SetLoopRange {
+        start: state.loop_start,
+        end: state.loop_end,
+    });
+}
+
 /// Which end of the loop range to set.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LoopEnd {

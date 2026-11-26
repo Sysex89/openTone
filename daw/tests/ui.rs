@@ -1164,7 +1164,8 @@ fn the_centre_panel_fits_between_the_side_panels_in_a_small_window() {
         .flat_map(|label| harness.get_all_by_label(label))
         .chain(harness.get_all_by_value("Layer 0"))
         .chain(harness.get_all_by_role(egui::accesskit::Role::SpinButton))
-        .filter(|node| node.rect().min.x < timeline.min.x)
+        // In the column: left of the lanes, from the ruler down.
+        .filter(|node| node.rect().min.x < timeline.min.x && node.rect().min.y >= timeline.min.y)
         .map(|node| node.rect())
         .collect();
     assert!(headers.len() >= 10, "{headers:?}");
@@ -2790,4 +2791,126 @@ fn rules_are_marked_with_how_they_stand_and_defined_parameters_have_sliders() {
             .is_none()
     );
     harness.get_by_role_and_label(Role::SpinButton, "tension");
+}
+
+// ---------- Loop range from the ruler and the selection ----------
+
+#[test]
+fn shift_dragging_on_the_ruler_draws_the_loop_in_one_undo_step() {
+    let mut harness = harness(app());
+    let cue = |harness: &Harness<'_, App>| {
+        let bank = harness.state().engine.session().get_bank(0).unwrap();
+        let cue = bank.get_cue(0).unwrap();
+        (cue.loop_enabled, cue.loop_start, cue.loop_end)
+    };
+    let before = cue(&harness);
+    assert!(!before.0);
+    // Backwards, from 3 s to 1.5 s, in steps.
+    let at = |harness: &Harness<'_, App>, seconds| timeline_pos(harness, seconds, -10.0);
+    let from = at(&harness, 3.0);
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::SHIFT,
+    };
+    harness.input_mut().events.extend([
+        egui::Event::ModifiersChanged(Modifiers::SHIFT),
+        egui::Event::PointerMoved(from),
+        button(from, true),
+    ]);
+    harness.run_steps(1);
+    for step in 1..=6 {
+        let pos = at(&harness, 3.0 - 0.25 * step as f32);
+        harness
+            .input_mut()
+            .events
+            .push(egui::Event::PointerMoved(pos));
+        harness.run_steps(1);
+    }
+    let to = at(&harness, 1.5);
+    harness.input_mut().events.extend([
+        button(to, false),
+        egui::Event::ModifiersChanged(Modifiers::NONE),
+    ]);
+    harness.run_steps(2);
+    assert_eq!(cue(&harness), (true, 3 * SR as u64 / 2, 3 * SR as u64));
+    assert_eq!(
+        harness.state().state.playhead_position,
+        0,
+        "the playhead stays"
+    );
+    press(&mut harness, Modifiers::COMMAND, Key::Z);
+    assert_eq!(
+        cue(&harness),
+        before,
+        "one undo step, the loop switch with it"
+    );
+}
+
+#[test]
+fn the_loop_can_be_set_to_the_selection() {
+    let mut harness = harness(app());
+    let state = &mut harness.state_mut().state;
+    SelectionHandler::select_element_with_modifiers(state, 0, false);
+    SelectionHandler::select_element_with_modifiers(state, 1, true);
+    harness.run_steps(2);
+    let pos = timeline_pos(&harness, 1.5, 40.0); // on the Crossfade element
+    right_click(&mut harness, pos);
+    click(&mut harness, "Set Loop to Selection");
+    let bank = harness.state().engine.session().get_bank(0).unwrap();
+    let cue = bank.get_cue(0).unwrap();
+    assert_eq!(
+        (cue.loop_enabled, cue.loop_start, cue.loop_end),
+        (true, 0, 2 * SR as u64)
+    );
+}
+
+#[test]
+fn normalised_waveforms_reach_full_height_whatever_the_level_but_silence_stays_flat() {
+    let mut harness = harness(app());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while harness
+        .state()
+        .state
+        .waveforms
+        .get("/audio/snare.wav")
+        .is_none()
+    {
+        assert!(std::time::Instant::now() < deadline, "never computed");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        harness.run_steps(1);
+    }
+    harness.run_steps(1);
+    let tops = |harness: &Harness<'_, App>| -> Vec<f32> {
+        waveform_tops(harness).iter().map(|t| t.1).collect()
+    };
+    let set_kick_gain = |harness: &mut Harness<'_, App>, gain_db| {
+        harness.state_mut().engine.send(EngineMessage::SetClipGain {
+            clip_id: 0,
+            gain_db,
+        });
+        harness.run_steps(2);
+    };
+    // Both clips hold a steady 0.5 (each drawn in its own lane: they overlap).
+    let level = tops(&harness);
+    click(&mut harness, "Normalise");
+    let normalised = tops(&harness);
+    assert_eq!(normalised.len(), level.len());
+    for (n, l) in normalised.iter().zip(&level) {
+        assert!(n < l, "up to full height: {normalised:?} from {level:?}");
+    }
+    // Turned down, a clip draws the same normalised; at its level, lower.
+    set_kick_gain(&mut harness, -12.0);
+    assert_eq!(tops(&harness), normalised, "normalised whatever the gain");
+    click(&mut harness, "Normalise");
+    assert_ne!(tops(&harness), level, "at its level it draws lower");
+    click(&mut harness, "Normalise");
+    // Silenced, it still draws its centre line.
+    set_kick_gain(&mut harness, f32::NEG_INFINITY);
+    let silenced = tops(&harness);
+    assert!(
+        silenced.iter().zip(&normalised).any(|(s, n)| s > n),
+        "{silenced:?}"
+    );
 }

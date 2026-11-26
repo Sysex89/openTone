@@ -26,6 +26,10 @@ fn probe_wav_duration_samples(path: &str, target_sample_rate: u32) -> Option<u64
 /// dropped; elsewhere each becomes an element sized to its audio, one after another from
 /// the drop time (later where elements are in the way). One undo step. Returns a line for
 /// the status bar, or `None` if `pos` is not on a track.
+///
+/// The clips are added at once, in the order given, with no audio yet (their lengths come
+/// from the files' headers); the bank then reads it in the background, as when it is
+/// loaded. So the clips keep their order, whichever file is read first.
 pub fn place_dropped_files(
     state: &mut DawState,
     engine: &mut AudioEngineHandle,
@@ -51,6 +55,22 @@ pub fn place_dropped_files(
     let (layer_id, layer_name) = (layer.id, layer.name.clone());
     let at = crate::utils::time_format::format_time(time, state.sample_rate);
 
+    let length_of = |file: &str| {
+        probe_wav_duration_samples(file, state.sample_rate)
+            .unwrap_or(state.sample_rate as u64)
+            .max(1)
+    };
+    let add_clip = |engine: &mut AudioEngineHandle, element_id: u64, file: &str, offset: u64| {
+        let name = Path::new(file)
+            .file_name()
+            .map_or(file.to_string(), |n| n.to_string_lossy().into_owned());
+        engine.send(EngineMessage::AddClip {
+            bank_id,
+            cue_id,
+            element_id,
+            clip: runtime::Clip::missing(file, name, offset, length_of(file)),
+        });
+    };
     // Into the element dropped on: all the files, as clips where they were dropped.
     if let Some(element) = layer.elements.iter().find(|e| e.contains(time)) {
         let (element_id, offset, name) = (
@@ -58,12 +78,10 @@ pub fn place_dropped_files(
             time - element.start_time_samples,
             element.name.clone(),
         );
-        for (i, file) in files.iter().enumerate() {
-            if i > 0 {
-                engine.continue_undo_step();
-            }
-            engine.load_clip(bank_id, cue_id, element_id, file, offset);
+        for file in files {
+            add_clip(engine, element_id, file, offset);
         }
+        engine.send(EngineMessage::LoadBank(bank_id));
         return Some(format!("{} clip(s) added to {name}", files.len()));
     }
 
@@ -75,9 +93,7 @@ pub fn place_dropped_files(
         .collect();
     let mut cursor = time;
     for file in files {
-        let length = probe_wav_duration_samples(file, state.sample_rate)
-            .unwrap_or(state.sample_rate as u64)
-            .max(1);
+        let length = length_of(file);
         let start = crate::handlers::commands::paste_position(
             std::slice::from_ref(&spans),
             &[(0, 0, length)],
@@ -102,11 +118,11 @@ pub fn place_dropped_files(
         let added = element_ids(engine, bank_id, cue_id, layer_id)
             .into_iter()
             .find(|id| !before.contains(id))?;
-        engine.continue_undo_step();
-        engine.load_clip(bank_id, cue_id, added, file, 0);
+        add_clip(engine, added, file, 0);
         spans.push((start, start + length));
         cursor = start + length;
     }
+    engine.send(EngineMessage::LoadBank(bank_id));
     Some(format!(
         "placed {} on {layer_name} from {at}",
         match files.len() {

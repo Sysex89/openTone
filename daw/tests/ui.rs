@@ -1108,6 +1108,57 @@ fn middle_dragging_pans_and_the_timeline_area_is_where_it_is_drawn() {
     assert_eq!(viewport(&harness).0, 100.0);
 }
 
+#[test]
+fn the_centre_panel_fits_between_the_side_panels_in_a_small_window() {
+    // The smallest window the editor allows, with every control of the transport row
+    // showing (selection buttons and loop fields) and two tracks.
+    let mut app = app();
+    app.engine.send(EngineMessage::AddLayerToCue {
+        bank_id: 0,
+        cue_id: 0,
+    });
+    app.engine
+        .send(EngineMessage::SetLoopEnabled { enabled: true });
+    app.state.selection.selected_element_id = Some(0);
+    app.state.selection.selected_clip_id = Some(0);
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1024.0, 600.0))
+        .build_ui_state(
+            |ui, app: &mut App| draw_ui(&mut app.state, &mut app.engine, ui),
+            app,
+        );
+    harness.run_steps(3);
+
+    let inspector_left = harness.get_by_label("Inspector").rect().min.x;
+    let rightmost = |label: &str| {
+        harness
+            .get_all_by_label(label)
+            .map(|node| node.rect().max.x)
+            .fold(f32::MIN, f32::max)
+    };
+    for label in [
+        "Add Track",
+        "Delete Element",
+        "Next Pass",
+        "Loop On",
+        "Delete Clip",
+        "Pan",
+        "Move track down",
+        "Delete track",
+    ] {
+        let right = rightmost(label);
+        assert!(
+            right < inspector_left,
+            "{label} ends at {right}, under the inspector at {inspector_left}"
+        );
+    }
+    let timeline = harness.state().state.viewport.timeline_rect;
+    assert!(
+        timeline.max.x < inspector_left && timeline.width() > 100.0,
+        "timeline {timeline:?}, inspector at {inspector_left}"
+    );
+}
+
 // ---------- Right-click menus ----------
 
 /// Screen position of timeline time `seconds`, `y` pixels into the first track.

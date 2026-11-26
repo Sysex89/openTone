@@ -75,13 +75,17 @@ pub fn draw_ui(state: &mut DawState, engine_handle: &mut AudioEngineHandle, ui: 
 
     // Main content area
     egui::CentralPanel::default().show(ui, |ui| {
-        // Transport controls
+        // A row wider than the panel widens the `ui`; the timeline keeps to the panel.
+        let panel_right = ui.max_rect().right();
         TransportControls::show(state, engine_handle, ui);
         LayerMixer::show(state, engine_handle, ui);
         ui.separator();
 
-        // Main timeline
-        Timeline::show(state, engine_handle, ui);
+        let mut timeline_area = ui.available_rect_before_wrap();
+        timeline_area.max.x = timeline_area.max.x.min(panel_right);
+        ui.scope_builder(egui::UiBuilder::new().max_rect(timeline_area), |ui| {
+            Timeline::show(state, engine_handle, ui);
+        });
     });
 }
 

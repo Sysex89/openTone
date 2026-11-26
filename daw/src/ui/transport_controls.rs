@@ -7,7 +7,7 @@ pub struct TransportControls;
 
 impl TransportControls {
     pub fn show(state: &mut DawState, engine_handle: &mut AudioEngineHandle, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             // Add Track button
             if ui.button("Add Track").clicked()
                 && let (Some(bank_id), Some(cue_id)) = (state.current_bank_id, state.current_cue_id)

@@ -35,7 +35,7 @@ impl LayerMixer {
                     let (mut volume, mut pan, mut mute, mut solo) =
                         (layer.volume, layer.pan, layer.mute, layer.solo);
                     let mut changed = false;
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         let id = egui::Id::unique(("layer_name", bank_id, cue_id, layer.id));
                         let (field, renamed) = name_field(ui, id, &layer.name, 90.0);
                         field.on_hover_text("Track name");
@@ -55,20 +55,8 @@ impl LayerMixer {
                             .toggle_value(&mut solo, "S")
                             .on_hover_text("Solo")
                             .changed();
-                        changed |= ui
-                            .add(
-                                egui::Slider::new(&mut volume, 0.0..=2.0)
-                                    .text("Vol")
-                                    .fixed_decimals(2),
-                            )
-                            .changed();
-                        changed |= ui
-                            .add(
-                                egui::Slider::new(&mut pan, -1.0..=1.0)
-                                    .text("Pan")
-                                    .fixed_decimals(2),
-                            )
-                            .changed();
+                        changed |= mix_slider(ui, &mut volume, 0.0..=2.0, "Vol").changed();
+                        changed |= mix_slider(ui, &mut pan, -1.0..=1.0, "Pan").changed();
                         if ui.small_button("C").on_hover_text("Center pan").clicked() {
                             pan = 0.0;
                             changed = true;
@@ -137,4 +125,43 @@ impl LayerMixer {
             None => {}
         }
     }
+}
+
+/// Narrowest a mix slider's track gets in a narrow panel.
+const MIN_SLIDER_WIDTH: f32 = 40.0;
+
+/// A two-decimal slider with its value and `text` after it, in a track row that wraps.
+///
+/// A slider lays out its parts in a nested row, which a wrapping row cannot move to the next
+/// line: it would run on past the panel's edge. So the space it needs is worked out and
+/// allocated first, which does wrap, and in a panel too narrow for even that the track is
+/// narrowed.
+fn mix_slider(
+    ui: &mut egui::Ui,
+    value: &mut f32,
+    range: std::ops::RangeInclusive<f32>,
+    text: &str,
+) -> egui::Response {
+    let spacing = ui.spacing();
+    let text_width = egui::WidgetText::from(text)
+        .into_galley(
+            ui,
+            Some(egui::TextWrapMode::Extend),
+            f32::INFINITY,
+            egui::TextStyle::Body,
+        )
+        .size()
+        .x;
+    // The value field, the text, and the gaps before each.
+    let around = 2.0 * spacing.item_spacing.x + spacing.interact_size.x + text_width;
+    let slider_width = spacing
+        .slider_width
+        .min(ui.max_rect().width() - around)
+        .max(MIN_SLIDER_WIDTH);
+    let size = egui::vec2(slider_width + around, spacing.interact_size.y);
+    ui.allocate_ui(size, |ui| {
+        ui.spacing_mut().slider_width = slider_width;
+        ui.add(egui::Slider::new(value, range).text(text).fixed_decimals(2))
+    })
+    .inner
 }

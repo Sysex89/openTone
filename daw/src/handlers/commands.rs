@@ -4,6 +4,17 @@ use crate::utils::coordinates::snap_samples;
 use crate::{AudioEngineHandle, ElementType, state::DawState};
 use runtime::EngineMessage;
 
+/// Undo the last edit (`back`) or redo the last undone one. A clip brought back keeps its
+/// file in Assets, even if the file was removed from the list meanwhile.
+pub fn step_history(state: &mut DawState, engine: &mut AudioEngineHandle, back: bool) {
+    engine.send(if back {
+        EngineMessage::Undo
+    } else {
+        EngineMessage::Redo
+    });
+    crate::ui::asset_browser::relist_used_assets(state, engine.session());
+}
+
 /// Start playback, or pause it if it is running.
 pub fn toggle_play(engine: &mut AudioEngineHandle) {
     engine.send(if engine.is_playing() {
@@ -35,6 +46,192 @@ pub fn selected_elements(state: &DawState) -> Vec<u64> {
     ids.sort_unstable();
     ids.dedup();
     ids
+}
+
+/// An element copied with its clips (which share its audio), placed relative to the others
+/// copied with it: tracks below the topmost, and time after the earliest.
+#[derive(Debug, Clone)]
+pub struct CopiedElement {
+    pub track_offset: usize,
+    pub start_offset: u64,
+    pub element: runtime::Element,
+}
+
+/// Copy the selected elements of the current cue. Returns a line for the system clipboard
+/// (so the next paste shortcut reaches the editor), or none if nothing was selected.
+pub fn copy_selection(state: &mut DawState, engine: &AudioEngineHandle) -> Option<String> {
+    let (bank_id, cue_id) = (state.current_bank_id?, state.current_cue_id?);
+    let selected = selected_elements(state);
+    let cue = engine.session().get_bank(bank_id)?.get_cue(cue_id)?;
+    let found: Vec<(usize, &runtime::Element)> = cue
+        .layers
+        .iter()
+        .enumerate()
+        .flat_map(|(track, layer)| layer.elements.iter().map(move |e| (track, e)))
+        .filter(|(_, e)| selected.contains(&e.id))
+        .collect();
+    let top = found.iter().map(|(track, _)| *track).min()?;
+    let first = found.iter().map(|(_, e)| e.start_time_samples).min()?;
+    state.clipboard = found
+        .iter()
+        .map(|(track, e)| CopiedElement {
+            track_offset: track - top,
+            start_offset: e.start_time_samples - first,
+            element: (*e).clone(),
+        })
+        .collect();
+    let names: Vec<&str> = found.iter().map(|(_, e)| e.name.as_str()).collect();
+    state.status_message = Some(format!("Copied {} element(s)", names.len()));
+    Some(format!(
+        "openTone: {} element(s): {}",
+        names.len(),
+        names.join(", ")
+    ))
+}
+
+/// Copy the selected elements, then delete them (one undo step).
+pub fn cut_selection(state: &mut DawState, engine: &mut AudioEngineHandle) -> Option<String> {
+    let line = copy_selection(state, engine)?;
+    state.selection.selected_clip_id = None;
+    delete_selection(state, engine);
+    state.status_message = Some(format!("Cut {} element(s)", state.clipboard.len()));
+    Some(line)
+}
+
+/// Where a paste of `copied` (track offset, start offset, length) goes on tracks from
+/// `first_track` on, as early as `time` allows: the earliest start at which none of the
+/// pasted elements overlaps an element already on its track. `tracks` holds each track's
+/// element spans (start, end); tracks past its end are empty.
+pub fn paste_position(
+    tracks: &[Vec<(u64, u64)>],
+    copied: &[(usize, u64, u64)],
+    first_track: usize,
+    time: u64,
+) -> u64 {
+    let mut at = time;
+    loop {
+        // The furthest any element in the way pushes the paste.
+        let pushed = copied
+            .iter()
+            .filter_map(|&(track_offset, start_offset, length)| {
+                let spans = tracks.get(first_track + track_offset)?;
+                let (start, end) = (at + start_offset, at + start_offset + length.max(1));
+                spans
+                    .iter()
+                    .filter(|&&(s, e)| s < end && start < e)
+                    .map(|&(_, e)| e - start_offset)
+                    .max()
+            })
+            .max();
+        match pushed {
+            Some(later) if later > at => at = later,
+            _ => return at,
+        }
+    }
+}
+
+/// Paste the copied elements into the current cue, the topmost on track `track` (or the
+/// selected element's track, or the first) and the earliest at `time`, or later if
+/// elements already there are in the way. The pasted elements become the selection.
+pub fn paste(
+    state: &mut DawState,
+    engine: &mut AudioEngineHandle,
+    track: Option<usize>,
+    time: u64,
+) {
+    let (Some(bank_id), Some(cue_id)) = (state.current_bank_id, state.current_cue_id) else {
+        return;
+    };
+    if state.clipboard.is_empty() {
+        state.status_message = Some("Nothing to paste: copy elements first".into());
+        return;
+    }
+    let Some(cue) = engine
+        .session()
+        .get_bank(bank_id)
+        .and_then(|b| b.get_cue(cue_id))
+    else {
+        return;
+    };
+    let first_track = track
+        .or_else(|| {
+            let selected = selected_elements(state);
+            cue.layers
+                .iter()
+                .position(|l| l.elements.iter().any(|e| selected.contains(&e.id)))
+        })
+        .unwrap_or(0);
+    let tracks: Vec<Vec<(u64, u64)>> = cue
+        .layers
+        .iter()
+        .map(|l| {
+            l.elements
+                .iter()
+                .map(|e| (e.start_time_samples, e.end_samples()))
+                .collect()
+        })
+        .collect();
+    let copied: Vec<(usize, u64, u64)> = state
+        .clipboard
+        .iter()
+        .map(|c| (c.track_offset, c.start_offset, c.element.duration_samples))
+        .collect();
+    let at = paste_position(&tracks, &copied, first_track, time);
+    let before: std::collections::HashSet<u64> = cue
+        .layers
+        .iter()
+        .flat_map(|l| l.elements.iter().map(|e| e.id))
+        .collect();
+    let elements = state
+        .clipboard
+        .iter()
+        .map(|c| runtime::PastedElement {
+            track: first_track + c.track_offset,
+            start_time_samples: at + c.start_offset,
+            element: c.element.clone(),
+        })
+        .collect();
+    engine.send(EngineMessage::PasteElements {
+        bank_id,
+        cue_id,
+        elements,
+    });
+
+    // Select what was pasted, and list its audio in Assets (it may come from another project).
+    let Some(cue) = engine
+        .session()
+        .get_bank(bank_id)
+        .and_then(|b| b.get_cue(cue_id))
+    else {
+        return;
+    };
+    let mut pasted: Vec<u64> = cue
+        .layers
+        .iter()
+        .flat_map(|l| l.elements.iter().map(|e| e.id))
+        .filter(|id| !before.contains(id))
+        .collect();
+    pasted.sort_unstable();
+    state.clear_selection();
+    if let Some(&first) = pasted.first() {
+        state.select_element(first);
+        state.selection.selected_element_ids = pasted.iter().copied().collect();
+    }
+    for clip in state.clipboard.iter().flat_map(|c| c.element.clips.iter()) {
+        if !state.imported_assets.contains(&clip.asset_id) {
+            state.imported_assets.push(clip.asset_id.clone());
+        }
+    }
+    let moved = if at == time {
+        ""
+    } else {
+        " (moved later to fit)"
+    };
+    state.status_message = Some(format!(
+        "Pasted {} element(s) at {}{moved}",
+        pasted.len(),
+        crate::utils::time_format::format_time(at, state.sample_rate)
+    ));
 }
 
 /// Delete the selected clip, or else the selected elements. The deletions are sent in one
@@ -303,5 +500,29 @@ pub fn locate_missing(state: &mut DawState, engine: &mut AudioEngineHandle, from
     }
     if let Some(found) = dialog.pick_file() {
         relink(state, engine, from, &found);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::paste_position;
+
+    #[test]
+    fn a_paste_moves_later_until_no_element_is_in_the_way() {
+        // Track 0 has an element at 0..100, track 1 one at 150..200.
+        let tracks = vec![vec![(0, 100)], vec![(150, 200)]];
+        // A at 0 for 50 on the first track, B 20 later for 50 on the next.
+        let copied = [(0, 0, 50), (1, 20, 50)];
+        // At 0, A hits 0..100, so 100; there B (120..170) hits 150..200, so 180.
+        assert_eq!(paste_position(&tracks, &copied, 0, 0), 180);
+        assert_eq!(
+            paste_position(&tracks, &copied, 0, 300),
+            300,
+            "nothing in the way"
+        );
+        // Onto track 1 and past the last track: only 150..200 can be in the way.
+        assert_eq!(paste_position(&tracks, &copied, 1, 120), 200);
+        // Touching ends are not in the way.
+        assert_eq!(paste_position(&tracks, &[(0, 0, 50)], 0, 100), 100);
     }
 }

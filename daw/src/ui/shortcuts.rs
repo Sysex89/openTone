@@ -16,6 +16,11 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
                 "Delete the selected clip or elements",
             ),
             ("Ctrl+D", "Duplicate the selected elements"),
+            ("Ctrl+C / Ctrl+X", "Copy / cut the selected elements"),
+            (
+                "Ctrl+V",
+                "Paste them at the playhead, on the selected element's track",
+            ),
             ("Ctrl+Z", "Undo"),
             ("Ctrl+Shift+Z or Ctrl+Y", "Redo"),
             ("Ctrl+S", "Save"),

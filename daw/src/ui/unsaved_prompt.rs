@@ -5,18 +5,21 @@ use crate::{AudioEngineHandle, state::DawState, ui::status_panel};
 use eframe::egui;
 
 /// An action that replaces or ends the session, so asks first if there are unsaved edits.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GuardedAction {
     NewProject,
+    /// Ask for a project file and load it.
     LoadProject,
+    /// Load this project file (from the recent projects).
+    LoadPath(std::path::PathBuf),
     CloseWindow,
 }
 
 impl GuardedAction {
-    fn before(self) -> &'static str {
+    fn before(&self) -> &'static str {
         match self {
             GuardedAction::NewProject => "starting a new project",
-            GuardedAction::LoadProject => "loading another project",
+            GuardedAction::LoadProject | GuardedAction::LoadPath(_) => "loading another project",
             GuardedAction::CloseWindow => "closing",
         }
     }
@@ -70,7 +73,7 @@ pub fn intercept_close(state: &mut DawState, engine: &AudioEngineHandle, ctx: &e
 /// Show the question while one is pending: Save (then go on, unless the save did not
 /// happen), Don't Save (go on), or Cancel.
 pub fn show(state: &mut DawState, engine: &mut AudioEngineHandle, ctx: &egui::Context) {
-    let Some(action) = state.unsaved_prompt else {
+    let Some(action) = state.unsaved_prompt.clone() else {
         return;
     };
     let name = project_name(state);
@@ -131,6 +134,11 @@ fn perform(
     match action {
         GuardedAction::NewProject => status_panel::new_project(state, engine),
         GuardedAction::LoadProject => status_panel::pick_and_load_project(state, engine),
+        GuardedAction::LoadPath(path) => {
+            if let Err(e) = status_panel::start_project_load(state, engine, path, false) {
+                state.status_message = Some(format!("Load failed: {e}"));
+            }
+        }
         GuardedAction::CloseWindow => {
             state.close_confirmed = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);

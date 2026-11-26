@@ -42,3 +42,4 @@ pub mod utils {
 
 // Project utilities (serialization helpers)
 pub mod project_util;
+pub mod recent;

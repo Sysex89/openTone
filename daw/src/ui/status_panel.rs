@@ -83,6 +83,9 @@ impl StatusPanel {
                 if ui.button("Load Project").clicked() {
                     unsaved_prompt::request(state, engine_handle, ctx, GuardedAction::LoadProject);
                 }
+                ui.menu_button("Recent", |ui| recent_menu(state, engine_handle, ctx, ui))
+                    .response
+                    .on_hover_text("Projects opened or saved lately");
                 if ui.button("Export Runtime").clicked() {
                     match attempt_export(state) {
                         Ok(Some(msg)) => state.status_message = Some(msg),
@@ -100,14 +103,14 @@ impl StatusPanel {
                     .on_hover_text("Ctrl+Z")
                     .clicked()
                 {
-                    engine_handle.send(EngineMessage::Undo);
+                    crate::handlers::commands::step_history(state, engine_handle, true);
                 }
                 if ui
                     .add_enabled(can_redo, egui::Button::new("Redo"))
                     .on_hover_text("Ctrl+Shift+Z or Ctrl+Y")
                     .clicked()
                 {
-                    engine_handle.send(EngineMessage::Redo);
+                    crate::handlers::commands::step_history(state, engine_handle, false);
                 }
                 if ui.button("?").on_hover_text("Shortcuts (?)").clicked() {
                     state.shortcuts_open = true;
@@ -174,6 +177,7 @@ impl StatusPanel {
 pub fn new_project(state: &mut DawState, engine_handle: &mut runtime::AudioEngineHandle) {
     state.imported_assets.clear();
     state.saved_assets.clear();
+    state.removed_assets.clear();
     state.saved_parameter_values.clear();
     state.reset_for_new_session();
     engine_handle.send(EngineMessage::NewProject {
@@ -251,6 +255,7 @@ pub fn save_project(
             if let Some(session) = &state.session {
                 state.saved_parameter_values = crate::project_util::parameter_values(session);
             }
+            remember_project(state, &path);
             Some(format!("Saved {}", path.display()))
         }
         Ok(None) => return,
@@ -441,6 +446,7 @@ pub fn finish_project_load(state: &mut DawState, engine_handle: &mut runtime::Au
     state.reset_for_new_session();
     state.imported_assets = project.assets.iter().map(|a| a.path.clone()).collect();
     state.saved_assets = state.imported_assets.clone();
+    state.removed_assets.clear();
     if let Some(ui) = &project.ui_state {
         if let Some(zoom) = ui.zoom {
             state.viewport.zoom = zoom.clamp(state.config.min_zoom, state.config.max_zoom);
@@ -467,4 +473,92 @@ pub fn finish_project_load(state: &mut DawState, engine_handle: &mut runtime::Au
     state.saved_parameter_values = engine_handle.parameters_set();
 
     state.status_message = Some(format!("Loaded {}{problems}", path.display()));
+    remember_project(state, &path);
+}
+
+/// Put a project just loaded or saved at the top of the recent projects.
+fn remember_project(state: &mut DawState, path: &std::path::Path) {
+    if let Some(recent) = &mut state.recent
+        && let Err(e) = recent.add(path)
+    {
+        state.status_message = Some(format!("Could not update the recent projects: {e}"));
+    }
+}
+
+/// The recent projects (opening one asks to save changes first), clearing the ones whose
+/// files are gone, and whether to reopen the last at startup.
+fn recent_menu(
+    state: &mut DawState,
+    engine: &mut runtime::AudioEngineHandle,
+    ctx: &egui::Context,
+    ui: &mut egui::Ui,
+) {
+    let Some(recent) = &state.recent else {
+        ui.label("No place to keep a list (no configuration folder)");
+        return;
+    };
+    let projects = recent.projects().to_vec();
+    let mut reopen = recent.reopen_last();
+    if projects.is_empty() {
+        ui.label("No recent projects");
+    }
+    let mut open = None;
+    let mut missing = 0;
+    for path in &projects {
+        let exists = path.is_file();
+        missing += usize::from(!exists);
+        let name = path.file_name().map_or_else(
+            || path.display().to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        );
+        let button = ui
+            .add_enabled(exists, egui::Button::new(name))
+            .on_hover_text(path.display().to_string())
+            .on_disabled_hover_text(format!("Not found: {}", path.display()));
+        if button.clicked() {
+            open = Some(path.clone());
+            ui.close();
+        }
+    }
+    ui.separator();
+    let mut result = Ok(());
+    if missing > 0
+        && ui.button(format!("Remove {missing} missing")).clicked()
+        && let Some(recent) = &mut state.recent
+    {
+        result = recent.remove_missing().map(drop);
+    }
+    if ui
+        .checkbox(&mut reopen, "Reopen last project at startup")
+        .changed()
+        && let Some(recent) = &mut state.recent
+    {
+        result = recent.set_reopen_last(reopen);
+    }
+    if let Err(e) = result {
+        state.status_message = Some(format!("Could not update the recent projects: {e}"));
+    }
+    if let Some(path) = open {
+        unsaved_prompt::request(state, engine, ctx, GuardedAction::LoadPath(path));
+    }
+}
+
+/// At startup: load the last project, if the recent projects say to and its file is there.
+pub fn reopen_last_project(state: &mut DawState, engine: &runtime::AudioEngineHandle) {
+    let Some(path) = state
+        .recent
+        .as_ref()
+        .and_then(|r| r.startup_project())
+        .map(std::path::Path::to_path_buf)
+    else {
+        return;
+    };
+    if !path.is_file() {
+        state.status_message = Some(format!(
+            "The last project, {}, was not found",
+            path.display()
+        ));
+    } else if let Err(e) = start_project_load(state, engine, path, false) {
+        state.status_message = Some(format!("Load failed: {e}"));
+    }
 }

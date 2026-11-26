@@ -17,6 +17,9 @@ pub struct DawState {
     /// The asset list as the project file last saved or loaded holds it, to tell whether
     /// the list has unsaved changes (the engine tracks everything else).
     pub saved_assets: Vec<String>,
+    /// Files taken out of the asset list since the project was started or loaded, so undo
+    /// can list one again when it brings back a clip that plays it.
+    pub removed_assets: Vec<String>,
     /// The parameter values set to try out rules, as the project file last saved or loaded
     /// holds them.
     pub saved_parameter_values: std::collections::BTreeMap<String, f32>,
@@ -54,6 +57,8 @@ pub struct DawState {
     /// Last user-facing message (saved, imported, an error), shown in the status bar for
     /// [`crate::ui::status_panel::STATUS_SECONDS`].
     pub status_message: Option<String>,
+    /// Elements copied or cut, to paste into any cue (of any project opened since).
+    pub clipboard: Vec<crate::handlers::commands::CopiedElement>,
     /// The message on show and the egui time it appeared.
     pub status_shown: Option<(String, f64)>,
     /// Why audio output is unavailable, if it is (the engine then runs silently).
@@ -69,6 +74,9 @@ pub struct DawState {
     pub shortcuts_open: bool,
     /// An action waiting for an answer to "save changes?".
     pub unsaved_prompt: Option<crate::ui::unsaved_prompt::GuardedAction>,
+    /// The projects opened or saved most recently; none where there is nowhere to keep
+    /// the list (and in tests, which must not touch the user's list).
+    pub recent: Option<crate::recent::RecentProjects>,
     /// The user chose to close the window without saving; let the close through.
     pub close_confirmed: bool,
     /// The window title last set, so it is only sent when it changes.
@@ -219,6 +227,7 @@ impl DawState {
 
             imported_assets: Vec::new(),
             saved_assets: Vec::new(),
+            removed_assets: Vec::new(),
             saved_parameter_values: Default::default(),
             playhead_position: 0,
             sample_rate,
@@ -259,6 +268,8 @@ impl DawState {
             element_activity: Default::default(),
             shortcuts_open: false,
             unsaved_prompt: None,
+            recent: None,
+            clipboard: Vec::new(),
             close_confirmed: false,
             window_title: String::new(),
         }

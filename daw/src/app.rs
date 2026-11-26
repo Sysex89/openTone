@@ -19,7 +19,10 @@ pub struct DawApp {
 impl DawApp {
     pub fn new(cc: &eframe::CreationContext<'_>, engine_handle: AudioEngineHandle) -> Self {
         let sample_rate = engine_handle.sample_rate;
-        let state = DawState::new(sample_rate);
+        let mut state = DawState::new(sample_rate);
+        state.recent =
+            crate::recent::RecentProjects::default_file().map(crate::recent::RecentProjects::load);
+        crate::ui::status_panel::reopen_last_project(&mut state, &engine_handle);
 
         // Apply Windows 95 style visuals once at startup
         apply_windows95_style(&cc.egui_ctx, &state.theme);
@@ -165,9 +168,9 @@ fn handle_shortcuts(state: &mut DawState, engine: &mut AudioEngineHandle, ctx: &
         return;
     }
     if pressed(command_shift, Key::Z) || pressed(Modifiers::COMMAND, Key::Y) {
-        engine.send(runtime::EngineMessage::Redo);
+        crate::handlers::commands::step_history(state, engine, false);
     } else if pressed(Modifiers::COMMAND, Key::Z) {
-        engine.send(runtime::EngineMessage::Undo);
+        crate::handlers::commands::step_history(state, engine, true);
     }
 
     // Held keys auto-repeat; these act once per press.
@@ -184,6 +187,46 @@ fn handle_shortcuts(state: &mut DawState, engine: &mut AudioEngineHandle, ctx: &
     if pressed_once(Modifiers::COMMAND, Key::D) {
         commands::duplicate_selection(state, engine);
     }
+    // On the desktop these keys arrive as clipboard events, not key presses.
+    let (copy, cut, paste) = take_clipboard_events(ctx);
+    if copy | pressed_once(Modifiers::COMMAND, Key::C)
+        && let Some(line) = commands::copy_selection(state, engine)
+    {
+        ctx.copy_text(line);
+    }
+    if cut | pressed_once(Modifiers::COMMAND, Key::X)
+        && let Some(line) = commands::cut_selection(state, engine)
+    {
+        ctx.copy_text(line);
+    }
+    if paste | pressed_once(Modifiers::COMMAND, Key::V) {
+        let at = state.playhead_position;
+        commands::paste(state, engine, None, at);
+    }
+}
+
+/// Remove this frame's copy, cut and paste events (what the platform's shortcuts for them
+/// become), and report which there were. Only called while no text field has the keyboard.
+fn take_clipboard_events(ctx: &egui::Context) -> (bool, bool, bool) {
+    ctx.input_mut(|input| {
+        let (mut copy, mut cut, mut paste) = (false, false, false);
+        input.events.retain(|event| match event {
+            egui::Event::Copy => {
+                copy = true;
+                false
+            }
+            egui::Event::Cut => {
+                cut = true;
+                false
+            }
+            egui::Event::Paste(_) | egui::Event::PasteImage(_) => {
+                paste = true;
+                false
+            }
+            _ => true,
+        });
+        (copy, cut, paste)
+    })
 }
 
 /// Whether the widget with keyboard focus is a text field (including a number field being

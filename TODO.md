@@ -11,9 +11,6 @@ a behavior); an element holds *clips* (placed audio).
 - [ ] **Drop files from the file manager straight onto a track.** Files dropped on the
       window go into Assets; placing them on a track needs the drop position, which the
       windowing library (winit 0.30) does not report on any platform.
-- [ ] **Remove assets from the list**, and mark the ones no clip uses.
-- [ ] **Copy and paste elements across cues.** Duplicate works within a cue only.
-- [ ] **Recent projects**, and reopening the last project at startup.
 
 ## Adaptive behaviors
 

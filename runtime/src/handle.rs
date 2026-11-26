@@ -155,6 +155,14 @@ pub enum EngineMessage {
         element_id: u64,
         offset_samples: Option<u64>,
     },
+    /// Add copies of elements (with their clips, sharing their audio) to a cue, each on the
+    /// track at its index, adding tracks if the cue has too few. The copies get new IDs and
+    /// keep their names. One undo step.
+    PasteElements {
+        bank_id: BankId,
+        cue_id: CueId,
+        elements: Vec<PastedElement>,
+    },
     CreateBank {
         name: String,
         load_priority: LoadPriority,
@@ -285,6 +293,15 @@ impl std::fmt::Debug for EngineMessage {
             _ => f.write_str("EngineMessage"),
         }
     }
+}
+
+/// An element to paste: where, and what (see [`EngineMessage::PasteElements`]).
+#[derive(Debug, Clone)]
+pub struct PastedElement {
+    /// Index of the track in the cue.
+    pub track: usize,
+    pub start_time_samples: u64,
+    pub element: Element,
 }
 
 /// Events for the UI, read with [`AudioEngineHandle::poll_events`].
@@ -1303,6 +1320,30 @@ impl AudioEngineHandle {
                         .start_time_samples
                         .saturating_add(offset_samples.unwrap_or(original.duration_samples));
                     if let Some(layer) = cue.get_layer_mut(original.layer_id) {
+                        layer.elements.push(copy);
+                    }
+                }
+            }
+            EngineMessage::PasteElements {
+                bank_id,
+                cue_id,
+                elements,
+            } => {
+                if let Some(cue) = cue_mut(&mut self.session, bank_id, cue_id) {
+                    let tracks = elements.iter().map(|e| e.track + 1).max().unwrap_or(0);
+                    while cue.layers.len() < tracks {
+                        let id = cue.next_layer_id();
+                        let name = format!("Layer {}", cue.layers.len());
+                        cue.layers.push(Layer::new(id, name));
+                    }
+                    for pasted in elements {
+                        let id = cue.next_element_id();
+                        let source = &pasted.element;
+                        let mut copy =
+                            source.duplicate(id, source.name.clone(), || cue.next_clip_id());
+                        let layer = &mut cue.layers[pasted.track];
+                        copy.layer_id = layer.id;
+                        copy.start_time_samples = pasted.start_time_samples;
                         layer.elements.push(copy);
                     }
                 }

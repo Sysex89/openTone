@@ -2237,3 +2237,350 @@ fn a_track_header_opens_the_track_menu() {
     click(&mut harness, "Move Track Up");
     assert_eq!(tracks(&harness), ["Layer 1", "Layer 0", "Layer 2"]);
 }
+
+// ---------- Asset list ----------
+
+#[test]
+fn only_unused_assets_can_be_removed_and_undo_keeps_a_clip_s_file_listed() {
+    use egui_kittest::kittest::NodeT;
+    let mut harness = harness(app());
+    let listed = ["kick", "snare", "pad", "hat"].map(|n| format!("/audio/{n}.wav"));
+    let state = &mut harness.state_mut().state;
+    state.imported_assets = listed.to_vec();
+    state.saved_assets = listed.to_vec();
+    harness.run_steps(2);
+    let assets = |harness: &Harness<'_, App>| harness.state().state.imported_assets.clone();
+    let removable = |harness: &Harness<'_, App>| -> Vec<bool> {
+        harness
+            .get_all_by_label("Remove from Assets")
+            .map(|n| !n.accesskit_node().is_disabled())
+            .collect()
+    };
+    // Kick and snare are played by the Conditional element's clips.
+    assert_eq!(removable(&harness), [false, false, true, true]);
+
+    harness
+        .get_all_by_label("Remove from Assets")
+        .nth(2)
+        .unwrap()
+        .click();
+    harness.run_steps(3);
+    assert_eq!(
+        assets(&harness),
+        ["/audio/kick.wav", "/audio/snare.wav", "/audio/hat.wav"]
+    );
+    harness.get_by_label("Removed pad.wav from Assets");
+    assert!(
+        harness.state().state.window_title.contains('*'),
+        "an unsaved change"
+    );
+    click(&mut harness, "Remove unused");
+    assert_eq!(assets(&harness), ["/audio/kick.wav", "/audio/snare.wav"]);
+
+    // Once its clip is deleted, kick can go; undoing the deletion lists it again.
+    harness.state_mut().state.select_clip(0);
+    harness.run_steps(2);
+    press(&mut harness, Modifiers::NONE, Key::Delete);
+    assert_eq!(removable(&harness), [true, false]);
+    harness
+        .get_all_by_label("Remove from Assets")
+        .next()
+        .unwrap()
+        .click();
+    harness.run_steps(3);
+    assert_eq!(assets(&harness), ["/audio/snare.wav"]);
+    press(&mut harness, Modifiers::COMMAND, Key::Z);
+    assert_eq!(element(&harness, 0).clips.len(), 2, "the clip is back");
+    assert_eq!(assets(&harness), ["/audio/snare.wav", "/audio/kick.wav"]);
+    assert!(
+        harness
+            .query_by_label("Remove unused")
+            .is_some_and(|b| b.accesskit_node().is_disabled()),
+        "every file is used again"
+    );
+}
+
+// ---------- Recent projects ----------
+
+/// Run frames until a project started loading has been switched to.
+fn finish_loading(harness: &mut Harness<'_, App>) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while harness.state().state.pending_project.is_some() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the load never finished"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        harness.run_steps(1);
+    }
+    harness.run_steps(2);
+}
+
+#[test]
+fn recent_projects_are_listed_reopened_and_cleared_of_missing_files() {
+    use daw::recent::RecentProjects;
+    use egui_kittest::kittest::NodeT;
+    let dir = temp_dir("recent");
+    let list = dir.join("config/recent.json");
+    let mut harness = harness(app());
+    harness.state_mut().state.recent = Some(RecentProjects::load(list.clone()));
+    let recent = |harness: &Harness<'_, App>| -> Vec<std::path::PathBuf> {
+        let state = &harness.state().state;
+        state.recent.as_ref().unwrap().projects().to_vec()
+    };
+
+    // Saving puts the project on the list (and in the file).
+    let song = dir.join("song.rgxproj");
+    harness
+        .state_mut()
+        .engine
+        .send(EngineMessage::SaveProject { path: song.clone() });
+    harness.run_steps(2);
+    click(&mut harness, "Save");
+    assert_eq!(recent(&harness), std::slice::from_ref(&song));
+    assert_eq!(
+        RecentProjects::load(list.clone()).projects(),
+        std::slice::from_ref(&song)
+    );
+
+    // Opened from the menu, after asking about unsaved changes.
+    click(&mut harness, "New Project");
+    harness
+        .state_mut()
+        .engine
+        .send(EngineMessage::AddLayerToCue {
+            bank_id: 0,
+            cue_id: 0,
+        });
+    harness.run_steps(2);
+    click(&mut harness, "Recent");
+    click(&mut harness, "song.rgxproj");
+    harness.get_by_label("Save changes to Untitled before loading another project?");
+    click(&mut harness, "Don't Save");
+    finish_loading(&mut harness);
+    assert_eq!(
+        daw::ui::unsaved_prompt::project_name(&harness.state().state),
+        "song.rgxproj"
+    );
+    assert_eq!(element_names(&harness), ["Conditional", "Crossfade"]);
+
+    // A file that is gone is listed but cannot be opened, and can be cleared.
+    let gone = dir.join("gone.rgxproj");
+    let state = &mut harness.state_mut().state;
+    state.recent.as_mut().unwrap().add(&gone).unwrap();
+    click(&mut harness, "Recent");
+    assert!(
+        harness
+            .get_by_label("gone.rgxproj")
+            .accesskit_node()
+            .is_disabled()
+    );
+    click(&mut harness, "Remove 1 missing");
+    assert_eq!(recent(&harness), std::slice::from_ref(&song));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_last_project_reopens_at_startup_unless_turned_off() {
+    use daw::recent::RecentProjects;
+    let dir = temp_dir("reopen");
+    let list = dir.join("recent.json");
+    let song = dir.join("song.rgxproj");
+    // Write a project to reopen.
+    let mut first = harness(app());
+    first
+        .state_mut()
+        .engine
+        .send(EngineMessage::SaveProject { path: song.clone() });
+    first.run_steps(2);
+    click(&mut first, "Save");
+    RecentProjects::load(list.clone()).add(&song).unwrap();
+
+    let start = |list: &std::path::Path| {
+        let (engine, audio) = create_engine(SR, 2);
+        let mut state = DawState::new(SR);
+        state.recent = Some(RecentProjects::load(list.to_path_buf()));
+        daw::ui::status_panel::reopen_last_project(&mut state, &engine);
+        harness(App {
+            state,
+            engine,
+            audio,
+        })
+    };
+    let mut reopened = start(&list);
+    finish_loading(&mut reopened);
+    assert_eq!(
+        daw::ui::unsaved_prompt::project_name(&reopened.state().state),
+        "song.rgxproj"
+    );
+
+    // Turned off from the menu: the next start is empty.
+    click(&mut reopened, "Recent");
+    click(&mut reopened, "Reopen last project at startup");
+    let fresh = start(&list);
+    assert!(fresh.state().state.pending_project.is_none());
+    assert_eq!(
+        daw::ui::unsaved_prompt::project_name(&fresh.state().state),
+        "Untitled"
+    );
+
+    // On again, but the file is gone: say so and start empty.
+    RecentProjects::load(list.clone())
+        .set_reopen_last(true)
+        .unwrap();
+    std::fs::remove_file(&song).unwrap();
+    let missing = start(&list);
+    let message = missing.state().state.status_message.clone().unwrap();
+    assert!(message.contains("was not found"), "{message}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ---------- Copy and paste ----------
+
+/// Each track of a cue: its elements' names, starts in seconds and clip counts.
+fn cue_layout(
+    harness: &Harness<'_, App>,
+    bank_id: u64,
+    cue_id: u64,
+) -> Vec<Vec<(String, f32, usize)>> {
+    let session = harness.state().engine.session();
+    let cue = session.get_bank(bank_id).unwrap().get_cue(cue_id).unwrap();
+    cue.layers
+        .iter()
+        .map(|l| {
+            l.elements
+                .iter()
+                .map(|e| {
+                    let start = e.start_time_samples as f32 / SR as f32;
+                    (e.name.clone(), start, e.clips.len())
+                })
+                .collect()
+        })
+        .collect()
+}
+
+#[test]
+fn copied_elements_paste_into_other_cues_and_banks_in_one_undo_step() {
+    let mut harness = harness(app());
+    let state = &mut harness.state_mut().state;
+    SelectionHandler::select_element_with_modifiers(state, 0, false);
+    SelectionHandler::select_element_with_modifiers(state, 1, true);
+    harness.run_steps(2);
+    press(&mut harness, Modifiers::COMMAND, Key::C);
+    assert_eq!(
+        harness.state().state.status_message.as_deref(),
+        Some("Copied 2 element(s)")
+    );
+
+    // A new, empty cue: the paste adds the track it needs.
+    click(&mut harness, "New Cue");
+    click(&mut harness, "Cue 2");
+    harness.state_mut().state.playhead_position = 2 * SR as u64;
+    press(&mut harness, Modifiers::COMMAND, Key::V);
+    let pasted = vec![vec![
+        ("Conditional".to_string(), 2.0, 2),
+        ("Crossfade".to_string(), 3.0, 0),
+    ]];
+    assert_eq!(cue_layout(&harness, 0, 1), pasted);
+    let cue = harness
+        .state()
+        .engine
+        .session()
+        .get_bank(0)
+        .unwrap()
+        .get_cue(1)
+        .unwrap()
+        .clone();
+    let element = &cue.layers[0].elements[0];
+    assert_eq!(
+        element.element_type,
+        ElementType::Conditional,
+        "behavior and all"
+    );
+    assert_eq!(element.clips[0].asset_id, "/audio/kick.wav");
+    let selected = daw::handlers::commands::selected_elements(&harness.state().state);
+    let ids: Vec<u64> = cue.layers[0].elements.iter().map(|e| e.id).collect();
+    assert_eq!(selected, ids, "what was pasted is selected");
+    assert_eq!(
+        harness.state().state.imported_assets,
+        ["/audio/kick.wav", "/audio/snare.wav"],
+        "its audio is listed in Assets"
+    );
+    press(&mut harness, Modifiers::COMMAND, Key::Z);
+    assert!(
+        cue_layout(&harness, 0, 1).is_empty(),
+        "undone, track and all"
+    );
+    press(&mut harness, Modifiers::COMMAND, Key::Y);
+    assert_eq!(cue_layout(&harness, 0, 1), pasted);
+
+    // Into another bank too.
+    click(&mut harness, "New Bank");
+    click(&mut harness, "Bank 2");
+    click(&mut harness, "New Cue");
+    click(&mut harness, "Cue 1");
+    press(&mut harness, Modifiers::COMMAND, Key::V);
+    assert_eq!(cue_layout(&harness, 1, 0), pasted);
+}
+
+#[test]
+fn a_paste_in_the_way_moves_later_and_cut_and_paste_here_work() {
+    let mut harness = harness(app());
+    // Copy the Crossfade element (1 s to 2 s) and paste it at 0.5 s: both elements are in
+    // the way, so it goes after them.
+    harness.state_mut().state.select_element(1);
+    harness.run_steps(2);
+    press(&mut harness, Modifiers::COMMAND, Key::C);
+    harness.state_mut().state.playhead_position = SR as u64 / 2;
+    press(&mut harness, Modifiers::COMMAND, Key::V);
+    let names = |harness: &Harness<'_, App>| -> Vec<(String, f32)> {
+        cue_layout(harness, 0, 0)[0]
+            .iter()
+            .map(|(name, start, _)| (name.clone(), *start))
+            .collect()
+    };
+    assert_eq!(
+        names(&harness),
+        [
+            ("Conditional".into(), 0.0),
+            ("Crossfade".into(), 1.0),
+            ("Crossfade".into(), 2.0)
+        ]
+    );
+    let message = harness.state().state.status_message.clone().unwrap();
+    assert!(message.ends_with("(moved later to fit)"), "{message}");
+
+    // Cut the pasted copy (it is selected), then paste it from the track menu at 4 s.
+    press(&mut harness, Modifiers::COMMAND, Key::X);
+    assert_eq!(names(&harness).len(), 2, "cut");
+    let pos = timeline_pos(&harness, 4.0, 40.0);
+    right_click(&mut harness, pos);
+    // Menu entries are named with their shortcut.
+    click(&mut harness, "Paste Here Ctrl+V");
+    assert_eq!(names(&harness)[2], ("Crossfade".into(), 4.0));
+}
+
+#[test]
+fn the_desktop_s_copy_and_paste_events_copy_and_paste_elements() {
+    // egui-winit turns Ctrl+C / Ctrl+V into these events, not key presses; Ctrl+V gives one
+    // only when the system clipboard holds something, which copying sees to.
+    let mut harness = harness(app());
+    harness.state_mut().state.select_element(1);
+    harness.run_steps(2);
+    harness.input_mut().events.push(egui::Event::Copy);
+    harness.run_steps(1);
+    assert_eq!(harness.state().state.clipboard.len(), 1);
+    // The frame's output asks the platform to put the line on its clipboard.
+    let copied = harness.output().platform_output.commands.clone();
+    assert!(
+        copied.iter().any(|c| matches!(c, egui::OutputCommand::CopyText(t) if t.starts_with("openTone: 1 element(s)"))),
+        "a line for the system clipboard: {copied:?}"
+    );
+    harness.state_mut().state.playhead_position = 3 * SR as u64;
+    harness.input_mut().events.push(egui::Event::Paste(
+        "openTone: 1 element(s): Crossfade".into(),
+    ));
+    harness.run_steps(2);
+    let starts: Vec<f32> = cue_layout(&harness, 0, 0)[0].iter().map(|e| e.1).collect();
+    assert_eq!(starts, [0.0, 1.0, 3.0]);
+}

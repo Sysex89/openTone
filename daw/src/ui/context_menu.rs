@@ -83,6 +83,22 @@ fn track_menu(
         commands::move_playhead(state, engine, time);
         return true;
     }
+    let paste_keys = ui.ctx().format_shortcut(&egui::KeyboardShortcut::new(
+        egui::Modifiers::COMMAND,
+        egui::Key::V,
+    ));
+    let paste = ui
+        .add_enabled(
+            !state.clipboard.is_empty(),
+            egui::Button::new("Paste Here").shortcut_text(paste_keys),
+        )
+        .on_hover_text("The copied elements, the earliest here, or later if others are in the way")
+        .on_disabled_hover_text("Copy or cut elements first");
+    if paste.clicked() {
+        let at = snap_samples(time as i64, state.snap_interval_samples, state.snap_enabled) as u64;
+        commands::paste(state, engine, Some(index), at);
+        return true;
+    }
     ui.separator();
     if ui
         .add_enabled(index > 0, egui::Button::new("Move Track Up"))
@@ -172,6 +188,29 @@ fn element_menu(
     .shortcut_text(duplicate_shortcut);
     if ui.add(duplicate).clicked() {
         commands::duplicate_selection(state, engine);
+        return true;
+    }
+    let shortcut = |key| {
+        ui.ctx()
+            .format_shortcut(&egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, key))
+    };
+    let (copy_keys, cut_keys) = (shortcut(egui::Key::C), shortcut(egui::Key::X));
+    if ui
+        .add(egui::Button::new("Copy").shortcut_text(copy_keys))
+        .clicked()
+    {
+        if let Some(line) = commands::copy_selection(state, engine) {
+            ui.ctx().copy_text(line);
+        }
+        return true;
+    }
+    if ui
+        .add(egui::Button::new("Cut").shortcut_text(cut_keys))
+        .clicked()
+    {
+        if let Some(line) = commands::cut_selection(state, engine) {
+            ui.ctx().copy_text(line);
+        }
         return true;
     }
     let delete = egui::Button::new(if several {

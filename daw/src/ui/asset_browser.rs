@@ -3,6 +3,7 @@ use crate::state::DawState;
 use crate::ui::icons::Icon;
 use crate::utils::colors::color_from_string;
 use eframe::egui;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -99,6 +100,89 @@ fn wav_files_in(dir: &Path) -> Vec<PathBuf> {
     found
 }
 
+/// How the session uses an audio file: the clips that play it and the cues they are in.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct AssetUsage {
+    pub clips: usize,
+    pub cues: usize,
+}
+
+/// How every bank and cue of `session` uses each audio file, by path. Files no clip uses
+/// are left out.
+pub fn asset_usage(session: &runtime::Session) -> HashMap<&str, AssetUsage> {
+    let mut usage: HashMap<&str, AssetUsage> = HashMap::new();
+    for bank in session.banks.values() {
+        for cue in bank.cues.values() {
+            let mut in_cue = HashSet::new();
+            let clips = cue
+                .layers
+                .iter()
+                .flat_map(|l| l.elements.iter())
+                .flat_map(|e| e.clips.iter());
+            for clip in clips {
+                let entry = usage.entry(clip.asset_id.as_str()).or_default();
+                entry.clips += 1;
+                if in_cue.insert(clip.asset_id.as_str()) {
+                    entry.cues += 1;
+                }
+            }
+        }
+    }
+    usage
+}
+
+/// Take `paths` out of the asset list, and out of the selection and the audition.
+pub fn remove_assets(
+    state: &mut DawState,
+    engine: &mut runtime::AudioEngineHandle,
+    paths: &[String],
+) {
+    state.imported_assets.retain(|a| !paths.contains(a));
+    for path in paths {
+        if !state.removed_assets.contains(path) {
+            state.removed_assets.push(path.clone());
+        }
+    }
+    if state
+        .selection
+        .selected_asset_id
+        .as_ref()
+        .is_some_and(|a| paths.contains(a))
+    {
+        state.selection.selected_asset_id = None;
+    }
+    if engine
+        .previewing()
+        .is_some_and(|p| paths.iter().any(|a| a == p))
+    {
+        engine.stop_preview();
+    }
+    state.status_message = Some(match paths {
+        [one] => format!("Removed {} from Assets", file_name(one)),
+        many => format!("Removed {} unused file(s) from Assets", many.len()),
+    });
+}
+
+/// List again the files removed from the asset list that a clip plays once more (as after
+/// undoing the deletion of a file's last clip, then removing the file). Returns whether any
+/// was.
+pub fn relist_used_assets(state: &mut DawState, session: &runtime::Session) -> bool {
+    let usage = asset_usage(session);
+    let (back, still_removed): (Vec<String>, Vec<String>) =
+        std::mem::take(&mut state.removed_assets)
+            .into_iter()
+            .partition(|path| usage.contains_key(path.as_str()));
+    state.removed_assets = still_removed;
+    let relisted = !back.is_empty();
+    state.imported_assets.extend(back);
+    relisted
+}
+
+/// The file name of a path, either separator.
+fn file_name(path: &str) -> &str {
+    path.rsplit(['/', '\\']).next().unwrap_or(path)
+}
+
 /// Asset browser panel for importing and selecting audio files
 pub struct AssetBrowser;
 
@@ -129,31 +213,83 @@ impl AssetBrowser {
                 ui.small("…or drop WAV files or folders onto the window");
             }
 
+            let usage: HashMap<String, AssetUsage> = asset_usage(engine.session())
+                .into_iter()
+                .map(|(path, usage)| (path.to_string(), usage))
+                .collect();
+            let unused: Vec<String> = state
+                .imported_assets
+                .iter()
+                .filter(|a| !usage.contains_key(a.as_str()))
+                .cloned()
+                .collect();
+            let mut remove: Option<Vec<String>> = None;
+            if ui
+                .add_enabled(!unused.is_empty(), egui::Button::new("Remove unused"))
+                .on_hover_text("Take the files no clip uses out of Assets")
+                .on_disabled_hover_text("Every file in Assets is used by a clip")
+                .clicked()
+            {
+                remove = Some(unused);
+            }
+
             ui.separator();
 
             // Asset list with drag and drop
             egui::ScrollArea::vertical().show(ui, |ui| {
                 for asset_id in &state.imported_assets.clone() {
-                    let file_name = asset_id.split(['/', '\\']).next_back().unwrap_or("");
-                    let label_text = file_name.trim_end_matches(".wav");
+                    let label_text = file_name(asset_id).trim_end_matches(".wav");
+                    let used = usage.get(asset_id).copied();
 
                     let item_id = ui.scope_id().with(asset_id);
                     let response = ui
                         .horizontal(|ui| {
                             Self::audition_button(ui, engine, asset_id);
-                            ui.dnd_drag_source(item_id, Arc::new(asset_id.clone()), |ui| {
-                                Self::draw_asset_item(ui, asset_id, label_text, state)
+                            // Right to left: the remove button, then the item in the rest.
+                            let row = egui::vec2(ui.available_width(), ASSET_ROW_HEIGHT);
+                            let layout = egui::Layout::right_to_left(egui::Align::Center);
+                            ui.allocate_ui_with_layout(row, layout, |ui| {
+                                if Self::remove_button(ui, used).clicked() {
+                                    remove = Some(vec![asset_id.clone()]);
+                                }
+                                ui.dnd_drag_source(item_id, Arc::new(asset_id.clone()), |ui| {
+                                    Self::draw_asset_item(ui, asset_id, label_text, used, state)
+                                })
+                                .response
                             })
-                            .response
+                            .inner
                         })
                         .inner;
 
                     if response.clicked() {
                         SelectionHandler::handle_asset_click(state, asset_id);
                     }
+                    response.context_menu(|ui| {
+                        if ui
+                            .add_enabled(used.is_none(), egui::Button::new("Remove from Assets"))
+                            .on_disabled_hover_text(in_use_text(used))
+                            .clicked()
+                        {
+                            remove = Some(vec![asset_id.clone()]);
+                            ui.close();
+                        }
+                    });
                 }
             });
+            if let Some(paths) = remove {
+                remove_assets(state, engine, &paths);
+            }
         });
+    }
+
+    /// The button taking an asset out of the list; only for files no clip uses.
+    fn remove_button(ui: &mut egui::Ui, used: Option<AssetUsage>) -> egui::Response {
+        ui.add_enabled(
+            used.is_none(),
+            Icon::Close.button(ui, "Remove from Assets").small(),
+        )
+        .on_hover_text("Remove from Assets")
+        .on_disabled_hover_text(in_use_text(used))
     }
 
     /// Import files dropped onto the window from the file manager, and while files are
@@ -225,17 +361,30 @@ impl AssetBrowser {
         state.imported_assets.contains(&path.display().to_string())
     }
 
+    /// An asset's tile: its colour and name, dimmed and marked if no clip uses it.
     fn draw_asset_item(
         ui: &mut egui::Ui,
         asset_id: &str,
         label_text: &str,
+        used: Option<AssetUsage>,
         state: &DawState,
     ) -> egui::Response {
-        let (rect, response) =
-            ui.allocate_exact_size(egui::vec2(ui.available_width(), 40.0), egui::Sense::click());
+        let (rect, response) = ui.allocate_exact_size(
+            egui::vec2(ui.available_width(), ASSET_ROW_HEIGHT),
+            egui::Sense::click(),
+        );
+        let response = response.on_hover_text(match used {
+            Some(usage) => in_use_text(Some(usage)),
+            None => "No clip uses this file".to_string(),
+        });
 
         let is_selected = state.selection.selected_asset_id.as_deref() == Some(asset_id);
         let color = color_from_string(asset_id);
+        let color = if used.is_some() {
+            color
+        } else {
+            color.gamma_multiply(0.35)
+        };
 
         ui.painter().rect_filled(rect, 5.0, color);
 
@@ -255,10 +404,32 @@ impl AssetBrowser {
             egui::FontId::proportional(14.0),
             egui::Color32::WHITE,
         );
+        if used.is_none() {
+            ui.painter().text(
+                rect.right_bottom() + egui::vec2(-6.0, -4.0),
+                egui::Align2::RIGHT_BOTTOM,
+                "unused",
+                egui::FontId::proportional(10.0),
+                egui::Color32::from_gray(200),
+            );
+        }
 
         response
     }
 }
+/// Height of a row of the asset list.
+const ASSET_ROW_HEIGHT: f32 = 40.0;
+
+/// What a file is used by, for hover text.
+fn in_use_text(used: Option<AssetUsage>) -> String {
+    match used {
+        Some(AssetUsage { clips, cues }) => {
+            format!("Used by {clips} clip(s) in {cues} cue(s): delete those first to remove it")
+        }
+        None => String::new(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

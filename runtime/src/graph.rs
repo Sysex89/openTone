@@ -206,10 +206,109 @@ struct RandomNode {
 pub(crate) struct RandomHistory {
     current_index: usize,
     /// The clips played most recently, newest first.
-    recent: [u8; 8],
+    recent: [u32; 8],
     recent_len: u8,
-    /// The clips not yet played this round of a shuffle (bit per clip, the first 64).
-    bag: u64,
+    /// The shuffle round under way, if any.
+    round: Option<ShuffleRound>,
+}
+
+/// A round of a shuffle. Its order is a weighted random permutation of the clips, drawn
+/// from `seed` (see [`shuffle_key`]): clip `i` comes before clip `j` when its key is smaller.
+/// The round walks through that order, so what is left of it is every clip ordered after
+/// `cursor`, plus any it set aside for having played too recently. Nothing is stored per
+/// clip, so any number of clips fits in a fixed size the audio thread can copy.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ShuffleRound {
+    seed: u32,
+    /// The key and index of the last clip taken from the order; `None` before the first.
+    cursor: Option<(f64, u32)>,
+    /// Clips the walk passed while they were among the last few played, in walk order.
+    deferred: [u32; 8],
+    deferred_len: u8,
+}
+
+/// Clip `index`'s place in the shuffle round drawn from `seed`: smaller comes first. Ordering
+/// by `-ln(u) / weight`, with `u` uniform, draws clips by weight without replacement, the same
+/// as choosing each next clip by weight among those left. Clips of weight 0 come last, in
+/// index order.
+fn shuffle_key(seed: u32, index: u32, weight: f32) -> (f64, u32) {
+    if !(weight > 0.0 && weight.is_finite()) {
+        return (f64::INFINITY, index);
+    }
+    let u = f64::from((mix(seed, index, 0x5B0F) >> 8) + 1) / f64::from(1u32 << 24);
+    (-u.ln() / f64::from(weight), index)
+}
+
+impl ShuffleRound {
+    fn new(seed: u32) -> Self {
+        Self {
+            seed,
+            cursor: None,
+            deferred: [0; 8],
+            deferred_len: 0,
+        }
+    }
+
+    fn deferred(&self) -> &[u32] {
+        &self.deferred[..self.deferred_len as usize]
+    }
+
+    /// Drop set-aside clips an edit has removed.
+    fn forget_past(&mut self, n: usize) {
+        let mut kept = 0;
+        for k in 0..self.deferred_len as usize {
+            if (self.deferred[k] as usize) < n {
+                self.deferred[kept] = self.deferred[k];
+                kept += 1;
+            }
+        }
+        self.deferred_len = kept as u8;
+    }
+
+    /// The first clip of the order after the cursor, with its key.
+    fn next(&self, n: usize, weight: &dyn Fn(usize) -> f32) -> Option<(f64, u32)> {
+        (0..n as u32)
+            .map(|i| shuffle_key(self.seed, i, weight(i as usize)))
+            .filter(|&key| self.cursor.is_none_or(|cursor| key > cursor))
+            .min_by(|a, b| a.partial_cmp(b).expect("keys are never NaN"))
+    }
+
+    /// Whether every clip has played this round.
+    fn is_over(&self, n: usize, weight: &dyn Fn(usize) -> f32) -> bool {
+        self.deferred_len == 0 && self.next(n, weight).is_none()
+    }
+
+    /// Take the round's next clip that is not `avoided`, setting aside those that are; with
+    /// nothing else left, the earliest set aside. The round must not be over.
+    fn take(
+        &mut self,
+        n: usize,
+        weight: &dyn Fn(usize) -> f32,
+        avoided: &dyn Fn(usize) -> bool,
+    ) -> usize {
+        // Clips set aside came earlier in the order, so they go first once they may.
+        if let Some(k) = self.deferred().iter().position(|&i| !avoided(i as usize)) {
+            return self.remove_deferred(k);
+        }
+        while let Some(key) = self.next(n, weight) {
+            self.cursor = Some(key);
+            let index = key.1;
+            if !avoided(index as usize) || self.deferred_len as usize == self.deferred.len() {
+                return index as usize;
+            }
+            self.deferred[self.deferred_len as usize] = index;
+            self.deferred_len += 1;
+        }
+        self.remove_deferred(0)
+    }
+
+    fn remove_deferred(&mut self, k: usize) -> usize {
+        let index = self.deferred[k];
+        self.deferred
+            .copy_within(k + 1..self.deferred_len as usize, k);
+        self.deferred_len -= 1;
+        index as usize
+    }
 }
 
 const NO_PARAM: usize = usize::MAX;
@@ -1074,60 +1173,47 @@ impl ElementState {
             self.current_index = 0;
             return;
         }
-        let bit = |i: usize| if i < 64 { 1u64 << i } else { 0 };
-        let all: u64 = if n >= 64 { u64::MAX } else { (1u64 << n) - 1 };
         let random = &node.random;
+        let weight = |i: usize| random.weights.get(i).copied().unwrap_or(1.0);
         let history = &mut self.history;
-        if random.shuffle && history.bag & all == 0 {
-            // A new round: every clip again. The last clip played stays in the bag, kept
-            // from coming straight back by the avoidance below.
-            history.bag = all;
-        }
-        let mut allowed = if random.shuffle {
-            history.bag & all
-        } else {
-            all
-        };
         let avoid = (random.avoid_last as usize).min(n - 1);
-        let recent = &history.recent[..history.recent_len as usize];
-        let mut without_recent = allowed;
-        for &k in recent.iter().take(avoid) {
-            without_recent &= !bit(k as usize);
-        }
-        if without_recent != 0 {
-            allowed = without_recent;
-        } else if allowed == 0 {
-            allowed = all & !bit(history.current_index);
-        }
-        // By weight among the allowed (clips past the 64th are never chosen).
-        let weight = |i: usize| {
-            if allowed & bit(i) != 0 {
-                random.weights.get(i).copied().unwrap_or(1.0)
-            } else {
-                0.0
+        let recent = history.recent;
+        let avoided = &recent[..(history.recent_len as usize).min(avoid)];
+        let is_avoided = |i: usize| avoided.contains(&(i as u32));
+        let pick = if random.shuffle {
+            let seed = mix(self.rng, self.loop_count, 0x5EA1);
+            let round = history.round.get_or_insert(ShuffleRound::new(seed));
+            round.forget_past(n);
+            if round.is_over(n, &weight) {
+                *round = ShuffleRound::new(seed);
             }
-        };
-        let total: f32 = (0..n.min(64)).map(weight).sum();
-        let draw = (mix(self.rng, self.loop_count, 0x7A11) >> 8) as f32 / (1u32 << 24) as f32;
-        let mut pick = (0..n.min(64)).find(|&i| allowed & bit(i) != 0).unwrap_or(0);
-        if total > 0.0 {
-            let mut left = draw * total;
-            for i in 0..n.min(64) {
-                let w = weight(i);
-                if w > 0.0 {
-                    pick = i;
-                    if left < w {
-                        break;
+            round.take(n, &weight, &is_avoided)
+        } else {
+            // Avoiding every clip (an edit removed the rest) avoids none.
+            let avoids_all = (0..n).all(is_avoided);
+            let allowed = |i: usize| avoids_all || !is_avoided(i);
+            let draw = (mix(self.rng, self.loop_count, 0x7A11) >> 8) as f32 / (1u32 << 24) as f32;
+            let total: f32 = (0..n).filter(|&i| allowed(i)).map(weight).sum();
+            let mut pick = (0..n).find(|&i| allowed(i)).unwrap_or(0);
+            if total > 0.0 {
+                let mut left = draw * total;
+                for i in (0..n).filter(|&i| allowed(i)) {
+                    let w = weight(i);
+                    if w > 0.0 {
+                        pick = i;
+                        if left < w {
+                            break;
+                        }
+                        left -= w;
                     }
-                    left -= w;
                 }
             }
-        }
+            pick
+        };
         history.current_index = pick;
         history.recent.copy_within(0..7, 1);
-        history.recent[0] = pick.min(255) as u8;
+        history.recent[0] = pick as u32;
         history.recent_len = (history.recent_len + 1).min(8);
-        history.bag &= !bit(pick);
         self.current_index = pick;
     }
 
@@ -1468,6 +1554,38 @@ mod tests {
     }
 
     #[test]
+    fn random_elements_play_every_clip_however_many() {
+        let n = node(ElementType::Random, 100, Some(json!({ "shuffle": true })));
+        let picks = choices(&n, 300);
+        for round in picks.chunks(100) {
+            let mut sorted = round.to_vec();
+            sorted.sort();
+            assert_eq!(sorted, (0..100).collect::<Vec<_>>());
+        }
+        assert!(picks.windows(2).all(|w| w[0] != w[1]));
+        let n = node(ElementType::Random, 100, None);
+        assert!(choices(&n, 300).iter().any(|&i| i >= 64));
+    }
+
+    #[test]
+    fn shuffle_rounds_avoid_the_end_of_the_last_round() {
+        let n = node(
+            ElementType::Random,
+            6,
+            Some(json!({ "shuffle": true, "avoid_last": 3 })),
+        );
+        let picks = choices(&n, 300);
+        for round in picks.chunks(6) {
+            let mut sorted = round.to_vec();
+            sorted.sort();
+            assert_eq!(sorted, [0, 1, 2, 3, 4, 5], "{picks:?}");
+        }
+        for window in picks.windows(4) {
+            assert!(!window[1..].contains(&window[0]), "{window:?} in {picks:?}");
+        }
+    }
+
+    #[test]
     fn avoiding_the_last_three_of_five_never_repeats_within_three() {
         let n = node(ElementType::Random, 5, Some(json!({ "avoid_last": 3 })));
         let picks = choices(&n, 300);
@@ -1556,6 +1674,68 @@ mod tests {
             (97.0 * 60.0 * 48_000.0 / 97.3_f64).round() as u64
         );
         assert_eq!((last.bar, last.beat), (97 / 7 + 1, 97 % 7 + 1));
+    }
+
+    #[test]
+    fn the_nearest_beat_is_the_nearest_of_the_beats() {
+        use crate::cue::{TempoMarker, beats, nearest_beat};
+        let tempo = [
+            TempoMarker {
+                id: 0,
+                position: 1000,
+                bpm: 97.3,
+                beats_per_bar: 7,
+                beat_unit: 8,
+            },
+            TempoMarker {
+                id: 1,
+                position: 200_000,
+                bpm: 1440.0,
+                beats_per_bar: 3,
+                beat_unit: 4,
+            },
+        ];
+        let laid = beats(&tempo, 48_000, 2_000_000);
+        for bars in [false, true] {
+            let points: Vec<u64> = laid
+                .iter()
+                .filter(|b| !bars || b.beat == 1)
+                .map(|b| b.position)
+                .collect();
+            for position in (0..1_900_000).step_by(997) {
+                let expected = points
+                    .iter()
+                    .copied()
+                    .min_by_key(|&p| (p.abs_diff(position), p))
+                    .unwrap();
+                assert_eq!(
+                    nearest_beat(&tempo, 48_000, position, bars),
+                    Some(expected),
+                    "at {position}, bars {bars}"
+                );
+            }
+        }
+        assert_eq!(nearest_beat(&[], 48_000, 5, false), None);
+    }
+
+    #[test]
+    fn extreme_tempos_lay_out_finitely() {
+        use crate::cue::{TempoMarker, beats};
+        let at = |bpm: f64| {
+            [TempoMarker {
+                id: 0,
+                position: 1,
+                bpm,
+                beats_per_bar: 4,
+                beat_unit: 4,
+            }]
+        };
+        // So slow the second beat is past the end of time: one beat.
+        let slow = beats(&at(1e-15), 48_000, u64::MAX);
+        assert_eq!(slow.iter().map(|b| b.position).collect::<Vec<_>>(), [1]);
+        // So fast beats would fall within one sample: one a sample.
+        let fast = beats(&at(1e300), 48_000, 11);
+        assert_eq!(fast.len(), 10);
     }
 
     #[test]

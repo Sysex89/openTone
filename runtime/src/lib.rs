@@ -23,7 +23,7 @@ pub use assets::{AssetLoader, AudioData};
 pub use bank::{Bank, BankId, BankInfo, LoadPriority};
 pub use cue::{
     Beat, Cue, CueId, CueInfo, CueRule, Enter, EnterAt, ExitAt, Jump, JumpAt, JumpTo, Leave,
-    Marker, ParamCondition, StingerAt, StingerSettings, TempoMarker, beats,
+    Marker, ParamCondition, StingerAt, StingerSettings, TempoMarker, beats, nearest_beat,
 };
 pub use element::{Clip, ClipInfo, CmpOp, CrossfadeCurve, Element, ElementInfo, ElementType};
 pub use engine::AudioEngine;

@@ -157,8 +157,27 @@ pub enum SnapTo {
 pub struct Snapper {
     pub enabled: bool,
     pub interval: u64,
-    /// Beats or bar lines, sorted; empty to use the grid.
-    pub points: Vec<u64>,
+    /// The beats (or bar lines) to snap to; `None` to use the grid.
+    pub beats: Option<BeatGrid>,
+}
+
+/// A cue's tempo map, to snap to its beats or bar lines.
+#[derive(Debug, Clone)]
+pub struct BeatGrid {
+    pub tempo: Vec<runtime::TempoMarker>,
+    pub sample_rate: u32,
+    pub bars: bool,
+}
+
+impl BeatGrid {
+    /// The beats (or bar lines) from `start` to `end`, sorted.
+    pub fn points_in(&self, start: u64, end: u64) -> Vec<u64> {
+        runtime::beats(&self.tempo, self.sample_rate, end)
+            .into_iter()
+            .filter(|b| b.position >= start && (!self.bars || b.beat == 1))
+            .map(|b| b.position)
+            .collect()
+    }
 }
 
 impl Snapper {
@@ -173,25 +192,11 @@ impl Snapper {
 
     /// `pos` snapped whether or not snapping is on (for Quantize).
     pub fn snap_always(&self, pos: i64) -> i64 {
-        if self.points.is_empty() {
+        let Some(grid) = &self.beats else {
             return crate::utils::coordinates::snap_samples(pos, self.interval, true);
-        }
-        let i = self.points.partition_point(|&p| (p as i64) < pos);
-        let before = i.checked_sub(1).map(|j| self.points[j] as i64);
-        let after = self.points.get(i).map(|&p| p as i64);
-        match (before, after) {
-            (Some(b), Some(a)) => {
-                if pos - b <= a - pos {
-                    b
-                } else {
-                    a
-                }
-            }
-            (Some(b), None) => b,
-            (None, Some(a)) => a,
-            (None, None) => pos,
-        }
-        .max(0)
+        };
+        let at = pos.max(0) as u64;
+        runtime::nearest_beat(&grid.tempo, grid.sample_rate, at, grid.bars).unwrap_or(at) as i64
     }
 }
 
@@ -422,6 +427,11 @@ impl DawState {
         self.interaction.resizing_element = None;
         self.interaction.context_menu = None;
         self.interaction.gain_drag = None;
+        // What was copied still pastes, but no longer links: its source IDs belonged to the
+        // session just closed.
+        for copied in &mut self.clipboard {
+            copied.source = None;
+        }
     }
 
     /// Whether the asset list differs from the one in the project file.
@@ -467,19 +477,22 @@ impl DawState {
 
     /// How positions snap now (see [`Snapper`]).
     pub fn snapper(&self) -> Snapper {
-        let points = match self.snap_to {
-            SnapTo::Grid => Vec::new(),
-            SnapTo::Beat | SnapTo::Bar => self
-                .current_beats(self.playhead_position)
-                .into_iter()
-                .filter(|b| self.snap_to == SnapTo::Beat || b.beat == 1)
-                .map(|b| b.position)
-                .collect(),
+        let tempo = self
+            .current_cue()
+            .map(|c| &c.tempo)
+            .filter(|t| !t.is_empty());
+        let beats = match (self.snap_to, tempo) {
+            (SnapTo::Beat | SnapTo::Bar, Some(tempo)) => Some(BeatGrid {
+                tempo: tempo.clone(),
+                sample_rate: self.sample_rate,
+                bars: self.snap_to == SnapTo::Bar,
+            }),
+            _ => None,
         };
         Snapper {
             enabled: self.snap_enabled,
             interval: self.snap_interval_samples,
-            points,
+            beats,
         }
     }
 

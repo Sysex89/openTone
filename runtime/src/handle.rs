@@ -2058,6 +2058,7 @@ impl AudioEngineHandle {
                 new_element_id,
             } => {
                 if let Some(cue) = self.active_cue_mut() {
+                    let new_element_id = move_target(cue, clip_id, new_element_id);
                     let target_exists = find_element_mut(cue, new_element_id).is_some();
                     let removed = cue
                         .layers
@@ -2201,6 +2202,21 @@ impl AudioEngineHandle {
             }
             EngineMessage::AddBank(mut bank) => {
                 bank.id = self.session.allocate_bank_id();
+                // Its links are its own: new IDs, so none joins an element of another bank.
+                let mut renumbered: HashMap<u64, u64> = HashMap::new();
+                let elements = bank
+                    .cues
+                    .values_mut()
+                    .flat_map(|c| c.layers.iter_mut())
+                    .flat_map(|l| l.elements.iter_mut());
+                for element in elements {
+                    if let Some(link) = &mut element.link {
+                        *link = *renumbered.entry(*link).or_insert_with(|| {
+                            self.session.next_link_id += 1;
+                            self.session.next_link_id - 1
+                        });
+                    }
+                }
                 self.session.add_bank(*bank);
             }
             EngineMessage::LoadBank(bank_id) => self.load_bank(bank_id),
@@ -2889,8 +2905,16 @@ impl AudioEngineHandle {
                 ..
             } => {
                 let mut touched: Vec<_> = holding(*clip_id).into_iter().collect();
-                if let Some((bank_id, cue_id)) = self.active_cue {
-                    touched.push((bank_id, cue_id, *new_element_id));
+                if let Some((bank_id, cue_id)) = self.active_cue
+                    && let Some(cue) = self
+                        .session
+                        .get_bank(bank_id)
+                        .and_then(|b| b.get_cue(cue_id))
+                {
+                    let target = (bank_id, cue_id, move_target(cue, *clip_id, *new_element_id));
+                    if !touched.contains(&target) {
+                        touched.push(target);
+                    }
                 }
                 touched
             }
@@ -3356,6 +3380,19 @@ fn undo_scope(message: &EngineMessage) -> UndoScope {
         _ => None,
     };
     UndoScope::Step(key)
+}
+
+/// Where a move of clip `clip_id` of `cue` to element `to` puts it. Linked elements share
+/// their contents, so a move into a linked copy of the clip's own element is a move within it
+/// (to the place dropped on), which the copies then follow.
+fn move_target(cue: &Cue, clip_id: u64, to: u64) -> u64 {
+    let elements = || cue.layers.iter().flat_map(|l| l.elements.iter());
+    let from = elements().find(|e| e.clips.iter().any(|c| c.id == clip_id));
+    let target_link = elements().find(|e| e.id == to).and_then(|e| e.link);
+    match from {
+        Some(from) if from.link.is_some() && from.link == target_link => from.id,
+        _ => to,
+    }
 }
 
 fn find_element_in(cue: &Cue, element_id: u64) -> Option<&Element> {

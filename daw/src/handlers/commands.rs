@@ -54,8 +54,9 @@ pub struct CopiedElement {
     pub track_offset: usize,
     pub start_offset: u64,
     pub element: runtime::Element,
-    /// Where it was copied from, for a linked paste: (bank, cue, element).
-    pub source: (BankId, CueId, u64),
+    /// Where it was copied from, for a linked paste: (bank, cue, element). `None` once the
+    /// project it was copied from is closed: its IDs could name anything in another.
+    pub source: Option<(BankId, CueId, u64)>,
 }
 
 /// Copy the selected elements of the current cue. Returns a line for the system clipboard
@@ -79,7 +80,7 @@ pub fn copy_selection(state: &mut DawState, engine: &AudioEngineHandle) -> Optio
             track_offset: track - top,
             start_offset: e.start_time_samples - first,
             element: (*e).clone(),
-            source: (bank_id, cue_id, e.id),
+            source: Some((bank_id, cue_id, e.id)),
         })
         .collect();
     let names: Vec<&str> = found.iter().map(|(_, e)| e.name.as_str()).collect();
@@ -193,7 +194,7 @@ pub fn paste(
             track: first_track + c.track_offset,
             start_time_samples: at + c.start_offset,
             element: c.element.clone(),
-            link_to: linked.then_some(c.source),
+            link_to: c.source.filter(|_| linked),
         })
         .collect();
     engine.send(EngineMessage::PasteElements {
@@ -232,8 +233,13 @@ pub fn paste(
     } else {
         " (moved later to fit)"
     };
+    let unlinked = if linked && state.clipboard.iter().any(|c| c.source.is_none()) {
+        ", unlinked: copied from another project"
+    } else {
+        ""
+    };
     state.status_message = Some(format!(
-        "Pasted {} element(s) at {}{moved}",
+        "Pasted {} element(s) at {}{moved}{unlinked}",
         pasted.len(),
         crate::utils::time_format::format_time(at, state.sample_rate)
     ));

@@ -66,22 +66,41 @@ pub struct Beat {
     pub beat: u32,
 }
 
+/// The tempo markers that lay out beats (positive tempo), in order.
+fn sorted_markers(tempo: &[TempoMarker]) -> Vec<&TempoMarker> {
+    let mut markers: Vec<&TempoMarker> = tempo.iter().filter(|t| t.bpm > 0.0).collect();
+    markers.sort_by_key(|t| t.position);
+    markers
+}
+
+/// A marker's beat length in samples: no less than one, or a vast tempo would lay beats on
+/// one spot forever.
+fn beat_length(marker: &TempoMarker, sample_rate: u32) -> f64 {
+    (60.0 * sample_rate as f64 / marker.bpm).max(1.0)
+}
+
+/// Where beat `k` from `marker` falls. A vast distance (a tempo near 0) saturates.
+fn beat_position(marker: &TempoMarker, length: f64, k: u64) -> u64 {
+    marker
+        .position
+        .saturating_add((k as f64 * length).round() as u64)
+}
+
 /// The beats the tempo markers `tempo` (any order) lay out before position `end`, at
 /// `sample_rate`: none before the first marker.
 pub fn beats(tempo: &[TempoMarker], sample_rate: u32, end: u64) -> Vec<Beat> {
-    let mut markers: Vec<&TempoMarker> = tempo.iter().filter(|t| t.bpm > 0.0).collect();
-    markers.sort_by_key(|t| t.position);
+    let markers = sorted_markers(tempo);
     let mut beats = Vec::new();
     let mut bar = 0u32;
     for (i, marker) in markers.iter().enumerate() {
         let until = markers
             .get(i + 1)
             .map_or(end, |next| next.position.min(end));
-        let length = 60.0 * sample_rate as f64 / marker.bpm;
+        let length = beat_length(marker, sample_rate);
         let per_bar = marker.beats_per_bar.max(1);
         let mut k = 0u64;
         loop {
-            let position = marker.position + (k as f64 * length).round() as u64;
+            let position = beat_position(marker, length, k);
             if position >= until {
                 break;
             }
@@ -98,6 +117,41 @@ pub fn beats(tempo: &[TempoMarker], sample_rate: u32, end: u64) -> Vec<Beat> {
         }
     }
     beats
+}
+
+/// The beat (or, if `bars`, the bar line) of [`beats`] nearest `position`, the earlier of two
+/// as near; the first marker's for a position before it. `None` with no markers. Works
+/// anywhere on the timeline without laying out the beats before it.
+pub fn nearest_beat(
+    tempo: &[TempoMarker],
+    sample_rate: u32,
+    position: u64,
+    bars: bool,
+) -> Option<u64> {
+    let markers = sorted_markers(tempo);
+    // The marker whose beats `position` is among, or the first.
+    let i = markers
+        .partition_point(|m| m.position <= position)
+        .saturating_sub(1);
+    let marker = markers.get(i)?;
+    let until = markers.get(i + 1).map_or(u64::MAX, |next| next.position);
+    let length = beat_length(marker, sample_rate);
+    let step = if bars {
+        marker.beats_per_bar.max(1) as u64
+    } else {
+        1
+    };
+    // The step at or before `position`, give or take rounding, and those either side; and
+    // the next marker, which starts a bar.
+    let j = (position.saturating_sub(marker.position) as f64 / (length * step as f64)) as u64;
+    let near = [j.checked_sub(1), Some(j), j.checked_add(1)]
+        .into_iter()
+        .flatten()
+        .filter_map(|j| j.checked_mul(step))
+        .map(|k| beat_position(marker, length, k))
+        .filter(|&p| p < until)
+        .chain(markers.get(i + 1).map(|next| next.position));
+    near.min_by_key(|&p| (p.abs_diff(position), p))
 }
 
 /// Where a jump lands.

@@ -284,7 +284,7 @@ impl Voice {
             // Render up to whatever happens next.
             let start = self.playhead;
             let mut stop = start + (frames - done) as u64;
-            if let Some((_, end)) = self.graph.loop_range
+            if let Some((_, end)) = self.loop_range()
                 && start < end
             {
                 stop = stop.min(end);
@@ -376,6 +376,15 @@ impl Voice {
             if self.finished() || self.past_its_end() {
                 return Step::Ended;
             }
+        }
+    }
+
+    /// The part of its cue the voice loops. A stinger plays its cue once, through to the end
+    /// even if the cue loops.
+    fn loop_range(&self) -> Option<(u64, u64)> {
+        match self.role {
+            Role::Stinger => None,
+            Role::Cue | Role::Entering | Role::Tail => self.graph.loop_range,
         }
     }
 
@@ -525,7 +534,7 @@ impl Voice {
             }
             return Act::Moved;
         }
-        if let Some((start, end)) = self.graph.loop_range
+        if let Some((start, end)) = self.loop_range()
             && playhead >= end
         {
             self.jumped(start);

@@ -2774,6 +2774,33 @@ fn stingers_wait_for_the_beat_and_keep_their_distance() {
 }
 
 #[test]
+fn a_stinger_plays_through_a_loop_once() {
+    let mut rig = two_cue_rig(0);
+    let stinger = add_cue(&mut rig, "Hit", dc_clip(1, 500, 0.25), 500);
+    // Its loop ends before the cue does: a stinger plays through it to the end.
+    rig.send(EngineMessage::SelectCue {
+        bank_id: 0,
+        cue_id: stinger,
+    });
+    rig.set_loop(0, 200);
+    rig.send(EngineMessage::SelectCue {
+        bank_id: 0,
+        cue_id: 0,
+    });
+    rig.send(EngineMessage::Play);
+    rig.block(); // frames 0 to 512
+    let voice = rig.handle.play_stinger(0, stinger);
+    let out = play_frames(&mut rig, 1024);
+    assert_eq!(out[499], 0.75, "the stinger over the music");
+    assert_eq!(out[500], 0.5, "then the music alone");
+    assert!(
+        rig.events
+            .iter()
+            .any(|e| matches!(e, UIEvent::VoiceEnded { voice: v } if *v == voice))
+    );
+}
+
+#[test]
 fn a_stinger_with_variations_varies() {
     let mut rig = Rig::new().with_element(ElementType::Sequential, 0, 10 * SR as u64);
     rig.add_clip(0, dc_clip(1, 10 * SR as usize, 0.5));
@@ -3194,6 +3221,95 @@ fn linked_elements_share_their_contents_until_unlinked() {
     let apart = elements(&mut rig);
     assert_eq!((apart[0].clips.len(), apart[1].clips.len()), (3, 2));
     assert_eq!((apart[0].link, apart[1].link), (None, None));
+}
+
+#[test]
+fn moving_a_clip_into_a_linked_copy_moves_it_within_both() {
+    let mut rig = Rig::new().with_element(ElementType::Sequential, 0, 1000);
+    rig.add_clip(0, dc_clip(1, 1000, 0.25));
+    rig.add_clip(0, dc_clip(1, 500, 0.5));
+    rig.send(EngineMessage::DuplicateElementInCue {
+        bank_id: 0,
+        cue_id: 0,
+        element_id: 0,
+        offset_samples: Some(5000),
+        linked: true,
+    });
+    rig.frame();
+    let elements = |rig: &mut Rig| {
+        rig.last_session().unwrap().banks[0].cue_infos[0].layers[0]
+            .elements
+            .clone()
+    };
+    let before = elements(&mut rig);
+    let moved = before[0].clips[1].id;
+    rig.send(EngineMessage::MoveClip {
+        clip_id: moved,
+        new_element_offset_samples: 300,
+        new_element_id: before[1].id,
+    });
+    rig.frame();
+    let after = elements(&mut rig);
+    for element in &after {
+        assert_eq!(element.clips.len(), 2, "{element:?}");
+        let offsets: Vec<u64> = element
+            .clips
+            .iter()
+            .map(|c| c.element_offset_samples)
+            .collect();
+        assert!(offsets.contains(&300), "{offsets:?}");
+    }
+    assert!(after[0].clips.iter().any(|c| c.id == moved));
+    assert_eq!(after[0].link, after[1].link);
+}
+
+#[test]
+fn an_added_bank_keeps_its_links_to_itself() {
+    let mut rig = Rig::new().with_element(ElementType::Sequential, 0, 1000);
+    rig.add_clip(0, dc_clip(1, 1000, 0.25));
+    rig.send(EngineMessage::DuplicateElementInCue {
+        bank_id: 0,
+        cue_id: 0,
+        element_id: 0,
+        offset_samples: Some(5000),
+        linked: true,
+    });
+    // The bank again, as if saved and imported: its elements carry the same link IDs.
+    let copy = rig.handle.session().get_bank(0).unwrap().clone();
+    rig.send(EngineMessage::AddBank(Box::new(copy)));
+    let session = rig.handle.session();
+    let links = |bank: u64| -> Vec<Option<u64>> {
+        session.get_bank(bank).unwrap().cues[&0].layers[0]
+            .elements
+            .iter()
+            .map(|e| e.link)
+            .collect()
+    };
+    let (original, imported) = (links(0), links(1));
+    assert!(
+        imported[0].is_some() && imported[0] == imported[1],
+        "{imported:?}"
+    );
+    assert!(
+        !original.contains(&imported[0]),
+        "{original:?} {imported:?}"
+    );
+    rig.send(EngineMessage::RenameElementInCue {
+        bank_id: 1,
+        cue_id: 0,
+        element_id: 0,
+        new_name: "Imported".into(),
+    });
+    let session = rig.handle.session();
+    let names = |bank: u64| -> Vec<String> {
+        session.get_bank(bank).unwrap().cues[&0].layers[0]
+            .elements
+            .iter()
+            .map(|e| e.name.clone())
+            .collect()
+    };
+    assert_eq!(names(1), ["Imported", "Imported"]);
+    assert!(!names(0).contains(&"Imported".to_string()));
 }
 
 #[test]

@@ -316,10 +316,13 @@ impl Timeline {
             return;
         }
         let snapper = state.snapper();
-        if !snapper.points.is_empty() {
+        if let Some(grid) = &snapper.beats {
             let samples_to_pixels = state.viewport.zoom / state.sample_rate as f32;
             let grid_color = egui::Color32::from_rgba_unmultiplied(0, 0, 0, 25);
-            for &p in &snapper.points {
+            let view_start = state.viewport.view_offset_samples.max(0) as u64;
+            let view_end =
+                view_start + (timeline_rect.width() / samples_to_pixels).max(0.0) as u64 + 1;
+            for p in grid.points_in(view_start, view_end) {
                 let x = timeline_rect.min.x
                     + (p as i64 - state.viewport.view_offset_samples) as f32 * samples_to_pixels;
                 if x < timeline_rect.min.x || x > timeline_rect.max.x {

@@ -3551,6 +3551,44 @@ fn paste_linked_shares_contents_until_unlinked() {
 }
 
 #[test]
+fn paste_linked_from_a_closed_project_pastes_unlinked() {
+    let mut harness = harness(app());
+    harness.state_mut().state.select_element(0);
+    harness.run_steps(2);
+    press(&mut harness, Modifiers::COMMAND, Key::C);
+    click(&mut harness, "New Project");
+    click(&mut harness, "Don't Save");
+    // An unrelated element with the copied one's IDs.
+    let engine = &mut harness.state_mut().engine;
+    engine.send(EngineMessage::AddLayerToCue {
+        bank_id: 0,
+        cue_id: 0,
+    });
+    engine.send(EngineMessage::AddElementToCue {
+        bank_id: 0,
+        cue_id: 0,
+        layer_id: 0,
+        element_type: ElementType::Sequential,
+        name: "Other".into(),
+        start_time_samples: 0,
+        duration_samples: SR as u64,
+    });
+    let state = &mut harness.state_mut().state;
+    state.current_bank_id = Some(0);
+    state.current_cue_id = Some(0);
+    harness.run_steps(3);
+    press(&mut harness, Modifiers::COMMAND | Modifiers::SHIFT, Key::V);
+    let elements = cue_of(&harness, 0).layers[0].elements.clone();
+    assert_eq!(elements.len(), 2);
+    let pasted = elements.iter().find(|e| e.id != 0).unwrap();
+    assert_eq!(pasted.name, "Conditional", "what was copied");
+    assert_eq!(pasted.clips.len(), 2);
+    assert_eq!(pasted.link, None);
+    assert_eq!(element(&harness, 0).name, "Other", "left alone");
+    assert_eq!(element(&harness, 0).link, None);
+}
+
+#[test]
 fn a_tempo_marker_is_added_on_the_ruler_and_gives_beats_and_bars() {
     let mut harness = harness(app());
     let at = ruler_pos(&harness, 1.0);
@@ -3573,6 +3611,11 @@ fn a_tempo_marker_is_added_on_the_ruler_and_gives_beats_and_bars() {
         snapper.snap((S / 2) as i64),
         S as i64,
         "before the marker: its bar"
+    );
+    assert_eq!(
+        snapper.snap((S * 1214 / 10) as i64),
+        121 * S as i64,
+        "far past the cue and the playhead"
     );
 
     // Changes of cue can wait for the next bar.

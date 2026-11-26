@@ -18,6 +18,14 @@ fn element_type_name(t: ElementType) -> &'static str {
     }
 }
 
+/// The engine's curve for a clip fade shape in a file.
+pub fn fade_curve(curve: FadeCurve) -> runtime::CrossfadeCurve {
+    match curve {
+        FadeCurve::Linear => runtime::CrossfadeCurve::Linear,
+        FadeCurve::EqualPower => runtime::CrossfadeCurve::EqualPower,
+    }
+}
+
 fn element_type_for(mode: &ElementPlaybackMode) -> ElementType {
     match mode {
         ElementPlaybackMode::Sequential | ElementPlaybackMode::Unknown => ElementType::Sequential,
@@ -51,6 +59,13 @@ pub fn build_project_from_state(state: &DawState) -> Option<Project> {
                             gain_db: (clip.gain_db.is_finite() && clip.gain_db != 0.0)
                                 .then_some(clip.gain_db),
                             silent: clip.gain_db == f32::NEG_INFINITY,
+                            source_offset_samples: clip.source_offset_samples,
+                            fade_in_samples: clip.fade_in_samples,
+                            fade_out_samples: clip.fade_out_samples,
+                            fade_curve: match clip.fade_curve {
+                                runtime::CrossfadeCurve::Linear => None,
+                                runtime::CrossfadeCurve::EqualPower => Some(FadeCurve::EqualPower),
+                            },
                         })
                         .collect();
                     elements.push(ProjectElement {
@@ -71,6 +86,9 @@ pub fn build_project_from_state(state: &DawState) -> Option<Project> {
                     pan: Some(l.pan),
                     mute: Some(l.mute),
                     solo: Some(l.solo),
+                    volume_curve: l.volume_curve.as_ref().map(|c| {
+                        ProjectVolumeCurve::new(c.parameter.clone(), c.points().iter().copied())
+                    }),
                 });
             }
             cues.push(ProjectCue {
@@ -118,6 +136,8 @@ pub fn build_project_from_state(state: &DawState) -> Option<Project> {
                         default: def.default,
                         min: def.min,
                         max: def.max,
+                        rise: def.rise,
+                        fall: def.fall,
                     })
                 })
                 .collect(),
@@ -249,7 +269,10 @@ pub fn build_session_from_project(
         .session
         .parameters
         .iter()
-        .map(|p| (p.name.clone(), ParameterDef::new(p.default, p.min, p.max)))
+        .map(|p| {
+            let def = ParameterDef::new(p.default, p.min, p.max).with_speed(p.rise, p.fall);
+            (p.name.clone(), def)
+        })
         .collect();
 
     let wanted_cue = project
@@ -280,6 +303,10 @@ pub fn build_session_from_project(
                 layer.pan = player.pan.unwrap_or(0.0);
                 layer.mute = player.mute.unwrap_or(false);
                 layer.solo = player.solo.unwrap_or(false);
+                layer.volume_curve = player
+                    .volume_curve
+                    .as_ref()
+                    .map(|c| runtime::VolumeCurve::new(c.parameter.clone(), c.points_db()));
                 for pel in &player.elements {
                     let element_id = cue.next_element_id();
                     let mut element = Element::new(
@@ -318,6 +345,12 @@ pub fn build_session_from_project(
                         } else {
                             pclip.gain_db.unwrap_or(0.0)
                         });
+                        clip.set_trim(
+                            scale(pclip.source_offset_samples),
+                            scale(pclip.length_samples),
+                        );
+                        clip.set_fades(scale(pclip.fade_in_samples), scale(pclip.fade_out_samples));
+                        clip.fade_curve = fade_curve(pclip.fade_curve.unwrap_or_default());
                         element.add_clip(clip);
                     }
                     layer.add_element(element);
@@ -406,6 +439,7 @@ mod tests {
                         priority: None,
                     },
                 ],
+                switch: Default::default(),
             }),
         ];
         let elements = behaviors
@@ -427,6 +461,10 @@ mod tests {
                     length_samples: clip_len,
                     gain_db: Some(-6.0),
                     silent: false,
+                    source_offset_samples: 0,
+                    fade_in_samples: 0,
+                    fade_out_samples: 0,
+                    fade_curve: None,
                 }],
             })
             .collect();
@@ -449,6 +487,10 @@ mod tests {
                                 pan: Some(-0.25),
                                 mute: Some(false),
                                 solo: Some(true),
+                                volume_curve: Some(ProjectVolumeCurve::new(
+                                    "tension",
+                                    [(-1.0, f32::NEG_INFINITY), (1.0, -3.0)],
+                                )),
                             }],
                             loop_enabled: Some(true),
                             loop_start: Some(1000),
@@ -473,12 +515,16 @@ mod tests {
                         default: 1.0,
                         min: 0.0,
                         max: 1.0,
+                        rise: 0.0,
+                        fall: 0.0,
                     },
                     ProjectParameter {
                         name: "tension".into(),
                         default: 0.25,
                         min: -1.0,
                         max: 1.0,
+                        rise: 0.0,
+                        fall: 0.0,
                     },
                 ],
             },
@@ -515,7 +561,7 @@ mod tests {
                 value: def.default,
                 is_set: false,
                 definition: Some(*def),
-                read_by_rules: false,
+                is_read: false,
             })
             .collect();
         let mut state = DawState::new(ENGINE_RATE);
@@ -578,7 +624,22 @@ mod tests {
     #[test]
     fn project_round_trips_through_runtime_session() {
         let wav = temp_wav("roundtrip.wav", ENGINE_RATE, 4800);
-        let original = sample_project(&wav, 4800);
+        let mut original = sample_project(&wav, 4000);
+        // Clips play part of their file, with fades.
+        for clip in original
+            .session
+            .banks
+            .iter_mut()
+            .flat_map(|b| b.cues.iter_mut())
+            .flat_map(|c| c.layers.iter_mut())
+            .flat_map(|l| l.elements.iter_mut())
+            .flat_map(|e| e.clips.iter_mut())
+        {
+            clip.source_offset_samples = 100;
+            clip.fade_in_samples = 200;
+            clip.fade_out_samples = 300;
+            clip.fade_curve = Some(FadeCurve::EqualPower);
+        }
         let loaded =
             build_session_from_project(&original, ENGINE_RATE, None, clip_builder(ENGINE_RATE));
         assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
@@ -696,6 +757,7 @@ mod tests {
                     weight: None,
                     priority: None,
                 }],
+                switch: Default::default(),
             });
         let loaded =
             build_session_from_project(&project, ENGINE_RATE, None, clip_builder(ENGINE_RATE));

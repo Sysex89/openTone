@@ -39,6 +39,10 @@ fn clip(path: &Path, offset: u64, length: u64, gain_db: Option<f32>) -> ProjectC
         length_samples: length,
         gain_db,
         silent: false,
+        source_offset_samples: 0,
+        fade_in_samples: 0,
+        fade_out_samples: 0,
+        fade_curve: None,
     }
 }
 
@@ -92,6 +96,7 @@ fn project(dir: &Path, rate: u32) -> Project {
                                         weight: None,
                                         priority: None,
                                     }],
+                                    switch: Default::default(),
                                 }),
                                 start_time_samples: 0,
                                 duration_samples: second,
@@ -113,6 +118,8 @@ fn project(dir: &Path, rate: u32) -> Project {
                 default: 0.2,
                 min: 0.0,
                 max: 1.0,
+                rise: 0.0,
+                fall: 0.0,
             }],
         },
         ui_state: None,

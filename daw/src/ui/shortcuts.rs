@@ -42,6 +42,15 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
                 "Move it; pulled past its element's edge, the edge follows",
             ),
             ("Alt+drag a clip up or down", "Set its gain"),
+            ("Drag a clip's left or right edge", "Trim it"),
+            (
+                "Drag a handle at a clip's top corner",
+                "Set its fade in or fade out",
+            ),
+            (
+                "Click a track's header",
+                "Select the track, to edit its settings",
+            ),
             ("Drag an element", "Move it, with the rest of the selection"),
             (
                 "Ctrl+click an element",

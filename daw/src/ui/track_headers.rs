@@ -58,6 +58,9 @@ impl TrackHeaders {
         let compact = column.width() - 2.0 * MARGIN < FULL_WIDTH;
         let mut track_edit = None;
         let mut menu = None;
+        let mut picked = None;
+        let selected = state.selection.selected_layer_id;
+        let accent = state.theme.clip_playing_stroke;
         let last = cue.layers.len().saturating_sub(1);
         for (index, layer) in cue.layers.iter().enumerate() {
             let rect = egui::Rect::from_min_size(
@@ -88,6 +91,28 @@ impl TrackHeaders {
             {
                 menu = Some((pos, layer.id));
             }
+            if background.clicked() {
+                picked = Some(layer.id);
+            }
+            // A bar down the left edge: the volume follows a parameter.
+            if let Some(curve) = &layer.volume_curve {
+                let bar = egui::Rect::from_min_size(rect.min, egui::vec2(3.0, rect.height()));
+                ui.painter().rect_filled(bar, 0.0, accent);
+                background.on_hover_text(format!(
+                    "Volume follows {} (select the track to edit the curve)",
+                    curve.parameter
+                ));
+            } else {
+                background.on_hover_text("Click to select the track");
+            }
+            if selected == Some(layer.id) {
+                ui.painter().rect_stroke(
+                    rect.shrink(1.0),
+                    0.0,
+                    egui::Stroke::new(1.5, accent),
+                    egui::StrokeKind::Inside,
+                );
+            }
             let mut header = ui.new_child(
                 egui::UiBuilder::new()
                     .id_salt(("track_header", layer.id))
@@ -106,6 +131,9 @@ impl TrackHeaders {
             [column.right_top(), column.right_bottom()],
             egui::Stroke::new(1.0, state.theme.track_separator),
         );
+        if let Some(layer_id) = picked {
+            state.select_layer(layer_id);
+        }
         if let Some((pos, layer_id)) = menu {
             let time = state.playhead_position;
             ContextMenu::open(state, pos, MenuTarget::Track { layer_id, time });

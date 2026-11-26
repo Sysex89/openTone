@@ -2,6 +2,6 @@
 pub mod element;
 
 pub use element::{
-    Clip, ClipInfo, CompiledConditional, CrossfadeCurve, Element, ElementInfo, ElementType,
-    FallbackStanding, RuleStanding,
+    Clip, ClipInfo, CompiledConditional, ConditionalSwitch, CrossfadeCurve, Element, ElementInfo,
+    ElementType, FallbackStanding, RuleStanding,
 };

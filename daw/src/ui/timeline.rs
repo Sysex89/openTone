@@ -1,6 +1,6 @@
 use crate::{
     AudioEngineHandle,
-    handlers::{commands, drag_drop::DragDropHandler, selection::SelectionHandler},
+    handlers::{clip_edit, commands, drag_drop::DragDropHandler, selection::SelectionHandler},
     state::{DawState, GainDragState, MenuTarget},
     ui::inspector::MIN_CLIP_GAIN_DB,
     ui::{
@@ -539,7 +539,19 @@ impl Timeline {
                     ui.scope_id().with(clip.id),
                     egui::Sense::click_and_drag(),
                 )
-                .on_hover_text("Drag to move · Alt+drag up or down to set the gain");
+                .on_hover_text(
+                    "Drag to move · Alt+drag up or down to set the gain · drag an edge to \
+                     trim · drag a handle at a top corner to fade",
+                );
+            let samples_per_pixel = state.sample_rate as f32 / state.viewport.zoom;
+            let part_at =
+                |pos: egui::Pos2| clip_edit::part_at(clip_rect, clip, samples_per_pixel, pos);
+            if clip_response
+                .hover_pos()
+                .is_some_and(|pos| part_at(pos).is_some())
+            {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+            }
 
             if clip_response.is_pointer_button_down_on() {
                 SelectionHandler::select_clip(state, clip.id);
@@ -551,7 +563,14 @@ impl Timeline {
             }
 
             let alt_held = ui.input(|i| i.modifiers.alt);
-            if clip_response.drag_started_by(egui::PointerButton::Primary) && alt_held {
+            // An edge or fade handle, where the button went down.
+            let grabbed = ui
+                .input(|i| i.pointer.press_origin())
+                .and_then(part_at)
+                .filter(|_| clip_response.drag_started_by(egui::PointerButton::Primary));
+            if let Some(part) = grabbed {
+                clip_edit::begin(state, clip, element.start_time_samples, part);
+            } else if clip_response.drag_started_by(egui::PointerButton::Primary) && alt_held {
                 // Alt+drag sets the gain instead of moving the clip.
                 let start_db = clip.gain_db.max(MIN_CLIP_GAIN_DB);
                 state.interaction.gain_drag = Some(GainDragState {
@@ -610,6 +629,9 @@ impl Timeline {
             if clip.is_loaded {
                 Self::draw_waveform(state, ui, clip, clip_rect, timeline_rect);
             }
+            let show_handles =
+                clip_response.hovered() || state.selection.selected_clip_id == Some(clip.id);
+            Self::draw_fades(state, ui, clip, clip_rect, samples_per_pixel, show_handles);
             ui.painter().rect_stroke(
                 clip_rect,
                 5.0,
@@ -660,6 +682,47 @@ impl Timeline {
         }
     }
 
+    /// The clip's fades as curves over it (gain rising from its bottom edge to its top), and
+    /// with `handles`, the handles that set them.
+    fn draw_fades(
+        state: &DawState,
+        ui: &egui::Ui,
+        clip: &runtime::ClipInfo,
+        rect: egui::Rect,
+        samples_per_pixel: f32,
+        handles: bool,
+    ) {
+        let (fade_in, fade_out) = clip_edit::fade_handles(rect, clip, samples_per_pixel);
+        let stroke = egui::Stroke::new(1.5, state.theme.clip_playing_stroke);
+        let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+        // `t` from 0 (silent) to 1 (full) between x positions `from` and `to`.
+        let fade = |from: f32, to: f32| {
+            let points = (0..=24)
+                .map(|k| {
+                    let t = k as f32 / 24.0;
+                    let x = from + (to - from) * t;
+                    egui::pos2(x, rect.bottom() - clip.fade_curve.gain(t) * rect.height())
+                })
+                .collect();
+            egui::Shape::line(points, stroke)
+        };
+        if clip.fade_in_samples > 0 {
+            painter.add(fade(rect.left(), fade_in));
+        }
+        if clip.fade_out_samples > 0 {
+            painter.add(fade(rect.right(), fade_out));
+        }
+        if handles {
+            for x in [fade_in, fade_out] {
+                let handle = egui::Rect::from_center_size(
+                    egui::pos2(x, rect.top() + clip_edit::HANDLE_BAND / 2.0),
+                    egui::vec2(7.0, 7.0),
+                );
+                painter.rect_filled(handle, 1.0, state.theme.clip_playing_stroke);
+            }
+        }
+    }
+
     /// Send the gain an Alt+drag has reached, if it changed. Every change after the first
     /// joins the first's undo step, so the whole drag undoes at once.
     fn send_gain_drag(state: &mut DawState, engine: &mut AudioEngineHandle) {
@@ -700,12 +763,14 @@ impl Timeline {
         let half_height = area.height() / 2.0;
         let center = area.center().y;
         let frames_per_pixel = state.sample_rate as f32 / state.viewport.zoom;
-        let length = (clip.length_samples as usize).min(peaks.frames());
+        // The part of the file the clip plays.
+        let first = (clip.source_offset_samples as usize).min(peaks.frames());
+        let end = (first + clip.length_samples as usize).min(peaks.frames());
         let gain = if clip.gain_db == f32::NEG_INFINITY {
             0.0
         } else if state.viewport.normalize_waveforms {
             let peak = peaks
-                .range(0, length)
+                .range(first, end)
                 .map_or(0.0, |(lo, hi)| lo.abs().max(hi.abs()));
             // Digital silence stays a line rather than being blown up.
             if peak > 1e-6 { 1.0 / peak } else { 1.0 }
@@ -717,12 +782,13 @@ impl Timeline {
         let mut lines = Vec::new();
         let mut x = visible.min.x.floor();
         while x < visible.max.x {
-            // Frames of the clip under this pixel column (the clip starts at its audio's start).
-            let start = ((x - clip_rect.min.x) * frames_per_pixel).max(0.0) as usize;
-            let end = (((x + 1.0 - clip_rect.min.x) * frames_per_pixel).ceil() as usize)
+            // Frames of the file under this pixel column.
+            let start = first + ((x - clip_rect.min.x) * frames_per_pixel).max(0.0) as usize;
+            let column_end = (first
+                + ((x + 1.0 - clip_rect.min.x) * frames_per_pixel).ceil() as usize)
                 .max(start + 1)
-                .min(length);
-            if let Some((lo, hi)) = peaks.range(start, end) {
+                .min(end);
+            if let Some((lo, hi)) = peaks.range(start, column_end) {
                 // At least a pixel tall, so silence still shows as a line.
                 let (top, bottom) = (y(hi), y(lo).max(y(hi) + 1.0));
                 lines.push(egui::Shape::line_segment(
@@ -746,10 +812,19 @@ impl Timeline {
             DragDropHandler::draw_drag_preview(state, ui, pointer_pos, timeline_rect);
 
             Self::send_gain_drag(state, engine_handle);
+            if let Some(drag) = &mut state.interaction.clip_edit {
+                if let Some(origin) = ui.input(|i| i.pointer.press_origin()) {
+                    let pixels = pointer_pos.x - origin.x;
+                    drag.delta = pixels_to_samples(pixels, state.viewport.zoom, state.sample_rate);
+                }
+                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+                clip_edit::send(state, engine_handle);
+            }
 
             // Complete drag or resize on mouse release
             if ui.input(|i| i.pointer.any_released()) {
                 state.interaction.gain_drag = None;
+                state.interaction.clip_edit = None;
                 if state.interaction.dragging_clip.is_some() {
                     DragDropHandler::complete_clip_drag(
                         state,

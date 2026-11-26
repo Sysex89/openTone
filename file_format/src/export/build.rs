@@ -3,7 +3,7 @@ use crate::{
     diagnostics::ExportDiagnostic,
     export::model::{
         RuntimeAssetRef, RuntimeBank, RuntimeClip, RuntimeCue, RuntimeElement, RuntimeLayer,
-        RuntimeParameter, RuntimePlaybackMode, RuntimeSession,
+        RuntimeParameter, RuntimePlaybackMode, RuntimeSession, RuntimeVolumeCurve,
     },
     keys::{AssetKey, ClipKey, CueKey, ElementKey, hash_str},
     project::model::{ElementPlaybackMode, Project},
@@ -134,6 +134,8 @@ pub fn build_export(project: &Project, opts: &ExportOptions) -> Result<ExportArt
             default: p.default,
             min: p.min,
             max: p.max,
+            rise: p.rise,
+            fall: p.fall,
         })
         .collect();
     parameters.sort_by(|a, b| a.name.cmp(&b.name));
@@ -196,7 +198,8 @@ fn build_layers_for_cue(
                     diags.push(ExportDiagnostic::warning(
                         "CLIP_TRIMMED",
                         format!(
-                            "Clip '{}' exceeded element duration; trimmed by {} samples",
+                            "Clip '{}' runs {} samples past the end of its element, which cuts \
+                             it off there",
                             clip.name,
                             length - used_length
                         ),
@@ -207,12 +210,18 @@ fn build_layers_for_cue(
                     key: clip_key,
                     asset_key: AssetKey::from_path(&clip.asset_path),
                     element_offset_samples: offset,
-                    length_samples: used_length,
+                    source_offset_samples: rescale(clip.source_offset_samples, rates),
+                    // The whole trimmed length, so a fade-out stays where it was; playback
+                    // stops at the element's end regardless.
+                    length_samples: length,
                     gain_db: if clip.silent {
                         f32::NEG_INFINITY
                     } else {
                         clip.gain_db.unwrap_or(0.0)
                     },
+                    fade_in_samples: rescale(clip.fade_in_samples, rates),
+                    fade_out_samples: rescale(clip.fade_out_samples, rates),
+                    fade_curve: clip.fade_curve.unwrap_or_default(),
                 });
             }
             if clips_out.is_empty() {
@@ -242,6 +251,10 @@ fn build_layers_for_cue(
             pan: layer.pan.unwrap_or(0.0),
             mute: layer.mute.unwrap_or(false),
             solo: layer.solo.unwrap_or(false),
+            volume_curve: layer.volume_curve.as_ref().map(|c| RuntimeVolumeCurve {
+                parameter: c.parameter.clone(),
+                points: c.points_db().collect(),
+            }),
         });
     }
     (layers_out, cue_max_len, diags)

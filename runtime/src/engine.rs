@@ -42,6 +42,8 @@ pub(crate) enum Command {
     SetParam {
         id: u32,
         value: f32,
+        /// Jump there instead of gliding at the parameter's speed.
+        immediate: bool,
     },
     /// Play this sound from its start, alongside the cue and whatever the transport does,
     /// in place of any preview already playing.
@@ -80,6 +82,13 @@ pub(crate) enum EngineEvent {
     Playhead(u64),
     /// The preview with this ID stopped: it ended, was stopped or was replaced.
     PreviewEnded(u64),
+    /// The value the music reads for a parameter moved while gliding towards the value set;
+    /// `moving` is false once it has arrived.
+    Param {
+        id: u32,
+        value: f32,
+        moving: bool,
+    },
     /// An element of a cue changed what it is doing (see [`ElementActivity`]).
     Activity {
         cue: (BankId, CueId),
@@ -316,6 +325,7 @@ impl AudioEngine {
                 let same_cue = self.graph.as_ref().is_some_and(|g| g.key == graph.key);
                 if reset || !same_cue {
                     self.forget_activity();
+                    self.settle_params();
                     self.playing = false;
                     self.playhead = 0;
                     graph.reset();
@@ -332,6 +342,7 @@ impl AudioEngine {
             }
             Command::ClearGraph => {
                 self.forget_activity();
+                self.settle_params();
                 self.playing = false;
                 self.playhead = 0;
                 moved = true;
@@ -340,11 +351,13 @@ impl AudioEngine {
                 }
             }
             Command::Play => {
-                if !self.playing
-                    && let Some(graph) = &mut self.graph
-                {
-                    // Mix changes made while stopped take effect at once, not as a fade.
-                    graph.settle_gains();
+                if !self.playing {
+                    // Mix and parameter changes made while stopped take effect at once, not
+                    // as a fade or a glide.
+                    if let Some(graph) = &mut self.graph {
+                        graph.settle_gains();
+                    }
+                    self.settle_params();
                 }
                 if !self.playing {
                     // Resuming partway through fades in; starting from the top keeps the
@@ -360,6 +373,7 @@ impl AudioEngine {
             Command::Pause => self.playing = false,
             Command::Stop => {
                 self.forget_activity();
+                self.settle_params();
                 self.playing = false;
                 self.playhead = 0;
                 if let Some(graph) = &mut self.graph {
@@ -378,9 +392,20 @@ impl AudioEngine {
                 }
                 moved = true;
             }
-            Command::SetParam { id, value } => {
+            Command::SetParam {
+                id,
+                value,
+                immediate,
+            } => {
                 if let Some(graph) = &mut self.graph {
-                    graph.set_param(id, value);
+                    // Nothing glides while nothing plays.
+                    let events = &mut self.events;
+                    graph.set_param(
+                        id,
+                        value,
+                        immediate || !self.playing,
+                        &mut |id, value, moving| report_param(events, id, value, moving),
+                    );
                 }
             }
             Command::StartPreview { id, audio } => {
@@ -507,6 +532,14 @@ impl AudioEngine {
         }
     }
 
+    /// Bring the current graph's gliding parameters to their values set, and report them.
+    fn settle_params(&mut self) {
+        if let Some(graph) = &mut self.graph {
+            let events = &mut self.events;
+            graph.settle_params(&mut |id, value, moving| report_param(events, id, value, moving));
+        }
+    }
+
     /// Report the current graph's elements as idle: its playback state is being thrown away.
     fn forget_activity(&mut self) {
         if let Some(graph) = &mut self.graph {
@@ -537,7 +570,6 @@ impl AudioEngine {
         };
         let key = graph.key;
         let events = &mut self.events;
-        let mut report = |element, activity| report_activity(events, key, element, activity);
         let mut done = 0;
         while done < frames {
             let mut n = frames - done;
@@ -549,12 +581,15 @@ impl AudioEngine {
                 }
                 n = n.min((loop_end - self.playhead) as usize);
             }
+            graph.glide(n, self.sample_rate, &mut |id, value, moving| {
+                report_param(events, id, value, moving)
+            });
             graph.render(
                 self.playhead,
                 &mut mix[done * 2..(done + n) * 2],
                 &mut self.bus,
                 self.sample_rate,
-                &mut report,
+                &mut |element, activity| report_activity(events, key, element, activity),
             );
             self.playhead += n as u64;
             done += n;
@@ -594,6 +629,12 @@ where
         |err| eprintln!("an error occurred on stream: {}", err),
         None,
     )
+}
+
+/// Tell the handle where a gliding parameter has got to. A full queue drops the report; the
+/// next one corrects it.
+fn report_param(events: &mut HeapProd<EngineEvent>, id: u32, value: f32, moving: bool) {
+    let _ = events.try_push(EngineEvent::Param { id, value, moving });
 }
 
 /// Tell the handle an element's activity changed. A full queue drops the report: the editor

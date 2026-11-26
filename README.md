@@ -47,13 +47,27 @@ let export = runtime::load_export("music.otex".as_ref(), &engine.loader())?;
 let cue = export.cue("Level 1", "Theme").or(export.first_cue);
 engine.replace_session(export.session, cue);
 engine.send(runtime::EngineMessage::Play);
-engine.set_parameter("tension", 0.8); // read by conditional rules
+engine.set_parameter("tension", 0.8); // read by conditional rules and volume curves
 ```
 
 Parameters the editor defines come with the export: until the game sets one it reads its
-default, and values set are kept in its range. So do the master volume and the fade time
-(how long playback takes to fade out when it stops, pauses or switches cue, and to fade in
-when it resumes partway through a cue).
+default, and values set are kept in its range. A definition may give a parameter speeds up
+and down: the music then glides to a value set at that many units a second, instead of
+jumping there. `set_parameter_now` jumps whatever the speed (on loading a level, say, where
+the music should not sweep through the values in between).
+
+Parameters move the music in two ways:
+
+- **Conditional elements** choose their clips by rules on parameters. When the choice
+  changes partway through a pass, the element crossfades to the new clip (20 ms unless the
+  composer sets another length); or, set to hear changes at the next pass, it reads the
+  parameters only as each pass starts.
+- **Tracks** can have their volume follow a parameter along a curve (layers that fade in as
+  intensity rises), on top of the track's own volume.
+
+The master volume and the fade time come with the export too (the fade time is how long
+playback takes to fade out when it stops, pauses or switches cue, and to fade in when it
+resumes partway through a cue).
 
 Each bank has a load priority, set in the editor's bank list:
 

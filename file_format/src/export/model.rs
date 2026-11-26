@@ -24,14 +24,19 @@ pub struct RuntimeSession {
     pub parameters: Vec<RuntimeParameter>,
 }
 
-/// An engine parameter's definition: the value it has until the game sets it, and the range
-/// set values are kept in.
+/// An engine parameter's definition: the value it has until the game sets it, the range set
+/// values are kept in, and how fast the music follows a value set.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RuntimeParameter {
     pub name: String,
     pub default: f32,
     pub min: f32,
     pub max: f32,
+    /// Units per second the value the music reads rises at towards a higher value set (0:
+    /// at once).
+    pub rise: f32,
+    /// Units per second it falls at towards a lower value set (0: at once).
+    pub fall: f32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -62,6 +67,17 @@ pub struct RuntimeLayer {
     pub pan: f32,
     pub mute: bool,
     pub solo: bool,
+    /// An engine parameter the volume follows, if any.
+    pub volume_curve: Option<RuntimeVolumeCurve>,
+}
+
+/// How a track's volume follows an engine parameter.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RuntimeVolumeCurve {
+    pub parameter: String,
+    /// (parameter value, gain in decibels; minus infinity for silence), joined evenly in
+    /// decibels.
+    pub points: Vec<(f32, f32)>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -85,9 +101,16 @@ pub struct RuntimeClip {
     pub asset_key: AssetKey,
     /// Position of the clip relative to the start of its element.
     pub element_offset_samples: u64,
-    /// Length of the clip, cut off at the end of its element.
+    /// Where in the audio file the clip starts.
+    pub source_offset_samples: u64,
+    /// How much of the file the clip plays. Playback stops at the end of the element even
+    /// if the clip runs past it.
     pub length_samples: u64,
     pub gain_db: f32,
+    /// Fades at the clip's start and end, and their shape.
+    pub fade_in_samples: u64,
+    pub fade_out_samples: u64,
+    pub fade_curve: crate::project::model::FadeCurve,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

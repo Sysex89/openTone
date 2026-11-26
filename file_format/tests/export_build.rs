@@ -27,6 +27,10 @@ fn demo_project() -> Project {
                                     length_samples: 24000,
                                     gain_db: Some(-3.0),
                                     silent: false,
+                                    source_offset_samples: 0,
+                                    fade_in_samples: 0,
+                                    fade_out_samples: 0,
+                                    fade_curve: None,
                                 },
                                 ProjectClip {
                                     name: "ClipB".into(),
@@ -35,6 +39,10 @@ fn demo_project() -> Project {
                                     length_samples: 30000,
                                     gain_db: None,
                                     silent: false,
+                                    source_offset_samples: 0,
+                                    fade_in_samples: 0,
+                                    fade_out_samples: 0,
+                                    fade_curve: None,
                                 },
                             ],
                         }],
@@ -65,9 +73,10 @@ fn export_build_basic() {
     assert_eq!(layer.elements.len(), 1);
     let element = &layer.elements[0];
     assert_eq!(element.clips.len(), 2);
-    // second clip trimmed since element duration = 48000 and clip would extend to 24000 + 30000 = 54000
+    // The second clip runs past the element's end (24000 + 30000 > 48000): playback cuts it
+    // off there, and the export warns, but keeps its whole length so a fade-out stays put.
     let second = &element.clips[1];
-    assert_eq!(second.length_samples, 24000); // trimmed to fit
+    assert_eq!(second.length_samples, 30000);
     assert!(
         artifact
             .diagnostics
@@ -110,6 +119,11 @@ fn export_survives_the_file_encoding() {
         });
     project.session.banks[0].cues[0].layers[0].pan = Some(-0.5);
     project.session.banks[0].cues[0].layers[0].name = Some("Pads".into());
+    project.session.banks[0].cues[0].layers[0].volume_curve =
+        Some(file_format::project::model::ProjectVolumeCurve::new(
+            "tension",
+            [(0.0, f32::NEG_INFINITY), (2.0, 0.0)],
+        ));
     project.session.banks[0].load_priority = file_format::LoadPriority::Background;
     project.session.master_volume = 0.7;
     project.session.fade_ms = 250;
@@ -119,12 +133,16 @@ fn export_survives_the_file_encoding() {
             default: 0.25,
             min: 0.0,
             max: 2.0,
+            rise: 0.5,
+            fall: 2.0,
         },
         ProjectParameter {
             name: "danger".into(),
             default: -1.0,
             min: -1.0,
             max: 1.0,
+            rise: 0.0,
+            fall: 0.0,
         },
     ];
     let session = build_export(&project, &ExportOptions::default())
@@ -146,15 +164,26 @@ fn export_survives_the_file_encoding() {
         file_format::LoadPriority::Background
     );
     assert_eq!(decoded.cues[0].layers[0].name.as_deref(), Some("Pads"));
+    assert_eq!(
+        decoded.cues[0].layers[0].volume_curve,
+        Some(file_format::export::model::RuntimeVolumeCurve {
+            parameter: "tension".into(),
+            points: vec![(0.0, f32::NEG_INFINITY), (2.0, 0.0)],
+        }),
+        "silence survives the encoding"
+    );
     assert_eq!(element.name.as_deref(), Some("Elem1"));
     let parameters: Vec<_> = decoded
         .parameters
         .iter()
-        .map(|p| (p.name.as_str(), p.default, p.min, p.max))
+        .map(|p| (p.name.as_str(), p.default, p.min, p.max, p.rise, p.fall))
         .collect();
     assert_eq!(
         parameters,
-        [("danger", -1.0, -1.0, 1.0), ("tension", 0.25, 0.0, 2.0)],
+        [
+            ("danger", -1.0, -1.0, 1.0, 0.0, 0.0),
+            ("tension", 0.25, 0.0, 2.0, 0.5, 2.0)
+        ],
         "parameter definitions, by name"
     );
 
@@ -174,14 +203,17 @@ fn export_survives_the_file_encoding() {
     assert_eq!(decoded.assets.len(), 2);
     assert!(decoded.assets.iter().any(|a| a.path == "assets/a.wav"));
 
-    // Files from the previous major version (2.0, without names) are refused clearly.
-    let mut old = bytes.clone();
-    old[4..8].copy_from_slice(&[2, 0, 0, 0]);
-    let error = deserialize_runtime(&old).unwrap_err().to_string();
-    assert!(
-        error.contains("export format 2.0 cannot be read"),
-        "{error}"
-    );
+    // Files from earlier major versions (2.0 without names, 5.0 without parameter speeds)
+    // are refused clearly.
+    for major in [2u8, 5] {
+        let mut old = bytes.clone();
+        old[4..8].copy_from_slice(&[major, 0, 0, 0]);
+        let error = deserialize_runtime(&old).unwrap_err().to_string();
+        assert!(
+            error.contains(&format!("export format {major}.0 cannot be read")),
+            "{error}"
+        );
+    }
     assert!(deserialize_runtime(b"RIFF....WAVE").is_err());
     assert!(deserialize_runtime(&bytes[..bytes.len() / 2]).is_err());
 }
@@ -205,6 +237,7 @@ fn export_converts_positions_to_the_target_rate() {
             weight: None,
             priority: None,
         }],
+        switch: Default::default(),
     });
     let session = build_export(&project, &ExportOptions::default())
         .expect("export")
@@ -215,10 +248,7 @@ fn export_converts_positions_to_the_target_rate() {
     let element = &cue.layers[0].elements[0];
     assert_eq!(element.duration_samples, 96_000);
     assert_eq!(element.clips[1].element_offset_samples, 48_000);
-    assert_eq!(
-        element.clips[1].length_samples, 48_000,
-        "cut at the element end"
-    );
+    assert_eq!(element.clips[1].length_samples, 60_000, "rescaled whole");
     let predicate = &element.params.as_ref().unwrap()["rules"][0]["predicate"];
     assert_eq!(
         (predicate["start"].as_u64(), predicate["end"].as_u64()),

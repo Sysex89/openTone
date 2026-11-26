@@ -19,217 +19,227 @@ Each story says where it comes from (Wwise, FMOD or both) and where openTone sta
 Terms: a *cue* has *layers* (tracks); a layer holds *elements* (spans of the timeline with
 a behavior); an element holds *clips* (placed audio).
 
-## Building the music
+The stories still to do come first, in the order to build them: each stage needs only the
+stages before it. Supported stories follow at the end.
 
-1. **Stems in sync.** As a composer, I want to lay a piece's stems on tracks of one
-   timeline that stay sample-aligned, so that they can be mixed and switched without
-   drifting. *(Both)*
-   **Supported.** Layers of a cue share one timeline; clips are placed in samples.
+## Stage 1: markers, and what waits for them
 
-2. **Intro, then loop the body.** As a composer, I want a cue to play its intro once and
-   then loop its main section, so that the music never goes back to the intro. *(Both)*
-   **Supported.** Set the cue's loop range to start after the intro.
+Transitions, callbacks and conditional loops all need named points in the music to wait for
+or aim at. Markers placed by ear serve music in free time; a tempo map (story 21) can add
+regular points for metred music later.
 
-3. **Loops that hold only while the game says so.** As a composer, I want several loop
-   regions in one cue, each active only while a parameter has certain values (FMOD loop
-   regions with conditions, e.g. Celeste's `progress`), so that a piece can wait in one
-   section and move on to the next one when the player does. *(FMOD)*
-   **Missing.** A cue has a single loop range, which always loops while it is on.
+1. **Marked points in the music.** As a composer, I want to place named markers at the
+   points where the music may change (phrase ends, downbeats I choose by ear), so that
+   transitions and the game can use them without any tempo grid. *(Wwise custom cues;
+   FMOD destination and transition markers)*
+   **Missing.** The editor's snap grid is a fixed number of milliseconds, kept only in
+   the editor.
 
-4. **A different take on each pass.** As a composer, I want each pass through a section to
-   choose its material in order, in rotation or at random, so that a loop does not sound
-   the same every time. *(Both: Wwise playlist containers and random/sequence step tracks;
-   FMOD multi instruments)*
-   **Supported.** Sequential, Round Robin and Random elements; Random never plays the same
-   clip twice in a row.
+2. **Music calls back the game.** As an integrator, I want events when the music reaches
+   a marker, a beat or bar, a loop wrap or the end of a cue, so that gameplay (lights,
+   animation, enemy waves) can follow the music. *(Both: Wwise music callbacks; FMOD
+   marker and beat callbacks)*
+   **Missing.** The runtime reports the playhead position and bank loading only.
 
-5. **Finer control of random choice.** As a composer, I want random choices that avoid the
-   last several picks, can play every clip once before repeating (shuffle), can weight
-   some clips over others, and can remember their history across plays, so that variation
-   feels deliberate. *(Both)*
-   **Missing.** Random avoids only the clip just played, and gives every other clip an
-   equal chance.
+3. **Change at the right moment.** As a composer, I want a change of cue to wait for the
+   next allowed point (immediately, the next marker, the next bar or beat, the end of the
+   loop, the end of the cue), so that switches land musically. *(Both: Wwise transition
+   sync; FMOD quantization)*
+   **Missing.** A change starts as soon as the old cue has faded out.
 
-6. **Material chosen by game state.** As a composer, I want an element to choose its clip
-   from the game's parameters (for example a calm and a tense take), so that the music
-   follows the game. *(Both)*
-   **Partly.** Conditional elements choose by rules on parameters, the pass number, chance
-   and the playhead. A change takes effect at the next audio block as a cut. There is no
-   option to fade, or to wait for the clip's end, the next pass or a marker.
+4. **Choose where the new music starts.** As a composer, I want a transition to enter the
+   new cue at its start, at a named marker, or at the time the old cue had reached (for
+   two versions of one piece), so that the music continues sensibly. *(Both: Wwise
+   destination options; FMOD destination markers)*
+   **Missing.** A new cue always starts from the top.
 
-7. **Intensity layers.** As a composer, I want a parameter to fade tracks in and out along
-   a curve I draw (vertical layering), so that the music thickens as tension rises.
-   *(Both: Wwise RTPC on track volume; FMOD volume automation, as in Celeste's
-   `layer1`..`layer3`)*
-   **Missing.** Track volume is set by hand only. Conditional elements with All Pass
-   rules can switch stems on and off, but they cut instead of fading.
+5. **Jumps within a piece.** As a composer, I want the playhead to jump to a marker when a
+   parameter condition holds, at the next allowed point (FMOD transition markers and
+   regions with quantization, as Hades II does between boss phases), so that one cue can
+   hold a piece's whole form. *(FMOD)*
+   **Missing.**
 
-8. **How fast a parameter moves.** As a composer, I want to set how quickly the music
-   follows a parameter change, with separate speeds up and down (FMOD seek speed), so that
-   a sudden change in the game does not jolt the music. *(FMOD)*
-   **Missing.** A set value takes effect at once.
+6. **Loops that hold only while the game says so.** As a composer, I want several loop
+    regions in one cue, each active only while a parameter has certain values (FMOD loop
+    regions with conditions, e.g. Celeste's `progress`), so that a piece can wait in one
+    section and move on to the next one when the player does. *(FMOD)*
+    **Missing.** A cue has a single loop range, which always loops while it is on.
 
-9. **Rules by pass, chance and position.** As a composer, I want material that plays every
-   few passes, with some probability, or only in part of a section, so that a loop gains
-   occasional events. *(FMOD trigger conditions and probability)*
-   **Supported.** Conditional rules on the pass number (modulo), chance and the playhead
-   range.
+7. **Audition transitions.** As a composer, I want to change parameters and cues while
+    the music plays in the editor, so that I hear transitions as the player will.
+    *(Both)*
+    **Partly.** Parameter sliders change values live, and selecting another cue switches
+    to it, with the limits in stories 3, 4 and 9.
 
-10. **Marked points in the music.** As a composer, I want to place named markers at the
-    points where the music may change (phrase ends, downbeats I choose by ear), so that
-    transitions and the game can use them without any tempo grid. *(Wwise custom cues;
-    FMOD destination and transition markers)*
-    **Missing.** The editor's snap grid is a fixed number of milliseconds, kept only in
-    the editor.
+## Stage 2: more than one piece sounding at once
 
-11. **A tempo map.** As a composer of metred music, I want to give sections a tempo and
-    metre, which may change partway through, so that transitions can wait for the next bar
-    or beat. *(Both: Wwise tempo and time signature per segment; FMOD tempo markers)*
-    **Missing.** In both tools the tempo is only a grid for transitions, and FMOD users
-    set a "wrong" tempo to get the transition points they want. Markers (story 10) serve
-    music in free time.
+Overlapping fades, tails, bridges and stingers all need two pieces to sound together, which
+the one-cue engine cannot do. Stingers also wait for markers (stage 1).
 
-12. **Pickups and tails.** As a composer, I want a section's upbeat to sound before the
-    point where it enters, and its reverb tail to ring on after the point where it is left
-    (Wwise entry and exit cues, pre-entry and post-exit), so that changes do not chop the
-    music. *(Wwise)*
-    **Missing.** A cue change fades the old cue out before the new one starts.
+8. **More than one piece at once.** As an integrator, I want an ambience bed, a music cue
+    and stingers to play together, each controlled separately, so that the score has
+    independent strands. *(Both)*
+    **Missing.** One engine plays one cue.
 
-13. **Clip trims and fades.** As a composer, I want to trim a clip's start and end within
-    its file and give it fade-in and fade-out handles, so that one long file can supply
-    several clips and joins do not click. *(Both)*
-    **Missing.** A clip plays its whole file from its start, at a fixed gain.
-
-14. **Effects.** As a composer, I want filters, EQ and reverb on tracks, some driven by
-    parameters (Celeste's underwater EQ and cave reverb), so that the music reacts to the
-    space the player is in. *(Both)*
-    **Missing.** Tracks have volume, pan, mute and solo.
-
-15. **Reuse without copying.** As a composer, I want to use the same section in several
-    cues and edit it in one place (Wwise segments in several playlists; FMOD referenced
-    events), so that a fix reaches every use. *(Both)*
-    **Partly.** Elements can be copied and pasted across cues, sharing their audio, but the
-    copies are edited separately.
-
-## Moving between pieces
-
-16. **Change at the right moment.** As a composer, I want a change of cue to wait for the
-    next allowed point (immediately, the next marker, the next bar or beat, the end of the
-    loop, the end of the cue), so that switches land musically. *(Both: Wwise transition
-    sync; FMOD quantization)*
-    **Missing.** A change starts as soon as the old cue has faded out.
-
-17. **Choose where the new music starts.** As a composer, I want a transition to enter the
-    new cue at its start, at a named marker, or at the time the old cue had reached (for
-    two versions of one piece), so that the music continues sensibly. *(Both: Wwise
-    destination options; FMOD destination markers)*
-    **Missing.** A new cue always starts from the top.
-
-18. **Overlapping fades.** As a composer, I want to set a transition's fade-out and fade-in
+9. **Overlapping fades.** As a composer, I want to set a transition's fade-out and fade-in
     lengths, curves and offsets, overlapping if I choose, so that one piece can dissolve
     into the next. *(Both)*
     **Partly.** One fade time for the whole session: the old cue fades out, then the new
     one starts. The two never overlap, and the curve cannot be chosen.
 
-19. **Bridges.** As a composer, I want a short bridge to play between two particular cues
-    (Wwise transition segments; FMOD transition timelines), so that unrelated keys and
-    tempi meet smoothly. *(Both)*
-    **Missing.**
+10. **Pickups and tails.** As a composer, I want a section's upbeat to sound before the
+    point where it enters, and its reverb tail to ring on after the point where it is left
+    (Wwise entry and exit cues, pre-entry and post-exit), so that changes do not chop the
+    music. *(Wwise)*
+    **Missing.** A cue change fades the old cue out before the new one starts.
 
-20. **Rules per pair.** As a composer, I want transition settings for each from-and-to pair
-    of cues, with defaults for any pair, so that combat-to-explore can differ from
-    explore-to-combat. *(Wwise transition matrix)*
-    **Missing.**
-
-21. **Jumps within a piece.** As a composer, I want the playhead to jump to a marker when a
-    parameter condition holds, at the next allowed point (FMOD transition markers and
-    regions with quantization, as Hades II does between boss phases), so that one cue can
-    hold a piece's whole form. *(FMOD)*
-    **Missing.**
-
-22. **Audition transitions.** As a composer, I want to change parameters and cues while
-    the music plays in the editor, so that I hear transitions as the player will.
-    *(Both)*
-    **Partly.** Parameter sliders change values live, and selecting another cue switches
-    to it, with the limits in stories 16–18.
-
-## Stingers and one-shots
-
-23. **Stingers in time.** As an integrator, I want to play a short musical phrase over the
+11. **Stingers in time.** As an integrator, I want to play a short musical phrase over the
     music when something happens, starting on the next marker, beat or bar, so that
     events are scored without interrupting the music. *(Both: Wwise stingers; FMOD
     event-triggered instruments)*
     **Missing.** The runtime plays one cue at a time. The editor's asset preview plays a
     sound over the cue, but games cannot use it.
 
-24. **Stinger variations and spacing.** As a composer, I want a stinger to choose among
+12. **Stinger variations and spacing.** As a composer, I want a stinger to choose among
     variations and not to play again within a set time, so that frequent events do not
     repeat the same phrase. *(Wwise)*
     **Missing.**
 
-## Game integration
+13. **Bridges.** As a composer, I want a short bridge to play between two particular cues
+    (Wwise transition segments; FMOD transition timelines), so that unrelated keys and
+    tempi meet smoothly. *(Both)*
+    **Missing.**
 
-25. **Play an export.** As an integrator, I want to load an export and play a cue by its
-    bank and cue names, so that music can be wired up without the editor. *(Both)*
-    **Supported.** `runtime::load_export`, `export.cue`, `replace_session`.
+14. **Rules per pair.** As a composer, I want transition settings for each from-and-to pair
+    of cues, with defaults for any pair, so that combat-to-explore can differ from
+    explore-to-combat. *(Wwise transition matrix)*
+    **Missing.**
 
-26. **Named parameters.** As an integrator, I want to set parameters by name, kept in the
-    ranges and starting at the defaults the composer chose, so that the game and the music
-    agree on what values mean. *(Both)*
-    **Supported.** `set_parameter`, `ResetParameter`; definitions come with the export.
+## Stage 3: the game's side
 
-27. **Named states.** As an integrator, I want to set a named state ("explore", "combat")
+With transitions in place, the game can hand musical decisions to the composer.
+
+15. **Named states.** As an integrator, I want to set a named state ("explore", "combat")
     and let the composer decide which cue each state plays and how it moves there (Wwise
     states and switches; FMOD labelled parameters), so that game code never names cues.
     *(Both)*
     **Partly.** The game can select cues directly (`SelectCue`) or set numbers that rules
     read. Parameters have no labelled values, and nothing maps a state to a cue.
 
-28. **Memory by level.** As an integrator, I want to load a level's music ahead of time and
-    free it afterwards, and be told when it is ready, so that music fits in memory without
-    gaps. *(Both)*
-    **Supported.** Bank load priorities, `LoadBank`, `UnloadBank`, `UIEvent::BankLoaded`.
-
-29. **Music calls back the game.** As an integrator, I want events when the music reaches
-    a marker, a beat or bar, a loop wrap or the end of a cue, so that gameplay (lights,
-    animation, enemy waves) can follow the music. *(Both: Wwise music callbacks; FMOD
-    marker and beat callbacks)*
-    **Missing.** The runtime reports the playhead position and bank loading only.
-
-30. **What is playing.** As an integrator, I want to read the playhead and which material
+16. **What is playing.** As an integrator, I want to read the playhead and which material
     each element has chosen, so that the game can react to the music's state. *(Both)*
     **Partly.** `UIEvent::UpdatePlayhead` and `element_activity` exist, but elements are
     found by ID, and the export gives no way to look them up by name.
 
-31. **Transport with fades.** As an integrator, I want to play, pause, resume, stop and
-    seek, with fades, so that menus and cutscenes can halt the music cleanly. *(Both)*
-    **Supported.** Play, Pause, Stop and Seek, with the session's fade time.
-
-32. **More than one piece at once.** As an integrator, I want an ambience bed, a music cue
-    and stingers to play together, each controlled separately, so that the score has
-    independent strands. *(Both)*
-    **Missing.** One engine plays one cue.
-
-33. **Ducking.** As an integrator, I want the music to dip under dialogue and recover
+17. **Ducking.** As an integrator, I want the music to dip under dialogue and recover
     afterwards (Wwise ducking; FMOD snapshots), so that speech stays clear. *(Both)*
     **Partly.** The game can set the master volume, which glides there, but nothing ducks
     by itself.
 
-34. **Debug a running game.** As a composer, I want to connect the editor to the running
+18. **Debug a running game.** As a composer, I want to connect the editor to the running
     game and see the cue, playhead, parameter values and rule choices live (Wwise
     profiler; FMOD live update), so that I can find why the music did something.
     *(Both)*
     **Partly.** In the editor, rules show whether they hold for the current parameter
     values, and elements show their live choice; the editor cannot watch a running game.
 
-## Order of the gaps
+## Stage 4: refinements
 
-Most of the stories marked Missing depend on two pieces of groundwork:
+Each stands alone; take them as projects ask for them.
 
-- **Markers** (story 10). Transitions (16, 17, 21), stingers (23), callbacks (29) and
-  conditional loops (3) all need named points in the music to wait for or aim at. Markers
-  placed by ear serve music in free time; a tempo map (11) can add regular points for
-  metred music.
-- **More than one voice of music at once** (32). Overlapping fades (18), pickups and tails
-  (12), bridges (19) and stingers (23) all need two pieces to sound together, which the
-  one-cue engine cannot do.
+19. **Finer control of random choice.** As a composer, I want random choices that avoid
+    the last several picks, can play every clip once before repeating (shuffle), can
+    weight some clips over others, and can remember their history across plays, so that
+    variation feels deliberate. *(Both)*
+    **Missing.** Random avoids only the clip just played, and gives every other clip an
+    equal chance.
+
+20. **Reuse without copying.** As a composer, I want to use the same section in several
+    cues and edit it in one place (Wwise segments in several playlists; FMOD referenced
+    events), so that a fix reaches every use. *(Both)*
+    **Partly.** Elements can be copied and pasted across cues, sharing their audio, but the
+    copies are edited separately.
+
+21. **A tempo map.** As a composer of metred music, I want to give sections a tempo and
+    metre, which may change partway through, so that transitions can wait for the next bar
+    or beat. *(Both: Wwise tempo and time signature per segment; FMOD tempo markers)*
+    **Missing.** In both tools the tempo is only a grid for transitions, and FMOD users
+    set a "wrong" tempo to get the transition points they want. Markers (story 1) serve
+    music in free time.
+
+22. **Effects.** As a composer, I want filters, EQ and reverb on tracks, some driven by
+    parameters (Celeste's underwater EQ and cave reverb), so that the music reacts to the
+    space the player is in. *(Both)*
+    **Missing.** Tracks have volume, pan, mute and solo.
+
+## Supported
+
+23. **Material chosen by game state.** As a composer, I want an element to choose its
+    clip from the game's parameters (for example a calm and a tense take), so that the music
+    follows the game. *(Both)*
+    **Supported.** Conditional elements choose by rules on parameters, the pass number,
+    chance and the playhead. When the choice changes partway through a pass it crossfades
+    (20 ms unless the element sets another length, linear or equal power), or the element
+    reads parameters only as each pass starts, so a change is heard at the next pass.
+    Waiting for a marker needs markers (story 1).
+
+24. **Intensity layers.** As a composer, I want a parameter to fade tracks in and out along
+    a curve I draw (vertical layering), so that the music thickens as tension rises.
+    *(Both: Wwise RTPC on track volume; FMOD volume automation, as in Celeste's
+    `layer1`..`layer3`)*
+    **Supported.** A track's volume follows a parameter along a curve of points, joined
+    evenly in decibels, drawn in the inspector once the track is selected by its header.
+    The curve's gain applies on top of the track's volume.
+
+25. **How fast a parameter moves.** As a composer, I want to set how quickly the music
+    follows a parameter change, with separate speeds up and down (FMOD seek speed), so that
+    a sudden change in the game does not jolt the music. *(FMOD)*
+    **Supported.** A parameter's definition sets speeds up and down, in units per second
+    (0: at once). A game can still jump to a value with `set_parameter_now`.
+
+26. **Clip trims and fades.** As a composer, I want to trim a clip's start and end within
+    its file and give it fade-in and fade-out handles, so that one long file can supply
+    several clips and joins do not click. *(Both)*
+    **Supported.** Dragging a clip's edges trims it within its file; dragging the handles at
+    its top corners sets its fades, linear or equal power. The inspector takes the same
+    values in seconds.
+
+27. **Stems in sync.** As a composer, I want to lay a piece's stems on tracks of one
+    timeline that stay sample-aligned, so that they can be mixed and switched without
+    drifting. *(Both)*
+    **Supported.** Layers of a cue share one timeline; clips are placed in samples.
+
+28. **Intro, then loop the body.** As a composer, I want a cue to play its intro once and
+    then loop its main section, so that the music never goes back to the intro. *(Both)*
+    **Supported.** Set the cue's loop range to start after the intro.
+
+29. **A different take on each pass.** As a composer, I want each pass through a section to
+    choose its material in order, in rotation or at random, so that a loop does not sound
+    the same every time. *(Both: Wwise playlist containers and random/sequence step tracks;
+    FMOD multi instruments)*
+    **Supported.** Sequential, Round Robin and Random elements; Random never plays the same
+    clip twice in a row.
+
+30. **Rules by pass, chance and position.** As a composer, I want material that plays every
+    few passes, with some probability, or only in part of a section, so that a loop gains
+    occasional events. *(FMOD trigger conditions and probability)*
+    **Supported.** Conditional rules on the pass number (modulo), chance and the playhead
+    range.
+
+31. **Play an export.** As an integrator, I want to load an export and play a cue by its
+    bank and cue names, so that music can be wired up without the editor. *(Both)*
+    **Supported.** `runtime::load_export`, `export.cue`, `replace_session`.
+
+32. **Named parameters.** As an integrator, I want to set parameters by name, kept in the
+    ranges and starting at the defaults the composer chose, so that the game and the music
+    agree on what values mean. *(Both)*
+    **Supported.** `set_parameter`, `ResetParameter`; definitions come with the export.
+
+33. **Memory by level.** As an integrator, I want to load a level's music ahead of time and
+    free it afterwards, and be told when it is ready, so that music fits in memory without
+    gaps. *(Both)*
+    **Supported.** Bank load priorities, `LoadBank`, `UnloadBank`, `UIEvent::BankLoaded`.
+
+34. **Transport with fades.** As an integrator, I want to play, pause, resume, stop and
+    seek, with fades, so that menus and cutscenes can halt the music cleanly. *(Both)*
+    **Supported.** Play, Pause, Stop and Seek, with the session's fade time.

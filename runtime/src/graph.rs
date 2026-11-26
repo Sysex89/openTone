@@ -13,6 +13,7 @@ use std::sync::Arc;
 use crate::assets::AudioData;
 use crate::element::element::{CompiledConditional, CompiledPredicate, ConditionalStrategy};
 use crate::element::{CrossfadeCurve, Element, ElementType};
+use crate::layer::curve::gain_at;
 use crate::{BankId, Cue, CueId};
 
 /// Most clips an element can play at once (Conditional Weighted/AllPass).
@@ -49,14 +50,89 @@ pub struct CueGraph {
     element_index: Box<[(u64, usize)]>,
     /// `(layer id, index)` sorted by id.
     layer_index: Box<[(u64, usize)]>,
-    /// `(parameter id, value)` for each engine parameter the cue's conditional rules read.
-    params: Box<[(u32, f32)]>,
+    /// Each engine parameter the cue reads, with the value it reads now.
+    params: Box<[ParamSlot]>,
+    /// The parameter values rules read for the current pass, for elements that hear
+    /// parameter changes at the next pass: one per rule (see `ElementNode::latch`).
+    latched: Box<[f32]>,
 }
 
+/// An engine parameter as a graph reads it: the value set, and the value read now, which
+/// glides towards it at the parameter's speeds.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ParamSlot {
+    pub(crate) id: u32,
+    /// The value set (kept in the parameter's range), or its default.
+    pub(crate) target: f32,
+    /// The value rules read now.
+    pub(crate) value: f32,
+    /// Units per second towards a higher target (0: at once).
+    pub(crate) rise: f32,
+    /// Units per second towards a lower target (0: at once).
+    pub(crate) fall: f32,
+}
+
+impl ParamSlot {
+    /// Parameter `id`, at `value` and followed at once.
+    pub(crate) fn new(id: u32, value: f32) -> Self {
+        Self {
+            id,
+            target: value,
+            value,
+            rise: 0.0,
+            fall: 0.0,
+        }
+    }
+
+    /// The same, followed at these speeds (see [`crate::ParameterDef::rise`]).
+    pub(crate) fn with_speed(self, rise: f32, fall: f32) -> Self {
+        Self { rise, fall, ..self }
+    }
+
+    /// Move the value read towards the target, as `seconds` pass.
+    fn glide(&mut self, seconds: f32) {
+        let distance = self.target - self.value;
+        let speed = if distance > 0.0 { self.rise } else { self.fall };
+        let step = speed * seconds;
+        self.value = if speed <= 0.0 || distance.abs() <= step {
+            self.target
+        } else {
+            self.value + step.copysign(distance)
+        };
+    }
+}
+
+/// Receives `(parameter id, value read now, still moving)` as a parameter glides.
+pub(crate) type ParamReport<'a> = &'a mut dyn FnMut(u32, f32, bool);
+
 struct LayerNode {
-    /// Gains to glide towards (zero when muted or soloed out).
-    target: [f32; 2],
+    /// Gains from the layer's volume and pan (zero when muted or soloed out).
+    base: [f32; 2],
+    /// The parameter its volume follows and the curve, if it follows one.
+    curve: Option<LayerCurve>,
     elements: Span,
+}
+
+/// A layer's volume following a parameter.
+struct LayerCurve {
+    /// Index of the parameter in `CueGraph::params`.
+    param: usize,
+    /// (parameter value, gain in decibels), sorted by value.
+    points: Box<[(f32, f32)]>,
+}
+
+impl LayerNode {
+    /// Gains to glide towards, with the parameters at `params`.
+    fn target(&self, params: &[ParamSlot]) -> [f32; 2] {
+        match &self.curve {
+            Some(curve) => {
+                let value = params.get(curve.param).map_or(0.0, |p| p.value);
+                let gain = gain_at(&curve.points, value);
+                [self.base[0] * gain, self.base[1] * gain]
+            }
+            None => self.base,
+        }
+    }
 }
 
 struct ElementNode {
@@ -70,6 +146,13 @@ struct ElementNode {
     /// (`NO_PARAM` for rules that read none).
     rule_params: Box<[usize]>,
     curve: CrossfadeCurve,
+    /// Length of the crossfade when a Conditional element's choice changes within a pass,
+    /// in frames (0 cuts).
+    switch_len: u64,
+    switch_curve: CrossfadeCurve,
+    /// The element's slots in `CueGraph::latched`, one per rule, if it reads parameters as
+    /// each pass starts; empty otherwise.
+    latch: Span,
 }
 
 const NO_PARAM: usize = usize::MAX;
@@ -79,9 +162,17 @@ struct ClipNode {
     start: u64,
     /// Timeline end (exclusive), cut off at the element's end.
     end: u64,
+    /// Frame of the audio played at `start`.
+    src_offset: u64,
     /// `None` while the clip's bank is unloaded: the clip is silent.
     data: Option<Arc<AudioData>>,
     gain: f32,
+    /// Fade-in and fade-out lengths, in frames, and where the fade-out starts on the
+    /// timeline (measured from the clip's own end, wherever the element cuts it off).
+    fade_in: u64,
+    fade_out: u64,
+    fade_out_start: u64,
+    fade_curve: CrossfadeCurve,
 }
 
 #[derive(Clone, Copy)]
@@ -105,29 +196,37 @@ impl CueGraph {
         key: (BankId, CueId),
         cue: &Cue,
         seed: u64,
-        resolve: &mut dyn FnMut(&str) -> (u32, f32),
+        resolve: &mut dyn FnMut(&str) -> ParamSlot,
     ) -> Box<Self> {
         let any_solo = cue.layers.iter().any(|l| l.solo);
         let mut layers = Vec::with_capacity(cue.layers.len());
         let mut elements = Vec::new();
         let mut clips = Vec::new();
         let mut params = Vec::new();
+        let mut latched = 0;
         for layer in &cue.layers {
             let first = elements.len();
             for element in &layer.elements {
                 elements.push(ElementNode::build(
                     element,
+                    cue.sample_rate,
                     &mut clips,
                     &mut params,
+                    &mut latched,
                     resolve,
                 ));
             }
+            let curve = layer.volume_curve.as_ref().map(|curve| LayerCurve {
+                param: param_slot(&mut params, resolve, &curve.parameter),
+                points: curve.points().into(),
+            });
             layers.push(LayerNode {
-                target: if layer.is_audible(any_solo) {
+                base: if layer.is_audible(any_solo) {
                     layer.gains()
                 } else {
                     [0.0; 2]
                 },
+                curve,
                 elements: Span {
                     first,
                     len: elements.len() - first,
@@ -156,29 +255,69 @@ impl CueGraph {
                 .iter()
                 .map(|e| ElementState::new(mix(seed as u32, (seed >> 32) as u32, e.id as u32)))
                 .collect(),
-            layer_gains: layers.iter().map(|l| l.target).collect(),
+            layer_gains: layers.iter().map(|l| l.target(&params)).collect(),
             layers: layers.into(),
             elements: elements.into(),
             clips: clips.into(),
             element_index: element_index.into(),
             layer_index: layer_index.into(),
             params: params.into(),
+            latched: vec![0.0; latched].into(),
         })
     }
 
-    /// Set the value of engine parameter `id`, if this cue reads it.
-    pub(crate) fn set_param(&mut self, id: u32, value: f32) {
-        if let Some(slot) = self.params.iter_mut().find(|p| p.0 == id) {
-            slot.1 = value;
+    /// Set the value of engine parameter `id`, if this cue reads it. The value read glides
+    /// there at the parameter's speeds, or jumps there if `immediate` (reported if it was
+    /// on its way somewhere).
+    pub(crate) fn set_param(&mut self, id: u32, value: f32, immediate: bool, report: ParamReport) {
+        if let Some(slot) = self.params.iter_mut().find(|p| p.id == id) {
+            slot.target = value;
+            if immediate && slot.value != value {
+                slot.value = value;
+                report(id, value, false);
+            }
+        }
+    }
+
+    /// Let `frames` frames pass for the parameters: each moves towards its target at its
+    /// speed. Reports every value that moved.
+    pub(crate) fn glide(&mut self, frames: usize, sample_rate: u32, report: ParamReport) {
+        let seconds = frames as f32 / sample_rate.max(1) as f32;
+        for slot in self.params.iter_mut().filter(|p| p.value != p.target) {
+            slot.glide(seconds);
+            report(slot.id, slot.value, slot.value != slot.target);
+        }
+    }
+
+    /// Bring every gliding parameter to its target at once, reporting each.
+    pub(crate) fn settle_params(&mut self, report: ParamReport) {
+        for slot in self.params.iter_mut().filter(|p| p.value != p.target) {
+            slot.value = slot.target;
+            report(slot.id, slot.value, false);
         }
     }
 
     /// Continue playback where `old` (an earlier graph of the same cue) left off: copy the
-    /// playback state of every element and layer that still exists.
+    /// playback state of every element and layer that still exists, and the value each
+    /// parameter has reached.
     pub(crate) fn adopt_state(&mut self, old: &CueGraph) {
+        for slot in self.params.iter_mut() {
+            if let Some(was) = old.params.iter().find(|p| p.id == slot.id) {
+                slot.value = was.value;
+            }
+        }
         for &(id, i) in self.element_index.iter() {
             if let Ok(j) = old.element_index.binary_search_by_key(&id, |e| e.0) {
-                self.element_states[i] = old.element_states[old.element_index[j].1];
+                let j = old.element_index[j].1;
+                self.element_states[i] = old.element_states[j];
+                // The values read for this pass carry over while the rules do; rules
+                // changed midway read the parameters as they are now.
+                let (new, was) = (self.elements[i].latch, old.elements[j].latch);
+                if new.len == was.len {
+                    self.latched[new.range()].copy_from_slice(&old.latched[was.range()]);
+                } else {
+                    self.elements[i].latch_params(&self.params, &mut self.latched);
+                }
             }
         }
         for &(id, i) in self.layer_index.iter() {
@@ -188,8 +327,10 @@ impl CueGraph {
         }
     }
 
-    /// Back to the start: every element forgets its passes, gains jump to their targets.
+    /// Back to the start: every element forgets its passes, gains and parameters jump to
+    /// their targets.
     pub(crate) fn reset(&mut self) {
+        self.settle_params(&mut |_, _, _| {});
         self.element_states.iter_mut().for_each(ElementState::reset);
         self.settle_gains();
     }
@@ -197,7 +338,7 @@ impl CueGraph {
     /// Jump layer gains to their targets. Gains only need to glide while audio is playing.
     pub(crate) fn settle_gains(&mut self) {
         for (gain, layer) in self.layer_gains.iter_mut().zip(self.layers.iter()) {
-            *gain = layer.target;
+            *gain = layer.target(&self.params);
         }
     }
 
@@ -220,12 +361,13 @@ impl CueGraph {
             elements,
             element_states,
             params,
+            latched,
             ..
         } = self;
         for (state, node) in element_states.iter_mut().zip(elements.iter()) {
             state.pass_active = false;
             if node.contains(playhead) {
-                let selection = state.select(node, playhead, params);
+                let selection = state.select(node, playhead, params, latched);
                 state.show(node, &selection, playhead, report);
             }
         }
@@ -238,11 +380,14 @@ impl CueGraph {
             elements,
             element_states,
             params,
+            latched,
             ..
         } = self;
         for (state, node) in element_states.iter_mut().zip(elements.iter()) {
             state.reset_to_position(node, position);
-            let selection = state.select(node, position, params);
+            // A jump: what was read for the pass no longer holds.
+            node.latch_params(params, latched);
+            let selection = state.select(node, position, params, latched);
             state.show(node, &selection, position, report);
         }
     }
@@ -278,12 +423,14 @@ impl CueGraph {
             element_states,
             layer_gains,
             params,
+            latched,
             ..
         } = self;
         for (layer, gain) in layers.iter().zip(layer_gains.iter_mut()) {
             // A layer that is silent and staying silent still advances its elements' passes,
             // so behaviors keep their place, but renders nothing.
-            let silent = *gain == [0.0; 2] && layer.target == [0.0; 2];
+            let target = layer.target(params);
+            let silent = *gain == [0.0; 2] && target == [0.0; 2];
             if !silent {
                 bus.fill(0.0);
             }
@@ -296,7 +443,7 @@ impl CueGraph {
                 } else {
                     start.max(node.start)
                 };
-                let selection = element_states[i].select(node, eval_at, params);
+                let selection = element_states[i].select(node, eval_at, params, latched);
                 element_states[i].show(node, &selection, eval_at, report);
                 if silent {
                     continue;
@@ -317,13 +464,37 @@ impl CueGraph {
                             clip.render(start, bus, |pos| node.crossfade_weight(k, n, pos));
                         }
                     }
+                    Selection::Switch(switch) => {
+                        for k in switch.clips() {
+                            if let Some(clip) = element_clips.get(k) {
+                                clip.render(start, bus, |pos| switch.weight(k, pos));
+                            }
+                        }
+                    }
                 }
             }
             if !silent {
-                mix_layer(out, bus, gain, layer.target, smoothing);
+                mix_layer(out, bus, gain, target, smoothing);
             }
         }
     }
+}
+
+/// Index in `params` of the parameter `name`, adding it (as `resolve` gives it) if it is not
+/// there yet.
+fn param_slot(
+    params: &mut Vec<ParamSlot>,
+    resolve: &mut dyn FnMut(&str) -> ParamSlot,
+    name: &str,
+) -> usize {
+    let slot = resolve(name);
+    params
+        .iter()
+        .position(|p| p.id == slot.id)
+        .unwrap_or_else(|| {
+            params.push(slot);
+            params.len() - 1
+        })
 }
 
 /// How far a smoothed gain moves towards its target each frame at `sample_rate`.
@@ -363,11 +534,15 @@ fn mix_layer(out: &mut [f32], bus: &[f32], gain: &mut [f32; 2], target: [f32; 2]
 }
 
 impl ElementNode {
+    /// Compile `element` (positions at `sample_rate`), adding its clips to `clips`, the
+    /// parameters it reads to `params`, and the latched values it needs to `latched`.
     fn build(
         element: &Element,
+        sample_rate: u32,
         clips: &mut Vec<ClipNode>,
-        params: &mut Vec<(u32, f32)>,
-        resolve: &mut dyn FnMut(&str) -> (u32, f32),
+        params: &mut Vec<ParamSlot>,
+        latched: &mut usize,
+        resolve: &mut dyn FnMut(&str) -> ParamSlot,
     ) -> Self {
         let first = clips.len();
         let end = element.end_samples();
@@ -375,11 +550,24 @@ impl ElementNode {
             let start = element
                 .start_time_samples
                 .saturating_add(clip.element_offset_samples);
+            // Never past the end of the audio, whatever the trim says.
+            let src_offset = clip.source_offset_samples();
+            let available = clip
+                .data
+                .as_ref()
+                .map_or(u64::MAX, |d| (d.frames() as u64).saturating_sub(src_offset));
+            let length = clip.len_samples().min(available);
+            let clip_end = start.saturating_add(length);
             clips.push(ClipNode {
                 start,
-                end: start.saturating_add(clip.len_samples()).min(end),
+                end: clip_end.min(end),
+                src_offset,
                 data: clip.data.clone(),
                 gain: clip.gain,
+                fade_in: clip.fade_in_samples(),
+                fade_out: clip.fade_out_samples(),
+                fade_out_start: clip_end.saturating_sub(clip.fade_out_samples()),
+                fade_curve: clip.fade_curve,
             });
         }
         let rule_params = element
@@ -387,16 +575,20 @@ impl ElementNode {
             .iter()
             .flat_map(|c| c.rules.iter())
             .map(|rule| match &rule.predicate {
-                CompiledPredicate::ExternalParamCmp { key, .. } => {
-                    let (id, value) = resolve(key);
-                    params.iter().position(|p| p.0 == id).unwrap_or_else(|| {
-                        params.push((id, value));
-                        params.len() - 1
-                    })
-                }
+                CompiledPredicate::ExternalParamCmp { key, .. } => param_slot(params, resolve, key),
                 _ => NO_PARAM,
             })
-            .collect();
+            .collect::<Box<[usize]>>();
+        let switch = element.conditional().map(|c| c.switch).unwrap_or_default();
+        let latch = Span {
+            first: *latched,
+            len: if switch.at_next_pass {
+                rule_params.len()
+            } else {
+                0
+            },
+        };
+        *latched += latch.len;
         Self {
             id: element.id,
             kind: element.element_type,
@@ -409,6 +601,18 @@ impl ElementNode {
             conditional: element.conditional().cloned(),
             rule_params,
             curve: element.crossfade_curve(),
+            switch_len: switch.fade_ms as u64 * sample_rate as u64 / 1000,
+            switch_curve: switch.curve,
+            latch,
+        }
+    }
+
+    /// Record the values the element's rules read for this pass, if it reads parameters as
+    /// each pass starts.
+    fn latch_params(&self, params: &[ParamSlot], latched: &mut [f32]) {
+        let slots = &mut latched[self.latch.range()];
+        for (slot, &param) in slots.iter_mut().zip(self.rule_params.iter()) {
+            *slot = params.get(param).map_or(0.0, |p| p.value);
         }
     }
 
@@ -431,14 +635,25 @@ impl ElementNode {
         } else {
             0.0
         } as f32;
-        match self.curve {
-            CrossfadeCurve::Linear => linear,
-            CrossfadeCurve::EqualPower => (linear * std::f32::consts::FRAC_PI_2).sin(),
-        }
+        self.curve.gain(linear)
     }
 }
 
 impl ClipNode {
+    /// Gain of the clip's own fades at timeline position `pos` (1 outside them).
+    fn fade_gain(&self, pos: u64) -> f32 {
+        let mut gain = 1.0;
+        if pos < self.start + self.fade_in {
+            let t = (pos - self.start) as f32 / self.fade_in as f32;
+            gain *= self.fade_curve.gain(t);
+        }
+        if pos >= self.fade_out_start && self.fade_out > 0 {
+            let left = (self.fade_out_start + self.fade_out).saturating_sub(pos);
+            gain *= self.fade_curve.gain(left as f32 / self.fade_out as f32);
+        }
+        gain
+    }
+
     /// Add the part of this clip inside `[start, start + bus frames)` to `bus`, scaled by the
     /// clip gain and `weight(timeline position)`.
     fn render(&self, start: u64, bus: &mut [f32], weight: impl Fn(u64) -> f32) {
@@ -448,7 +663,7 @@ impl ClipNode {
         if from >= to {
             return;
         }
-        let src = (from - self.start) as usize;
+        let src = (from - self.start + self.src_offset) as usize;
         let n = (to - from) as usize;
         let dst = (from - start) as usize;
         let Some(data) = &self.data else {
@@ -457,8 +672,14 @@ impl ClipNode {
         let left = &data.output_channel(0)[src..src + n];
         let right = &data.output_channel(1)[src..src + n];
         let out = &mut bus[dst * 2..(dst + n) * 2];
+        // Only stretches inside a fade pay for working out its gain.
+        let fading = from < self.start + self.fade_in || to > self.fade_out_start;
         for (i, frame) in out.as_chunks_mut::<2>().0.iter_mut().enumerate() {
-            let g = self.gain * weight(from + i as u64);
+            let pos = from + i as u64;
+            let mut g = self.gain * weight(pos);
+            if fading {
+                g *= self.fade_gain(pos);
+            }
             frame[0] += left[i] * g;
             frame[1] += right[i] * g;
         }
@@ -472,8 +693,51 @@ enum Selection {
     Clips(ActiveMix),
     /// Every clip, weighted by position (Crossfade).
     Crossfade,
+    /// Moving from one choice to another (Conditional).
+    Switch(SwitchFade),
 }
 
+/// A Conditional element crossfading from what it chose to what it chooses now.
+#[derive(Clone, Copy, Debug)]
+struct SwitchFade {
+    from: ActiveMix,
+    to: ActiveMix,
+    /// Timeline position where the fade starts, and its length in frames.
+    start: u64,
+    len: u64,
+    curve: CrossfadeCurve,
+}
+
+impl SwitchFade {
+    /// Every clip either choice plays, once each.
+    fn clips(&self) -> impl Iterator<Item = usize> + '_ {
+        let to = self.to.entries[..self.to.len].iter().map(|e| e.0);
+        let from = self.from.entries[..self.from.len]
+            .iter()
+            .map(|e| e.0)
+            .filter(|&k| self.to.weight_of(k).is_none());
+        to.chain(from)
+    }
+
+    /// Weight of clip `k` at timeline position `pos`. A clip in both choices moves straight
+    /// from one weight to the other (it is the same sound, so the curve does not apply);
+    /// the others fade in or out along the curve.
+    fn weight(&self, k: usize, pos: u64) -> f32 {
+        let t = (pos.saturating_sub(self.start) as f32 / self.len.max(1) as f32).min(1.0);
+        match (self.from.weight_of(k), self.to.weight_of(k)) {
+            (Some(a), Some(b)) => a + (b - a) * t,
+            (None, Some(b)) => b * self.curve.gain(t),
+            (Some(a), None) => a * self.curve.gain(1.0 - t),
+            (None, None) => 0.0,
+        }
+    }
+
+    fn done(&self, pos: u64) -> bool {
+        pos < self.start || pos >= self.start.saturating_add(self.len)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct ActiveMix {
     entries: [(usize, f32); MAX_ACTIVE_CLIPS],
     len: usize,
@@ -501,6 +765,14 @@ impl ActiveMix {
         self.len += 1;
         true
     }
+
+    /// The weight clip `k` plays at, if it plays.
+    fn weight_of(&self, k: usize) -> Option<f32> {
+        self.entries[..self.len]
+            .iter()
+            .find(|e| e.0 == k)
+            .map(|e| e.1)
+    }
 }
 
 /// An element's playback state: where it is in its behavior.
@@ -523,6 +795,19 @@ pub(crate) struct ElementState {
     /// choice is a hash of this, the pass number and what is being chosen, so it holds for a
     /// whole pass. Changes on every reset, so no two plays make the same choices.
     rng: u32,
+    /// What a Conditional element plays in this pass, and the fade to it if one is under
+    /// way.
+    chosen: ActiveMix,
+    fade: Option<SwitchFade>,
+}
+
+/// Where the playhead is relative to an element's pass.
+#[derive(PartialEq)]
+enum Pass {
+    Outside,
+    /// It has just entered: a new pass starts.
+    Started,
+    Continues,
 }
 
 /// Hash three values into a well-mixed 32-bit number.
@@ -544,6 +829,8 @@ impl ElementState {
             has_played: false,
             shown: ElementActivity { pass: 0, clips: 0 },
             rng: seed,
+            chosen: ActiveMix::empty(),
+            fade: None,
         }
     }
 
@@ -563,21 +850,22 @@ impl ElementState {
         }
     }
 
-    /// Track entering/leaving the element. Returns whether `playhead` is inside it.
-    fn update_pass(&mut self, node: &ElementNode, playhead: u64) -> bool {
+    /// Track entering/leaving the element.
+    fn update_pass(&mut self, node: &ElementNode, playhead: u64) -> Pass {
         if !node.contains(playhead) {
             self.pass_active = false;
-            return false;
+            return Pass::Outside;
         }
-        if !self.pass_active {
-            self.pass_active = true;
-            if self.has_played {
-                self.loop_count = self.loop_count.wrapping_add(1);
-                self.advance(node);
-            }
-            self.has_played = true;
+        if self.pass_active {
+            return Pass::Continues;
         }
-        true
+        self.pass_active = true;
+        if self.has_played {
+            self.loop_count = self.loop_count.wrapping_add(1);
+            self.advance(node);
+        }
+        self.has_played = true;
+        Pass::Started
     }
 
     /// Move to the next clip at the start of a new pass.
@@ -630,6 +918,11 @@ impl ElementState {
                     .filter(|&k| node.crossfade_weight(k, n, position) > 1e-3)
                     .fold(0, |bits, k| bits | bit(k))
             }
+            // What it is moving to.
+            Selection::Switch(fade) => fade.to.entries[..fade.to.len]
+                .iter()
+                .filter(|(_, weight)| *weight > 0.0)
+                .fold(0, |bits, &(index, _)| bits | bit(index)),
         };
         let now = ElementActivity {
             pass: if self.has_played {
@@ -645,38 +938,100 @@ impl ElementState {
         }
     }
 
-    fn select(&mut self, node: &ElementNode, playhead: u64, params: &[(u32, f32)]) -> Selection {
+    /// What the element plays at `playhead`. `latched` is the graph's whole latched-value
+    /// store; the element reads and writes its own slots.
+    fn select(
+        &mut self,
+        node: &ElementNode,
+        playhead: u64,
+        params: &[ParamSlot],
+        latched: &mut [f32],
+    ) -> Selection {
         let n = node.clips.len;
-        if n == 0 || !self.update_pass(node, playhead) {
+        let pass = if n == 0 {
+            Pass::Outside
+        } else {
+            self.update_pass(node, playhead)
+        };
+        if pass == Pass::Outside {
+            self.fade = None;
             return Selection::Silent;
         }
         match node.kind {
             ElementType::Crossfade if n >= 2 => Selection::Crossfade,
-            ElementType::Conditional => Selection::Clips(
-                self.evaluate_conditional(node, playhead, params)
-                    .unwrap_or_else(|| ActiveMix::single(0)),
-            ),
+            ElementType::Conditional => {
+                if pass == Pass::Started {
+                    node.latch_params(params, latched);
+                }
+                let now = self
+                    .evaluate_conditional(node, playhead, params, &latched[node.latch.range()])
+                    .unwrap_or_else(|| ActiveMix::single(0));
+                self.switch_to(node, now, playhead, pass == Pass::Started)
+            }
             _ => Selection::Clips(ActiveMix::single(self.current_index.min(n - 1))),
         }
     }
 
+    /// Play `now`, which the rules choose at `playhead`: at once at the start of a pass (the
+    /// playhead has just jumped or entered, so there is nothing to fade from) or with no fade
+    /// length, else crossfading from the earlier choice. A change during a fade waits for it
+    /// to finish.
+    fn switch_to(
+        &mut self,
+        node: &ElementNode,
+        now: ActiveMix,
+        playhead: u64,
+        new_pass: bool,
+    ) -> Selection {
+        if new_pass || node.switch_len == 0 {
+            self.fade = None;
+            self.chosen = now;
+            return Selection::Clips(now);
+        }
+        if let Some(fade) = self.fade {
+            if !fade.done(playhead) {
+                return Selection::Switch(fade);
+            }
+            self.fade = None;
+        }
+        if now == self.chosen {
+            return Selection::Clips(now);
+        }
+        let fade = SwitchFade {
+            from: self.chosen,
+            to: now,
+            start: playhead,
+            len: node.switch_len,
+            curve: node.switch_curve,
+        };
+        self.chosen = now;
+        self.fade = Some(fade);
+        Selection::Switch(fade)
+    }
+
     /// Clips chosen by the element's conditional rules, or None if nothing applies.
+    /// `latched` holds the parameter values read as the pass started, one per rule, if the
+    /// element hears changes at the next pass (else it is empty and rules read `params`).
     fn evaluate_conditional(
         &self,
         node: &ElementNode,
         playhead: u64,
-        params: &[(u32, f32)],
+        params: &[ParamSlot],
+        latched: &[f32],
     ) -> Option<ActiveMix> {
         let cc = node.conditional.as_ref()?;
         let matches = |index: usize| {
             // 24 random bits make a uniform draw in [0, 1) that f32 holds exactly.
             let chance = (mix(self.rng, self.loop_count, index as u32 + 1) >> 8) as f32
                 / (1u32 << 24) as f32;
-            let param = node
-                .rule_params
-                .get(index)
-                .and_then(|&slot| params.get(slot))
-                .map_or(0.0, |p| p.1);
+            let param = match latched.get(index) {
+                Some(&value) => value,
+                None => node
+                    .rule_params
+                    .get(index)
+                    .and_then(|&slot| params.get(slot))
+                    .map_or(0.0, |p| p.value),
+            };
             cc.rules[index]
                 .predicate
                 .evaluate(playhead, self.loop_count, chance, param)
@@ -744,9 +1099,14 @@ mod tests {
             element.add_clip(Clip::new(audio(100), 0));
         }
         element.set_behavior_params(params);
-        ElementNode::build(&element, &mut Vec::new(), &mut Vec::new(), &mut |_| {
-            (0, 0.0)
-        })
+        ElementNode::build(
+            &element,
+            48_000,
+            &mut Vec::new(),
+            &mut Vec::new(),
+            &mut 0,
+            &mut |_| ParamSlot::new(0, 0.0),
+        )
     }
 
     /// Clip index chosen on each of `passes` passes through the element.
@@ -754,14 +1114,31 @@ mod tests {
         let mut state = ElementState::new(1);
         (0..passes)
             .map(|_| {
-                let pick = match state.select(node, 0, &[]) {
+                let pick = match state.select(node, 0, &[], &mut []) {
                     Selection::Clips(mix) => mix.entries[0].0,
                     _ => panic!("expected a single clip"),
                 };
-                state.select(node, 5000, &[]); // leave the element: the next entry is a new pass
+                state.select(node, 5000, &[], &mut []); // leave the element: the next entry is a new pass
                 pick
             })
             .collect()
+    }
+
+    #[test]
+    fn parameters_glide_at_their_own_speed_each_way() {
+        let mut slot = ParamSlot::new(0, 0.0).with_speed(2.0, 4.0);
+        slot.target = 1.0;
+        slot.glide(0.25);
+        assert_eq!(slot.value, 0.5);
+        slot.glide(0.3);
+        assert_eq!(slot.value, 1.0, "lands exactly, without overshooting");
+        slot.target = 0.0;
+        slot.glide(0.125);
+        assert_eq!(slot.value, 0.5);
+        let mut at_once = ParamSlot::new(0, 0.0);
+        at_once.target = 3.0;
+        at_once.glide(0.001);
+        assert_eq!(at_once.value, 3.0, "speed 0 jumps");
     }
 
     #[test]
@@ -788,7 +1165,7 @@ mod tests {
         let n = node(ElementType::RoundRobin, 3, None);
         let mut state = ElementState::new(1);
         for pos in [0, 100, 500, 999] {
-            state.select(&n, pos, &[]);
+            state.select(&n, pos, &[], &mut []);
         }
         assert_eq!(state.current_index, 0);
         assert_eq!(state.loop_count, 0);
@@ -802,6 +1179,7 @@ mod tests {
             Some(json!({
                 "strategy": "FirstMatch",
                 "default_clip": 0,
+                "switch_fade_ms": 0,
                 "rules": [
                     {"target_clip": 1, "priority": 1, "predicate": {"kind": "Always"}},
                     {"target_clip": 2, "priority": 0,
@@ -810,7 +1188,7 @@ mod tests {
             })),
         );
         let mut state = ElementState::new(1);
-        let pick = |state: &mut ElementState, pos| match state.select(&n, pos, &[]) {
+        let pick = |state: &mut ElementState, pos| match state.select(&n, pos, &[], &mut []) {
             Selection::Clips(mix) => mix.entries[0].0,
             _ => panic!(),
         };
@@ -833,7 +1211,7 @@ mod tests {
             Some(json!({"strategy": "Weighted", "rules": rules})),
         );
         let mut state = ElementState::new(1);
-        let Selection::Clips(mix) = state.select(&n, 0, &[]) else {
+        let Selection::Clips(mix) = state.select(&n, 0, &[], &mut []) else {
             panic!()
         };
         assert_eq!(mix.len, MAX_ACTIVE_CLIPS, "capped at the active-clip limit");
@@ -856,7 +1234,8 @@ mod tests {
         let mut state = ElementState::new(seed);
         (0..passes)
             .map(|_| {
-                let pick = |state: &mut ElementState, pos| match state.select(&n, pos, &[]) {
+                let pick = |state: &mut ElementState, pos| match state.select(&n, pos, &[], &mut [])
+                {
                     Selection::Clips(mix) => mix.entries[0].0,
                     _ => panic!("expected a single clip"),
                 };
@@ -864,7 +1243,7 @@ mod tests {
                 for pos in [10, 500, 999] {
                     assert_eq!(pick(&mut state, pos), first, "a draw holds for the pass");
                 }
-                state.select(&n, 5000, &[]);
+                state.select(&n, 5000, &[], &mut []);
                 first
             })
             .collect()
@@ -885,10 +1264,10 @@ mod tests {
         let run = |state: &mut ElementState| -> Vec<usize> {
             (0..40)
                 .map(|_| {
-                    let Selection::Clips(mix) = state.select(&n, 0, &[]) else {
+                    let Selection::Clips(mix) = state.select(&n, 0, &[], &mut []) else {
                         panic!()
                     };
-                    state.select(&n, 5000, &[]);
+                    state.select(&n, 5000, &[], &mut []);
                     mix.entries[0].0
                 })
                 .collect()
@@ -906,23 +1285,31 @@ mod tests {
         }
         element.set_behavior_params(Some(json!({
             "default_clip": 0,
+            "switch_fade_ms": 0,
             "rules": [{"target_clip": 1, "predicate":
                 {"kind": "ExternalParamCmp", "key": "tension", "op": "Ge", "value": 0.5}}]
         })));
         let mut params = Vec::new();
-        let n = ElementNode::build(&element, &mut Vec::new(), &mut params, &mut |key| {
-            assert_eq!(key, "tension");
-            (42, 0.0)
-        });
-        assert_eq!(params, [(42, 0.0)]);
+        let n = ElementNode::build(
+            &element,
+            48_000,
+            &mut Vec::new(),
+            &mut params,
+            &mut 0,
+            &mut |key| {
+                assert_eq!(key, "tension");
+                ParamSlot::new(42, 0.0)
+            },
+        );
+        assert_eq!(params, [ParamSlot::new(42, 0.0)]);
         let mut state = ElementState::new(1);
-        let mut pick = |params: &[(u32, f32)]| match state.select(&n, 0, params) {
+        let mut pick = |params: &[ParamSlot]| match state.select(&n, 0, params, &mut []) {
             Selection::Clips(mix) => mix.entries[0].0,
             _ => panic!(),
         };
         assert_eq!(pick(&params), 0);
-        assert_eq!(pick(&[(42, 0.5)]), 1);
-        assert_eq!(pick(&[(42, 0.49)]), 0);
+        assert_eq!(pick(&[ParamSlot::new(42, 0.5)]), 1);
+        assert_eq!(pick(&[ParamSlot::new(42, 0.49)]), 0);
     }
 
     #[test]
@@ -935,6 +1322,7 @@ mod tests {
         // Tried in priority order: 2 (undecided), 3 (no clip 7), 4 (never), 0, then 1.
         element.set_behavior_params(Some(json!({
             "strategy": "FirstMatch",
+            "switch_fade_ms": 0,
             "rules": [
                 {"target_clip": 1, "priority": 1, "predicate":
                     {"kind": "ExternalParamCmp", "key": "tension", "op": "Ge", "value": 0.5}},
@@ -946,9 +1334,21 @@ mod tests {
         })));
         let rules = element.conditional().unwrap();
         let mut params = Vec::new();
-        let n = ElementNode::build(&element, &mut Vec::new(), &mut params, &mut |_| (0, 0.0));
+        let n = ElementNode::build(
+            &element,
+            48_000,
+            &mut Vec::new(),
+            &mut params,
+            &mut 0,
+            &mut |_| ParamSlot::new(0, 0.0),
+        );
         let mut state = ElementState::new(1);
-        let mut pick = |playhead, tension: f32| match state.select(&n, playhead, &[(0, tension)]) {
+        let mut pick = |playhead, tension: f32| match state.select(
+            &n,
+            playhead,
+            &[ParamSlot::new(0, tension)],
+            &mut [],
+        ) {
             Selection::Clips(mix) => mix.entries[0].0,
             _ => panic!(),
         };
@@ -1025,5 +1425,121 @@ mod tests {
             let p: f32 = (0..2).map(|k| n.crossfade_weight(k, 2, pos).powi(2)).sum();
             assert!((p - 1.0).abs() < 1e-5, "{pos}: power {p}");
         }
+    }
+
+    /// A one-layer cue holding a Conditional element (frames 0 to 4800) with two constant
+    /// clips, 1.0 and 0.5, choosing the second while "tension" is above 0.5.
+    fn switching_graph(switch: serde_json::Value) -> Box<CueGraph> {
+        let mut cue = crate::Cue::new(0, "c".into(), 48_000);
+        let mut layer = crate::Layer::new(0, "l".into());
+        let mut element = Element::new(0, 0, ElementType::Conditional, "e".into(), 0, 4800);
+        for level in [1.0, 0.5] {
+            let data = AudioData::new("a", "a.wav", 48_000, vec![vec![level; 4800]]).unwrap();
+            element.add_clip(Clip::new(Arc::new(data), 0));
+        }
+        let mut params = json!({
+            "default_clip": 0,
+            "rules": [{"target_clip": 1, "predicate":
+                {"kind": "ExternalParamCmp", "key": "tension", "op": "Gt", "value": 0.5}}]
+        });
+        for (key, value) in switch.as_object().unwrap() {
+            params[key] = value.clone();
+        }
+        element.set_behavior_params(Some(params));
+        layer.add_element(element);
+        cue.add_layer(layer);
+        CueGraph::build((0, 0), &cue, 1, &mut |_| ParamSlot::new(0, 0.0))
+    }
+
+    /// The left channel of `frames` frames rendered from `start`.
+    fn play(graph: &mut CueGraph, start: u64, frames: usize) -> Vec<f32> {
+        let mut out = vec![0.0; frames * 2];
+        let mut bus = vec![0.0; frames * 2];
+        graph.render(start, &mut out, &mut bus, 48_000, &mut |_, _| {});
+        out.iter().step_by(2).copied().collect()
+    }
+
+    #[test]
+    fn a_change_of_clip_crossfades_without_a_step() {
+        // 10 ms linear: 480 frames from one level to the other.
+        let mut graph = switching_graph(json!({"switch_fade_ms": 10, "switch_curve": "Linear"}));
+        assert!(play(&mut graph, 0, 256).iter().all(|&s| s == 1.0));
+        graph.set_param(0, 1.0, true, &mut |_, _, _| {});
+        let mut out = play(&mut graph, 256, 256);
+        out.extend(play(&mut graph, 512, 512));
+        assert!((out[0] - 1.0).abs() < 1e-6, "starts where it was");
+        assert!((out[240] - 0.75).abs() < 1e-3, "halfway: {}", out[240]);
+        assert!(
+            out[480..].iter().all(|&s| s == 0.5),
+            "then the new clip alone"
+        );
+        let steps = out.windows(2).map(|w| (w[1] - w[0]).abs());
+        assert!(steps.fold(0.0f32, f32::max) <= 0.5 / 480.0 + 1e-6);
+        assert!(out.windows(2).all(|w| w[1] <= w[0]), "moves one way");
+    }
+
+    #[test]
+    fn a_change_during_a_fade_waits_for_it() {
+        let mut graph = switching_graph(json!({"switch_fade_ms": 10, "switch_curve": "Linear"}));
+        play(&mut graph, 0, 256);
+        graph.set_param(0, 1.0, true, &mut |_, _, _| {});
+        play(&mut graph, 256, 128);
+        graph.set_param(0, 0.0, true, &mut |_, _, _| {});
+        let out = play(&mut graph, 384, 512);
+        // The first fade (256 to 736) carries on down to 0.5; the way back starts with the
+        // next block.
+        let bottom = 736 - 384;
+        assert!(out[..bottom].windows(2).all(|w| w[1] <= w[0]));
+        assert!(out[bottom..].iter().all(|&s| s == 0.5));
+        let back = play(&mut graph, 896, 512);
+        assert_eq!(back[0], 0.5);
+        assert!(
+            back[1] > 0.5 && back[479] < 1.0 && back[480] == 1.0,
+            "then back up"
+        );
+    }
+
+    #[test]
+    fn a_clip_in_both_choices_moves_straight_between_its_weights() {
+        // Clip 0 plays in both choices: equal power on the same sound would bump the level.
+        let mut graph = switching_graph(json!({
+            "strategy": "Weighted",
+            "switch_fade_ms": 10,
+            "rules": [
+                {"target_clip": 0, "predicate": {"kind": "Always"}},
+                {"target_clip": 1, "predicate":
+                    {"kind": "ExternalParamCmp", "key": "tension", "op": "Gt", "value": 0.5}}
+            ]
+        }));
+        play(&mut graph, 0, 256);
+        graph.set_param(0, 1.0, true, &mut |_, _, _| {});
+        let out = play(&mut graph, 256, 512);
+        // Before: clip 0 alone (1.0). After: clips 0 and 1 weighted equally (0.75).
+        assert!(out.windows(2).all(|w| w[1] <= w[0] + 1e-6), "no bump");
+        assert!((out[500] - 0.75).abs() < 1e-6);
+    }
+
+    #[test]
+    fn at_the_next_pass_a_change_waits_for_the_loop() {
+        let mut graph = switching_graph(json!({"switch_on": "NextPass"}));
+        play(&mut graph, 0, 256);
+        graph.set_param(0, 1.0, true, &mut |_, _, _| {});
+        assert!(
+            play(&mut graph, 256, 2000).iter().all(|&s| s == 1.0),
+            "held"
+        );
+        graph.wrap(0);
+        assert!(
+            play(&mut graph, 0, 256).iter().all(|&s| s == 0.5),
+            "heard next pass"
+        );
+    }
+
+    #[test]
+    fn zero_length_switches_cut() {
+        let mut graph = switching_graph(json!({"switch_fade_ms": 0}));
+        play(&mut graph, 0, 256);
+        graph.set_param(0, 1.0, true, &mut |_, _, _| {});
+        assert!(play(&mut graph, 256, 256).iter().all(|&s| s == 0.5));
     }
 }

@@ -5,8 +5,13 @@ use serde_json::{Map, Number, Value, json};
 
 use crate::project::model::{
     CmpOp, ConditionPredicate, ConditionRule, ConditionStrategy, ConditionalSpec, CrossfadeSpec,
-    ElementPlaybackMode,
+    ElementPlaybackMode, SwitchOn, SwitchSpec,
 };
+
+/// Length of the crossfade when a Conditional element's rules choose another clip partway
+/// through a pass, in milliseconds, unless the element sets its own: short enough to keep a
+/// change prompt, long enough not to click.
+pub const DEFAULT_SWITCH_FADE_MS: u32 = 20;
 
 /// Parameter JSON for a behavior, or `None` for behaviors without parameters.
 pub fn behavior_params(mode: &ElementPlaybackMode) -> Option<Value> {
@@ -31,6 +36,20 @@ pub fn behavior_params(mode: &ElementPlaybackMode) -> Option<Value> {
                 "rules".into(),
                 Value::Array(spec.rules.iter().map(rule_to_json).collect()),
             );
+            let switch = &spec.switch;
+            if let Some(ms) = switch.fade_ms {
+                obj.insert("switch_fade_ms".into(), Value::Number(ms.into()));
+            }
+            if let Some(curve) = &switch.curve {
+                obj.insert("switch_curve".into(), Value::String(curve.clone()));
+            }
+            if let Some(on) = switch.on {
+                let name = match on {
+                    SwitchOn::Now => "Now",
+                    SwitchOn::NextPass => "NextPass",
+                };
+                obj.insert("switch_on".into(), Value::String(name.into()));
+            }
             Some(Value::Object(obj))
         }
         ElementPlaybackMode::Sequential
@@ -69,10 +88,26 @@ pub fn behavior_from_params(kind: &str, params: Option<&Value>) -> ElementPlayba
                 .and_then(Value::as_array)
                 .map(|rules| rules.iter().filter_map(rule_from_json).collect())
                 .unwrap_or_default();
+            let switch = SwitchSpec {
+                fade_ms: p
+                    .get("switch_fade_ms")
+                    .and_then(Value::as_u64)
+                    .map(|ms| ms.min(u32::MAX as u64) as u32),
+                curve: p
+                    .get("switch_curve")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                on: match p.get("switch_on").and_then(Value::as_str) {
+                    Some("Now") => Some(SwitchOn::Now),
+                    Some("NextPass") => Some(SwitchOn::NextPass),
+                    _ => None,
+                },
+            };
             ElementPlaybackMode::Conditional(ConditionalSpec {
                 strategy,
                 rules,
                 default_clip,
+                switch,
             })
         }
         _ => ElementPlaybackMode::Unknown,

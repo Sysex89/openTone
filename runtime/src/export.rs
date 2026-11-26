@@ -93,7 +93,10 @@ pub fn session_from_export(
     session.parameters = export
         .parameters
         .iter()
-        .map(|p| (p.name.clone(), ParameterDef::new(p.default, p.min, p.max)))
+        .map(|p| {
+            let def = ParameterDef::new(p.default, p.min, p.max).with_speed(p.rise, p.fall);
+            (p.name.clone(), def)
+        })
         .collect();
     for (bank_index, export_bank) in export.banks.iter().enumerate() {
         let bank_id = bank_index as BankId;
@@ -128,6 +131,9 @@ pub fn session_from_export(
                 layer.pan = export_layer.pan.clamp(-1.0, 1.0);
                 layer.mute = export_layer.mute;
                 layer.solo = export_layer.solo;
+                layer.volume_curve = export_layer.volume_curve.as_ref().map(|c| {
+                    crate::VolumeCurve::new(c.parameter.clone(), c.points.iter().copied())
+                });
                 for (element_index, export_element) in export_layer.elements.iter().enumerate() {
                     let element_id = cue.next_element_id();
                     let mut element = Element::new(
@@ -178,6 +184,22 @@ pub fn session_from_export(
                                 clip.id = cue.next_clip_id();
                                 clip.element_id = element_id;
                                 clip.set_gain_db(export_clip.gain_db);
+                                clip.set_trim(
+                                    scale(export_clip.source_offset_samples),
+                                    scale(export_clip.length_samples),
+                                );
+                                clip.set_fades(
+                                    scale(export_clip.fade_in_samples),
+                                    scale(export_clip.fade_out_samples),
+                                );
+                                clip.fade_curve = match export_clip.fade_curve {
+                                    file_format::project::model::FadeCurve::Linear => {
+                                        crate::CrossfadeCurve::Linear
+                                    }
+                                    file_format::project::model::FadeCurve::EqualPower => {
+                                        crate::CrossfadeCurve::EqualPower
+                                    }
+                                };
                                 element.add_clip(clip);
                             }
                             Err(e) => warnings.push(format!("{bank_name} / {cue_name}: {e:#}")),

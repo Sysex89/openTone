@@ -1,4 +1,5 @@
 use crate::element::Element;
+use crate::layer::VolumeCurve;
 
 /// Unique identifier for a layer
 pub type LayerId = u64;
@@ -15,8 +16,8 @@ pub struct Layer {
     pub pan: f32, // -1.0 (left) to 1.0 (right)
     pub mute: bool,
     pub solo: bool,
-    // Effects chain (future expansion)
-    // pub effects: Vec<Box<dyn Effect>>,
+    /// An engine parameter the volume follows, and how (on top of `volume`).
+    pub volume_curve: Option<VolumeCurve>,
 }
 
 impl Layer {
@@ -30,6 +31,7 @@ impl Layer {
             pan: 0.0,
             mute: false,
             solo: false,
+            volume_curve: None,
         }
     }
 
@@ -97,6 +99,7 @@ pub struct LayerInfo {
     pub pan: f32,
     pub mute: bool,
     pub solo: bool,
+    pub volume_curve: Option<VolumeCurve>,
 }
 
 impl From<&Layer> for LayerInfo {
@@ -109,6 +112,7 @@ impl From<&Layer> for LayerInfo {
             pan: layer.pan,
             mute: layer.mute,
             solo: layer.solo,
+            volume_curve: layer.volume_curve.clone(),
         }
     }
 }

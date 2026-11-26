@@ -10,11 +10,11 @@ use ringbuf::traits::{Consumer, Producer};
 use ringbuf::{HeapCons, HeapProd};
 
 use crate::assets::{AssetLoader, AudioData, LoadQueue};
-use crate::element::{Clip, Element, ElementType};
+use crate::element::{Clip, CrossfadeCurve, Element, ElementType};
 use crate::engine::{Command, EngineEvent, Garbage};
-use crate::graph::CueGraph;
 use crate::graph::ElementActivity;
-use crate::layer::Layer;
+use crate::graph::{CueGraph, ParamSlot};
+use crate::layer::{Layer, VolumeCurve};
 use crate::session::parameter::effective_value;
 use crate::{
     Bank, BankId, Cue, CueId, LoadPriority, ParameterDef, ParameterInfo, Session, SessionInfo,
@@ -73,6 +73,14 @@ pub enum EngineMessage {
         mute: bool,
         solo: bool,
     },
+    /// Make a layer's volume follow an engine parameter along a curve, or with `None` stop
+    /// following one. The curve's gain applies on top of the layer's volume.
+    SetLayerVolumeCurve {
+        bank_id: BankId,
+        cue_id: CueId,
+        layer_id: u64,
+        curve: Option<VolumeCurve>,
+    },
     AddElementToCue {
         bank_id: BankId,
         cue_id: CueId,
@@ -128,6 +136,23 @@ pub enum EngineMessage {
     SetClipGain {
         clip_id: u64,
         gain_db: f32,
+    },
+    /// Trim a clip of the active cue: place it `element_offset_samples` into its element,
+    /// playing `length_samples` of its audio from `source_offset_samples`. Kept inside the
+    /// audio file; the fades shorten to fit.
+    SetClipTrim {
+        clip_id: u64,
+        element_offset_samples: u64,
+        source_offset_samples: u64,
+        length_samples: u64,
+    },
+    /// Set the fades at a clip's start and end (shortened so together they fit the clip),
+    /// and their shape.
+    SetClipFades {
+        clip_id: u64,
+        fade_in_samples: u64,
+        fade_out_samples: u64,
+        curve: CrossfadeCurve,
     },
     Seek(u64),
     /// Point every clip of audio file `from` (in any bank) at file `to`, and load it: for a
@@ -231,11 +256,16 @@ pub enum EngineMessage {
     },
     /// Set an engine parameter, read by `ExternalParamCmp` conditional rules. A parameter
     /// the session defines is kept in its range; until set it reads its default (0 without
-    /// a definition). Takes effect at the audio thread's next block. Not an edit: values
-    /// are not undone, and a new or replaced session starts with none set.
+    /// a definition). Takes effect at the audio thread's next block: while playing, the
+    /// value the music reads glides there at the speeds the definition gives
+    /// ([`ParameterDef::rise`]), unless `immediate`. Not an edit: values are not undone,
+    /// and a new or replaced session starts with none set.
     SetParameter {
         name: String,
         value: f32,
+        /// Jump to the value at once, whatever the parameter's speed (e.g. on loading a
+        /// level, where the music should not sweep through the values in between).
+        immediate: bool,
     },
     /// Forget the value set for a parameter, so it reads its default again.
     ResetParameter {
@@ -348,9 +378,12 @@ struct Snapshot {
 #[derive(Clone, Copy, PartialEq)]
 enum UndoKey {
     LayerMix(BankId, CueId, u64),
+    LayerCurve(BankId, CueId, u64),
     MoveElement(BankId, CueId),
     MoveClip,
     ClipGain(u64),
+    ClipTrim(u64),
+    ClipFades(u64),
     Behavior(BankId, CueId, u64),
     LoopRange,
     /// A parameter's definition, by a hash of its name.
@@ -395,6 +428,9 @@ pub struct AudioEngineHandle {
     /// Engine parameters by name: the ID the audio thread knows them by, and the value set
     /// (none until set, or after a reset).
     params: HashMap<String, (u32, Option<f32>)>,
+    /// The value the music reads, by parameter ID, for parameters gliding towards the value
+    /// set (as last reported by the audio thread).
+    params_gliding: HashMap<u32, f32>,
     /// Seed for the next graph's random choices.
     seed: u64,
     /// The master volume and fade length last sent to the audio thread.
@@ -441,6 +477,7 @@ impl AudioEngineHandle {
             sample_rate,
             is_playing: false,
             params: HashMap::new(),
+            params_gliding: HashMap::new(),
             seed: rand::random(),
             output_sent: None,
             undo: Vec::new(),
@@ -476,15 +513,19 @@ impl AudioEngineHandle {
             }
             EngineMessage::Seek(position) => self.outbox.push_back(Command::Seek(position)),
             EngineMessage::NextPass => self.outbox.push_back(Command::NextPass),
-            EngineMessage::SetParameter { name, value } => {
+            EngineMessage::SetParameter {
+                name,
+                value,
+                immediate,
+            } => {
                 let value = match self.session.parameters.get(&name) {
                     Some(def) => def.clamp(value),
                     None if value.is_nan() => 0.0,
                     None => value,
                 };
-                self.store_parameter(name, Some(value));
+                self.store_parameter(name, Some(value), immediate);
             }
-            EngineMessage::ResetParameter { name } => self.store_parameter(name, None),
+            EngineMessage::ResetParameter { name } => self.store_parameter(name, None, false),
             EngineMessage::Undo => self.step_history(true),
             EngineMessage::Redo => self.step_history(false),
             EngineMessage::SetLoopEnabled { enabled } => {
@@ -523,11 +564,23 @@ impl AudioEngineHandle {
         self.flush();
     }
 
-    /// Set an engine parameter; see [`EngineMessage::SetParameter`].
+    /// Set an engine parameter, gliding there at its speed; see
+    /// [`EngineMessage::SetParameter`].
     pub fn set_parameter(&mut self, name: &str, value: f32) {
         self.send(EngineMessage::SetParameter {
             name: name.to_string(),
             value,
+            immediate: false,
+        });
+    }
+
+    /// Set an engine parameter, jumping there whatever its speed; see
+    /// [`EngineMessage::SetParameter`].
+    pub fn set_parameter_now(&mut self, name: &str, value: f32) {
+        self.send(EngineMessage::SetParameter {
+            name: name.to_string(),
+            value,
+            immediate: true,
         });
     }
 
@@ -561,25 +614,46 @@ impl AudioEngineHandle {
             .collect()
     }
 
-    /// Names of the parameters conditional rules anywhere in the session read.
+    /// Names of the parameters read anywhere in the session: by conditional rules, or by
+    /// layers whose volume follows them.
     fn parameters_read(&self) -> BTreeSet<&str> {
-        self.session
+        let layers = self
+            .session
             .banks
             .values()
             .flat_map(|bank| bank.cues.values())
-            .flat_map(|cue| cue.layers.iter())
+            .flat_map(|cue| cue.layers.iter());
+        let curves = layers
+            .clone()
+            .filter_map(|layer| Some(layer.volume_curve.as_ref()?.parameter.as_str()));
+        layers
             .flat_map(|layer| layer.elements.iter())
             .flat_map(|element| element.parameter_keys())
+            .chain(curves)
             .collect()
     }
 
+    /// The value the music reads for a parameter now: [`Self::parameter`], or on its way
+    /// there while the parameter glides (see [`ParameterDef::rise`]).
+    pub fn parameter_now(&self, name: &str) -> f32 {
+        self.params
+            .get(name)
+            .and_then(|(id, _)| self.params_gliding.get(id))
+            .copied()
+            .unwrap_or_else(|| self.parameter(name))
+    }
+
     /// Record a parameter's set value (`None`: unset) and pass what it now reads as to the
-    /// audio thread.
-    fn store_parameter(&mut self, name: String, set: Option<f32>) {
+    /// audio thread, which glides there unless `immediate`.
+    fn store_parameter(&mut self, name: String, set: Option<f32>, immediate: bool) {
         let id = self.param_entry(&name).0;
         let value = effective_value(self.session.parameters.get(&name), set);
         self.params.insert(name, (id, set));
-        self.outbox.push_back(Command::SetParam { id, value });
+        self.outbox.push_back(Command::SetParam {
+            id,
+            value,
+            immediate,
+        });
         self.session_updated();
     }
 
@@ -916,6 +990,13 @@ impl AudioEngineHandle {
         while let Some(event) = self.events.try_pop() {
             match event {
                 EngineEvent::Playhead(p) => playhead = Some(p),
+                EngineEvent::Param { id, value, moving } => {
+                    if moving {
+                        self.params_gliding.insert(id, value);
+                    } else {
+                        self.params_gliding.remove(&id);
+                    }
+                }
                 EngineEvent::OutputUnavailable(reason) => {
                     self.ui_events.push_back(UIEvent::OutputUnavailable(reason))
                 }
@@ -1127,6 +1208,18 @@ impl AudioEngineHandle {
                     layer.solo = solo;
                 }
             }
+            EngineMessage::SetLayerVolumeCurve {
+                bank_id,
+                cue_id,
+                layer_id,
+                curve,
+            } => {
+                if let Some(layer) = cue_mut(&mut self.session, bank_id, cue_id)
+                    .and_then(|c| c.get_layer_mut(layer_id))
+                {
+                    layer.volume_curve = curve;
+                }
+            }
             EngineMessage::AddElementToCue {
                 bank_id,
                 cue_id,
@@ -1231,17 +1324,34 @@ impl AudioEngineHandle {
                 }
             }
             EngineMessage::SetClipGain { clip_id, gain_db } => {
-                if let Some(clip) = self.active_cue_mut().and_then(|cue| {
-                    cue.layers
-                        .iter_mut()
-                        .flat_map(|l| l.elements.iter_mut())
-                        .find_map(|e| e.find_clip_mut(clip_id))
-                }) {
+                if let Some(clip) = self.active_clip_mut(clip_id) {
                     clip.set_gain_db(if gain_db.is_nan() {
                         0.0
                     } else {
                         gain_db.min(MAX_CLIP_GAIN_DB)
                     });
+                }
+            }
+            EngineMessage::SetClipTrim {
+                clip_id,
+                element_offset_samples,
+                source_offset_samples,
+                length_samples,
+            } => {
+                if let Some(clip) = self.active_clip_mut(clip_id) {
+                    clip.element_offset_samples = element_offset_samples;
+                    clip.set_trim(source_offset_samples, length_samples);
+                }
+            }
+            EngineMessage::SetClipFades {
+                clip_id,
+                fade_in_samples,
+                fade_out_samples,
+                curve,
+            } => {
+                if let Some(clip) = self.active_clip_mut(clip_id) {
+                    clip.set_fades(fade_in_samples, fade_out_samples);
+                    clip.fade_curve = curve;
                 }
             }
             EngineMessage::AddClip {
@@ -1350,9 +1460,11 @@ impl AudioEngineHandle {
             }
             EngineMessage::DefineParameter { name, definition } => match definition {
                 Some(def) => {
-                    self.session
-                        .parameters
-                        .insert(name, ParameterDef::new(def.default, def.min, def.max));
+                    self.session.parameters.insert(
+                        name,
+                        ParameterDef::new(def.default, def.min, def.max)
+                            .with_speed(def.rise, def.fall),
+                    );
                 }
                 None => {
                     self.session.parameters.remove(&name);
@@ -1550,7 +1662,7 @@ impl AudioEngineHandle {
                 value: self.parameter(name),
                 is_set: self.params.get(name).is_some_and(|p| p.1.is_some()),
                 definition: self.session.parameters.get(name).copied(),
-                read_by_rules: read.contains(name),
+                is_read: read.contains(name),
             })
             .collect();
         info.can_undo = self.can_undo();
@@ -1596,7 +1708,12 @@ impl AudioEngineHandle {
                 graph: CueGraph::build(key, cue, seed, &mut |name| {
                     let next_id = params.len() as u32;
                     let (id, set) = *params.entry(name.to_string()).or_insert((next_id, None));
-                    (id, effective_value(definitions.get(name), set))
+                    let definition = definitions.get(name);
+                    let slot = ParamSlot::new(id, effective_value(definition, set));
+                    match definition {
+                        Some(def) => slot.with_speed(def.rise, def.fall),
+                        None => slot,
+                    }
                 }),
                 reset,
             },
@@ -1671,6 +1788,17 @@ fn default_session(name: String, sample_rate: u32) -> Session {
     session
 }
 
+impl AudioEngineHandle {
+    /// A clip of the active cue, by ID.
+    fn active_clip_mut(&mut self, clip_id: u64) -> Option<&mut Clip> {
+        self.active_cue_mut()?
+            .layers
+            .iter_mut()
+            .flat_map(|l| l.elements.iter_mut())
+            .find_map(|e| e.find_clip_mut(clip_id))
+    }
+}
+
 fn cue_mut(session: &mut Session, bank_id: BankId, cue_id: CueId) -> Option<&mut Cue> {
     session.get_bank_mut(bank_id)?.get_cue_mut(cue_id)
 }
@@ -1713,6 +1841,12 @@ fn undo_scope(message: &EngineMessage) -> UndoScope {
             layer_id,
             ..
         } => Some(UndoKey::LayerMix(*bank_id, *cue_id, *layer_id)),
+        M::SetLayerVolumeCurve {
+            bank_id,
+            cue_id,
+            layer_id,
+            ..
+        } => Some(UndoKey::LayerCurve(*bank_id, *cue_id, *layer_id)),
         M::MoveElementInCue {
             bank_id, cue_id, ..
         } => Some(UndoKey::MoveElement(*bank_id, *cue_id)),
@@ -1720,6 +1854,8 @@ fn undo_scope(message: &EngineMessage) -> UndoScope {
         M::SetMasterVolume { .. } => Some(UndoKey::MasterVolume),
         M::SetFadeTime { .. } => Some(UndoKey::FadeTime),
         M::SetClipGain { clip_id, .. } => Some(UndoKey::ClipGain(*clip_id)),
+        M::SetClipTrim { clip_id, .. } => Some(UndoKey::ClipTrim(*clip_id)),
+        M::SetClipFades { clip_id, .. } => Some(UndoKey::ClipFades(*clip_id)),
         M::SetElementBehaviorParams {
             bank_id,
             cue_id,

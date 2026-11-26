@@ -1,13 +1,18 @@
+use crate::ui::curve_editor::curve_editor;
 use crate::ui::icons::Icon;
 use crate::{AudioEngineHandle, state::DawState, utils::name_field::name_field};
 use eframe::egui;
+use file_format::behavior::DEFAULT_SWITCH_FADE_MS;
 use file_format::behavior::{behavior_from_params, behavior_params};
 use file_format::project::model::{
     CmpOp, ConditionPredicate, ConditionRule, ConditionStrategy, ConditionalSpec, CrossfadeSpec,
-    ElementPlaybackMode,
+    ElementPlaybackMode, SwitchOn, SwitchSpec,
 };
 use runtime::element::{CompiledConditional, FallbackStanding, RuleStanding};
-use runtime::{ClipInfo, ElementInfo, ElementType, EngineMessage, ParameterDef, ParameterInfo};
+use runtime::{
+    ClipInfo, ElementInfo, ElementType, EngineMessage, LayerInfo, ParameterDef, ParameterInfo,
+    VolumeCurve,
+};
 
 /// Lowest clip gain the gain control reaches, in decibels.
 pub const MIN_CLIP_GAIN_DB: f32 = -60.0;
@@ -38,17 +43,117 @@ impl Inspector {
                         .selection
                         .selected_element_id
                         .and_then(|id| elements(state).find(|e| e.id == id).cloned());
+                    let selected_layer = state.selection.selected_layer_id.and_then(|id| {
+                        state
+                            .current_cue()?
+                            .layers
+                            .iter()
+                            .find(|l| l.id == id)
+                            .cloned()
+                    });
                     if let Some(clip) = &selected_clip {
-                        clip_section(ui, engine, clip);
+                        clip_section(ui, engine, clip, state.sample_rate);
                     } else if let Some(element) = &selected_element {
                         element_section(ui, engine, state, (bank_id, cue_id), element);
+                    } else if let Some(layer) = &selected_layer {
+                        track_section(ui, engine, state, (bank_id, cue_id), layer);
                     } else {
-                        ui.label("Select an element or a clip to edit its settings.");
+                        ui.label(
+                            "Select an element, a clip or a track (by its header) to edit its \
+                             settings.",
+                        );
                     }
                     parameters_section(ui, engine, state);
                 });
             });
     }
+}
+
+/// A track's settings: whether its volume follows a parameter, and along what curve.
+fn track_section(
+    ui: &mut egui::Ui,
+    engine: &mut AudioEngineHandle,
+    state: &DawState,
+    (bank_id, cue_id): (u64, u64),
+    layer: &LayerInfo,
+) {
+    ui.strong(format!("Track: {}", layer.name));
+    let send = |engine: &mut AudioEngineHandle, curve: Option<VolumeCurve>| {
+        engine.send(EngineMessage::SetLayerVolumeCurve {
+            bank_id,
+            cue_id,
+            layer_id: layer.id,
+            curve,
+        });
+    };
+    // The parameter's range, widened to take in every point.
+    let range = |name: &str, points: &[(f32, f32)]| {
+        let defined = state
+            .session
+            .as_ref()
+            .and_then(|s| s.parameters.iter().find(|p| p.name == name))
+            .and_then(|p| p.definition)
+            .map_or((0.0, 1.0), |d| (d.min, d.max));
+        points
+            .iter()
+            .fold(defined, |(lo, hi), p| (lo.min(p.0), hi.max(p.0)))
+    };
+    let mut follows = layer.volume_curve.is_some();
+    if ui
+        .checkbox(&mut follows, "Volume follows a parameter")
+        .on_hover_text(
+            "Fade the track in and out as a parameter moves: layers of intensity. The curve's \
+             gain applies on top of the track's volume.",
+        )
+        .changed()
+    {
+        let curve = follows.then(|| {
+            // The first parameter the session knows, rising from silence across its range.
+            let name = state
+                .session
+                .as_ref()
+                .and_then(|s| s.parameters.first())
+                .map_or("intensity".to_string(), |p| p.name.clone());
+            let (lo, hi) = range(&name, &[]);
+            VolumeCurve::new(name, [(lo, f32::NEG_INFINITY), (hi, 0.0)])
+        });
+        send(engine, curve);
+        return;
+    }
+    let Some(curve) = &layer.volume_curve else {
+        return;
+    };
+    ui.horizontal(|ui| {
+        let label = ui.label("Parameter");
+        let mut name = curve.parameter.clone();
+        if ui
+            .add(egui::TextEdit::singleline(&mut name).desired_width(120.0))
+            .labelled_by(label.id)
+            .changed()
+        {
+            send(
+                engine,
+                Some(VolumeCurve::new(name, curve.points().iter().copied())),
+            );
+        }
+    });
+    let (lo, hi) = range(&curve.parameter, curve.points());
+    let now = engine.parameter_now(&curve.parameter);
+    if let Some(edit) = curve_editor(ui, curve.points(), (lo, hi), Some(now)) {
+        if edit.continues {
+            engine.continue_undo_step();
+        }
+        send(
+            engine,
+            Some(VolumeCurve::new(curve.parameter.clone(), edit.points)),
+        );
+    }
+    let gain = curve.gain(now);
+    ui.small(if gain > 0.0 {
+        format!("At {now:.3}: {:+.1} dB", 20.0 * gain.log10())
+    } else {
+        format!("At {now:.3}: silent")
+    });
 }
 
 fn elements(state: &DawState) -> impl Iterator<Item = &ElementInfo> {
@@ -59,7 +164,12 @@ fn elements(state: &DawState) -> impl Iterator<Item = &ElementInfo> {
         .flat_map(|layer| layer.elements.iter())
 }
 
-fn clip_section(ui: &mut egui::Ui, engine: &mut AudioEngineHandle, clip: &ClipInfo) {
+fn clip_section(
+    ui: &mut egui::Ui,
+    engine: &mut AudioEngineHandle,
+    clip: &ClipInfo,
+    sample_rate: u32,
+) {
     ui.strong(format!("Clip: {}", clip.name));
     if !clip.is_loaded {
         ui.small("Audio not loaded (bank unloaded)");
@@ -101,6 +211,100 @@ fn clip_section(ui: &mut egui::Ui, engine: &mut AudioEngineHandle, clip: &ClipIn
             send(if off { f32::NEG_INFINITY } else { 0.0 });
         }
     });
+    clip_trim_fields(ui, engine, clip, sample_rate);
+}
+
+/// The part of its file a clip plays, and its fades, in seconds.
+fn clip_trim_fields(
+    ui: &mut egui::Ui,
+    engine: &mut AudioEngineHandle,
+    clip: &ClipInfo,
+    sample_rate: u32,
+) {
+    let rate = sample_rate.max(1) as f64;
+    let seconds = |samples: u64| samples as f64 / rate;
+    let samples = |seconds: f64| (seconds.max(0.0) * rate).round() as u64;
+    let field = |ui: &mut egui::Ui, name: &str, value: &mut f64, max: f64, hover: &str| {
+        let label = ui.label(name);
+        ui.add(
+            egui::DragValue::new(value)
+                .range(0.0..=max.max(0.0))
+                .speed(0.01)
+                .max_decimals(3)
+                .suffix(" s"),
+        )
+        .labelled_by(label.id)
+        .on_hover_text(hover)
+        .changed()
+    };
+    let file = seconds(clip.source_length_samples);
+    let (mut start, mut length) = (
+        seconds(clip.source_offset_samples),
+        seconds(clip.length_samples),
+    );
+    let mut trimmed = false;
+    ui.horizontal(|ui| {
+        trimmed |= field(
+            ui,
+            "Start in file",
+            &mut start,
+            file,
+            "Where in its file the clip starts",
+        );
+        trimmed |= field(
+            ui,
+            "Length",
+            &mut length,
+            file - start,
+            "How much of the file it plays",
+        );
+    });
+    if trimmed {
+        engine.send(EngineMessage::SetClipTrim {
+            clip_id: clip.id,
+            element_offset_samples: clip.element_offset_samples,
+            source_offset_samples: samples(start),
+            length_samples: samples(length).max(1),
+        });
+    }
+    let (mut fade_in, mut fade_out) = (
+        seconds(clip.fade_in_samples),
+        seconds(clip.fade_out_samples),
+    );
+    let mut faded = false;
+    ui.horizontal(|ui| {
+        let clip_length = seconds(clip.length_samples);
+        faded |= field(
+            ui,
+            "Fade in",
+            &mut fade_in,
+            clip_length,
+            "Fade from silence at its start",
+        );
+        faded |= field(
+            ui,
+            "Fade out",
+            &mut fade_out,
+            clip_length,
+            "Fade to silence at its end",
+        );
+    });
+    let mut curve = match clip.fade_curve {
+        runtime::CrossfadeCurve::Linear => None,
+        runtime::CrossfadeCurve::EqualPower => Some("EqualPower".to_string()),
+    };
+    faded |= curve_combo(ui, "Fade curve", &mut curve, false);
+    if faded {
+        engine.send(EngineMessage::SetClipFades {
+            clip_id: clip.id,
+            fade_in_samples: samples(fade_in),
+            fade_out_samples: samples(fade_out),
+            curve: runtime::CrossfadeCurve::from_name(
+                curve.as_deref(),
+                runtime::CrossfadeCurve::Linear,
+            ),
+        });
+    }
 }
 
 fn element_section(
@@ -196,9 +400,24 @@ fn element_section(
 }
 
 fn crossfade_editor(ui: &mut egui::Ui, spec: &mut CrossfadeSpec) -> bool {
-    let equal_power = spec.curve.as_deref() == Some("EqualPower");
+    curve_combo(ui, "Curve", &mut spec.curve, false)
+}
+
+/// A choice of crossfade curve, stored by name in `curve` (none: Equal power if
+/// `equal_power_by_default`, else Linear). Returns whether it changed.
+fn curve_combo(
+    ui: &mut egui::Ui,
+    label: &str,
+    curve: &mut Option<String>,
+    equal_power_by_default: bool,
+) -> bool {
+    let equal_power = match curve.as_deref() {
+        Some("EqualPower") => true,
+        Some("Linear") => false,
+        _ => equal_power_by_default,
+    };
     let mut choice = equal_power;
-    egui::ComboBox::from_label("Curve")
+    egui::ComboBox::from_label(label)
         .selected_text(if choice { "Equal power" } else { "Linear" })
         .show_ui(ui, |ui| {
             ui.selectable_value(&mut choice, false, "Linear")
@@ -209,8 +428,59 @@ fn crossfade_editor(ui: &mut egui::Ui, spec: &mut CrossfadeSpec) -> bool {
     if choice == equal_power {
         return false;
     }
-    spec.curve = Some(if choice { "EqualPower" } else { "Linear" }.to_string());
+    *curve = Some(if choice { "EqualPower" } else { "Linear" }.to_string());
     true
+}
+
+/// How a Conditional element moves to another clip when its rules choose differently:
+/// when parameter changes are heard, and the crossfade. Returns whether it changed.
+fn switch_editor(ui: &mut egui::Ui, switch: &mut SwitchSpec) -> bool {
+    let mut changed = false;
+    let next_pass = switch.on == Some(SwitchOn::NextPass);
+    let mut choice = next_pass;
+    egui::ComboBox::from_label("Parameter changes")
+        .selected_text(if choice {
+            "at the next pass"
+        } else {
+            "heard at once"
+        })
+        .show_ui(ui, |ui| {
+            ui.selectable_value(&mut choice, false, "heard at once")
+                .on_hover_text("Crossfades to the clip the rules choose as soon as they change");
+            ui.selectable_value(&mut choice, true, "at the next pass")
+                .on_hover_text(
+                    "Rules read the parameters as each pass starts, so a change is heard \
+                     when the element next starts or loops",
+                );
+        });
+    if choice != next_pass {
+        switch.on = Some(if choice {
+            SwitchOn::NextPass
+        } else {
+            SwitchOn::Now
+        });
+        changed = true;
+    }
+    ui.horizontal(|ui| {
+        let label = ui.label("Switch fade");
+        let mut ms = switch.fade_ms.unwrap_or(DEFAULT_SWITCH_FADE_MS);
+        if ui
+            .add(
+                egui::DragValue::new(&mut ms)
+                    .range(0..=10_000)
+                    .speed(1.0)
+                    .suffix(" ms"),
+            )
+            .labelled_by(label.id)
+            .on_hover_text("How long a change of clip within a pass takes to fade across (0 cuts)")
+            .changed()
+        {
+            switch.fade_ms = Some(ms);
+            changed = true;
+        }
+    });
+    changed |= curve_combo(ui, "Switch curve", &mut switch.curve, true);
+    changed
 }
 
 /// The rules of a Conditional element, each marked with how it stands with the parameters'
@@ -300,6 +570,7 @@ fn conditional_editor(
     };
     ui.label(egui::RichText::new(text).small().color(color))
         .on_hover_text(hover);
+    changed |= switch_editor(ui, &mut spec.switch);
 
     ui.separator();
     let first_match = matches!(spec.strategy, ConditionStrategy::FirstMatch);
@@ -617,6 +888,12 @@ fn parameter_row(ui: &mut egui::Ui, engine: &mut AudioEngineHandle, parameter: &
         {
             engine.set_parameter(name, value);
         }
+        // While it glides, where the music has got to on its way to the value set.
+        let now = engine.parameter_now(name);
+        if now != parameter.value {
+            ui.small(format!("now {now:.3}"))
+                .on_hover_text("The value the music reads, on its way to the one set");
+        }
         if parameter.is_set
             && ui
                 .small_button("Reset")
@@ -627,8 +904,8 @@ fn parameter_row(ui: &mut egui::Ui, engine: &mut AudioEngineHandle, parameter: &
         }
     });
     ui.indent("definition", |ui| {
-        if !parameter.read_by_rules {
-            ui.small("No rule reads it.");
+        if !parameter.is_read {
+            ui.small("Nothing reads it.");
         }
         let define = |engine: &mut AudioEngineHandle, definition: Option<ParameterDef>| {
             engine.send(EngineMessage::DefineParameter {
@@ -694,10 +971,49 @@ fn parameter_row(ui: &mut egui::Ui, engine: &mut AudioEngineHandle, parameter: &
                 define(engine, None);
             }
         });
+        let (mut rise, mut fall) = (def.rise, def.fall);
+        ui.horizontal(|ui| {
+            let up = ui.label("speed up");
+            changed |= ui
+                .add(speed_field(&mut rise))
+                .labelled_by(up.id)
+                .on_hover_text(
+                    "How fast the music follows a higher value set, in units per second \
+                     (0: at once)",
+                )
+                .changed();
+            let down = ui.label("down");
+            changed |= ui
+                .add(speed_field(&mut fall))
+                .labelled_by(down.id)
+                .on_hover_text(
+                    "How fast the music follows a lower value set, in units per second \
+                     (0: at once)",
+                )
+                .changed();
+        });
+        if def.glides() {
+            ui.small(
+                "On its way the music passes through every value in between, so rules on \
+                 those values hold for a moment.",
+            );
+        }
         if changed {
-            define(engine, Some(ParameterDef::new(default, min, max)));
+            define(
+                engine,
+                Some(ParameterDef::new(default, min, max).with_speed(rise, fall)),
+            );
         }
     });
+}
+
+/// A field for a parameter speed in units per second, 0 or more.
+fn speed_field(value: &mut f32) -> egui::DragValue<'_> {
+    egui::DragValue::new(value)
+        .range(0.0..=f32::MAX)
+        .speed(0.01)
+        .max_decimals(3)
+        .suffix("/s")
 }
 
 /// Shortest element the timing fields allow, in seconds.

@@ -23,7 +23,7 @@ pub use engine::AudioEngine;
 pub use export::{LoadedExport, load_export, session_from_export};
 pub use graph::ElementActivity;
 pub use handle::{AudioEngineHandle, EngineMessage, PastedElement, UIEvent};
-pub use layer::{Layer, LayerId, LayerInfo};
+pub use layer::{Layer, LayerId, LayerInfo, VolumeCurve};
 pub use session::{GlobalSettings, ParameterDef, ParameterInfo, Session, SessionId, SessionInfo};
 
 /// Sample rate used when no audio output device is available.

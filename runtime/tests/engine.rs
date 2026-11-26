@@ -193,6 +193,90 @@ fn clip_timing_is_sample_exact() {
 }
 
 #[test]
+fn a_trimmed_clip_plays_its_part_of_the_file() {
+    let mut rig = Rig::new().with_element(ElementType::Sequential, 0, SR as u64);
+    rig.add_clip(0, ramp_clip(1500));
+    rig.block(); // its own undo step
+    let clip_id = rig
+        .handle
+        .session()
+        .get_bank(0)
+        .unwrap()
+        .get_cue(0)
+        .unwrap()
+        .layers[0]
+        .elements[0]
+        .clips[0]
+        .id;
+    // Placed at 100, playing frames 300 to 800 of the file.
+    rig.send(EngineMessage::SetClipTrim {
+        clip_id,
+        element_offset_samples: 100,
+        source_offset_samples: 300,
+        length_samples: 500,
+    });
+    rig.send(EngineMessage::Play);
+    let out = left(&rig.render(4 * BLOCK));
+    assert_eq!(peak(&out[..100]), 0.0);
+    assert_eq!(frame_of(out[100]), 300);
+    assert_eq!(frame_of(out[599]), 799);
+    assert_eq!(peak(&out[600..]), 0.0);
+
+    // A trim past the file's end is brought back inside it.
+    rig.send(EngineMessage::Stop);
+    rig.send(EngineMessage::SetClipTrim {
+        clip_id,
+        element_offset_samples: 0,
+        source_offset_samples: 1400,
+        length_samples: 1000,
+    });
+    let info = rig.last_session().unwrap();
+    let clip = &info.banks[0].cue_infos[0].layers[0].elements[0].clips[0];
+    assert_eq!(
+        (clip.source_offset_samples, clip.length_samples),
+        (1400, 100)
+    );
+    rig.send(EngineMessage::Play);
+    let out = left(&rig.render(2 * BLOCK));
+    assert_eq!(frame_of(out[99]), 1499);
+    assert_eq!(peak(&out[100..]), 0.0);
+}
+
+#[test]
+fn clip_fades_shape_its_start_and_end() {
+    let mut rig = Rig::new().with_element(ElementType::Sequential, 0, SR as u64);
+    rig.add_clip(0, dc_clip(1, 1000, 0.5));
+    let clip_id = 0;
+    rig.send(EngineMessage::SetClipFades {
+        clip_id,
+        fade_in_samples: 100,
+        fade_out_samples: 200,
+        curve: runtime::CrossfadeCurve::Linear,
+    });
+    rig.send(EngineMessage::Play);
+    let out = left(&rig.render(4 * BLOCK));
+    assert_eq!(out[0], 0.0, "from silence");
+    assert!((out[50] - 0.25).abs() < 1e-6, "halfway in: {}", out[50]);
+    assert_eq!(out[100], 0.5);
+    assert_eq!(out[799], 0.5);
+    assert!((out[900] - 0.25).abs() < 1e-6, "halfway out: {}", out[900]);
+    assert!(out[999] > 0.0 && out[999] < 0.01);
+    assert_eq!(out[1000], 0.0);
+
+    // Fades longer than the clip shorten to fit it.
+    rig.send(EngineMessage::SetClipFades {
+        clip_id,
+        fade_in_samples: 800,
+        fade_out_samples: 800,
+        curve: runtime::CrossfadeCurve::EqualPower,
+    });
+    let info = rig.last_session().unwrap();
+    let clip = &info.banks[0].cue_infos[0].layers[0].elements[0].clips[0];
+    assert_eq!((clip.fade_in_samples, clip.fade_out_samples), (800, 200));
+    assert_eq!(clip.fade_curve, runtime::CrossfadeCurve::EqualPower);
+}
+
+#[test]
 fn element_end_cuts_the_clip_off() {
     let mut rig = Rig::new().with_element(ElementType::Sequential, 0, 300);
     rig.add_clip(0, dc_clip(1, 1000, 0.5));
@@ -679,7 +763,13 @@ fn loads_aimed_at_a_replaced_session_are_dropped() {
 // ---------- Conditional rules: parameters and chance ----------
 
 /// Element 0 with two DC clips (0.25, 0.5) and the given conditional rules, looping.
-fn conditional_rig(params: serde_json::Value) -> Rig {
+/// A Conditional element (frames 0 to 1000, looped) with clips at 0.25 and 0.5, and the
+/// behavior `params`. Changes of clip cut unless `params` sets a switch fade, so tests of
+/// the rules can read the result straight away.
+fn conditional_rig(mut params: serde_json::Value) -> Rig {
+    if params.get("switch_fade_ms").is_none() {
+        params["switch_fade_ms"] = 0.into();
+    }
     let mut rig = Rig::new().with_element(ElementType::Conditional, 0, 1000);
     rig.add_clip(0, dc_clip(1, 1000, 0.25));
     rig.add_clip(0, dc_clip(1, 1000, 0.5));
@@ -707,7 +797,7 @@ fn parameter_rules_follow_set_parameter() {
         .map(|p| (p.name.as_str(), p.value))
         .collect();
     assert_eq!(names, [("tension", 0.0)]);
-    assert!(session.parameters[0].read_by_rules);
+    assert!(session.parameters[0].is_read);
     assert!(!session.parameters[0].is_set);
     rig.send(EngineMessage::Play);
     assert_eq!(left(&rig.block())[100], 0.25, "unset parameters read as 0");
@@ -728,12 +818,159 @@ fn parameter_rules_follow_set_parameter() {
         element_id: 0,
         params: Some(serde_json::json!({
             "default_clip": 0,
+            "switch_fade_ms": 0,
             "rules": [{"target_clip": 1, "predicate":
                 {"kind": "ExternalParamCmp", "key": "later", "op": "Eq", "value": 3.0}}]
         })),
     });
     assert_eq!(left(&rig.block())[100], 0.5);
     assert_eq!(rig.handle.parameter("later"), 3.0);
+}
+
+#[test]
+fn a_change_of_clip_fades_over_20_ms_by_default() {
+    let mut rig = Rig::new().with_element(ElementType::Conditional, 0, 4 * SR as u64);
+    rig.add_clip(0, dc_clip(1, 4 * SR as usize, 0.25));
+    rig.add_clip(0, dc_clip(1, 4 * SR as usize, 0.5));
+    rig.send(EngineMessage::SetElementBehaviorParams {
+        bank_id: 0,
+        cue_id: 0,
+        element_id: 0,
+        params: Some(serde_json::json!({
+            "default_clip": 0,
+            "rules": [{"target_clip": 1, "predicate":
+                {"kind": "ExternalParamCmp", "key": "tension", "op": "Gt", "value": 0.5}}]
+        })),
+    });
+    rig.send(EngineMessage::Play);
+    rig.block();
+    rig.handle.set_parameter("tension", 1.0);
+    let mut out = left(&rig.block());
+    out.extend(left(&rig.block()));
+    // Equal power: the old clip's gain falls along a cosine as the new one's rises along a
+    // sine, a step of at most a few thousandths per frame, with no click.
+    let fade = SR as usize / 50;
+    assert!(out[1] > 0.25 && out[fade - 1] != 0.5, "under way");
+    let steepest = out
+        .windows(2)
+        .map(|w| (w[1] - w[0]).abs())
+        .fold(0.0, f32::max);
+    assert!(steepest < 0.002, "{steepest}");
+    assert!(out[fade..].iter().all(|&s| s == 0.5), "done after 20 ms");
+}
+
+#[test]
+fn a_layer_volume_follows_its_curve() {
+    let mut rig = Rig::new().with_element(ElementType::Sequential, 0, 4 * SR as u64);
+    rig.add_clip(0, dc_clip(1, 4 * SR as usize, 0.5));
+    rig.block(); // its own undo step
+    // Silent at 0, -20 dB at 0.5, full at 1; the layer's own volume applies on top.
+    let curve = runtime::VolumeCurve::new(
+        "intensity",
+        [(0.0, f32::NEG_INFINITY), (0.5, -20.0), (1.0, 0.0)],
+    );
+    rig.send(EngineMessage::SetLayerVolumeCurve {
+        bank_id: 0,
+        cue_id: 0,
+        layer_id: 0,
+        curve: Some(curve.clone()),
+    });
+    let session = rig.last_session().unwrap();
+    assert_eq!(
+        session.banks[0].cue_infos[0].layers[0].volume_curve,
+        Some(curve)
+    );
+    let intensity = session.parameters.iter().find(|p| p.name == "intensity");
+    assert!(intensity.unwrap().is_read, "a curve reads its parameter");
+
+    // Where the layer gain has settled (it glides over a few milliseconds).
+    let settled = |rig: &mut Rig| {
+        for _ in 0..10 {
+            rig.block();
+        }
+        *left(&rig.block()).last().unwrap()
+    };
+    rig.send(EngineMessage::Play);
+    assert_eq!(peak(&rig.block()), 0.0, "silent at 0");
+    rig.handle.set_parameter("intensity", 1.0);
+    assert!((settled(&mut rig) - 0.5).abs() < 1e-4);
+    rig.handle.set_parameter("intensity", 0.5);
+    assert!((settled(&mut rig) - 0.05).abs() < 1e-4);
+    rig.set_layer_mix(0, 0.5, 0.0, false, false);
+    assert!((settled(&mut rig) - 0.025).abs() < 1e-4);
+
+    // Undone in one step; then the volume no longer follows the parameter.
+    rig.send(EngineMessage::Undo);
+    rig.send(EngineMessage::Undo);
+    assert_eq!(settled(&mut rig), 0.5);
+}
+
+#[test]
+fn parameters_glide_at_their_speeds() {
+    let mut rig = conditional_rig(serde_json::json!({
+        "default_clip": 0,
+        "switch_fade_ms": 0,
+        "rules": [{"target_clip": 1, "predicate":
+            {"kind": "ExternalParamCmp", "key": "tension", "op": "Gt", "value": 0.5}}]
+    }));
+    // Up at 1 unit a second, down at 2.
+    rig.send(EngineMessage::DefineParameter {
+        name: "tension".into(),
+        definition: Some(ParameterDef::new(0.0, 0.0, 1.0).with_speed(1.0, 2.0)),
+    });
+    let seconds = |blocks: usize| (blocks * BLOCK) as f32 / SR as f32;
+    let blocks_for = |s: f32| (s * SR as f32 / BLOCK as f32).ceil() as usize;
+
+    // While stopped a value set is reached at once: nothing glides while nothing plays.
+    rig.handle.set_parameter("tension", 0.3);
+    rig.block();
+    assert_eq!(rig.handle.parameter_now("tension"), 0.3);
+    rig.handle.set_parameter_now("tension", 0.0);
+
+    rig.send(EngineMessage::Play);
+    rig.block();
+    rig.handle.set_parameter("tension", 0.8);
+    rig.block();
+    let now = rig.handle.parameter_now("tension");
+    assert!((now - seconds(1)).abs() < 1e-4, "one block on: {now}");
+    assert_eq!(rig.handle.parameter("tension"), 0.8, "where it is heading");
+
+    // The rule holds once the value read passes 0.5, half a second after it was set.
+    let crossing = blocks_for(0.5);
+    for _ in 1..crossing - 1 {
+        assert_eq!(*left(&rig.block()).last().unwrap(), 0.25);
+    }
+    for _ in 0..2 {
+        rig.block();
+    }
+    assert_eq!(*left(&rig.block()).last().unwrap(), 0.5);
+    for _ in 0..blocks_for(0.3) {
+        rig.block();
+    }
+    assert_eq!(rig.handle.parameter_now("tension"), 0.8, "arrived");
+
+    // Down at twice the speed: below 0.5 after 0.15 s, there after 0.4 s.
+    rig.handle.set_parameter("tension", 0.0);
+    for _ in 0..blocks_for(0.15) + 1 {
+        rig.block();
+    }
+    assert_eq!(*left(&rig.block()).last().unwrap(), 0.25);
+    assert!(rig.handle.parameter_now("tension") > 0.0);
+    for _ in 0..blocks_for(0.25) {
+        rig.block();
+    }
+    assert_eq!(rig.handle.parameter_now("tension"), 0.0);
+
+    // Set now, it jumps; stopping lands a glide at once.
+    rig.handle.set_parameter_now("tension", 1.0);
+    assert_eq!(*left(&rig.block()).last().unwrap(), 0.5);
+    assert_eq!(rig.handle.parameter_now("tension"), 1.0);
+    rig.handle.set_parameter("tension", 0.0);
+    rig.block();
+    assert!(rig.handle.parameter_now("tension") > 0.9);
+    rig.send(EngineMessage::Stop);
+    rig.block();
+    assert_eq!(rig.handle.parameter_now("tension"), 0.0);
 }
 
 #[test]
@@ -801,7 +1038,7 @@ fn defined_parameters_start_at_their_default_and_stay_in_range() {
         .unwrap()
         .parameters
         .iter()
-        .map(|p| (p.name.clone(), p.read_by_rules))
+        .map(|p| (p.name.clone(), p.is_read))
         .collect();
     assert_eq!(listed, [("calm".into(), false), ("tension".into(), true)]);
     assert_eq!(

@@ -13,6 +13,7 @@ pub mod ui {
     pub mod asset_browser;
     pub mod bank_browser;
     pub mod context_menu;
+    pub mod curve_editor;
     pub mod icons;
     pub mod inspector;
     pub mod shortcuts;
@@ -26,6 +27,7 @@ pub mod ui {
 
 // Event handling and business logic
 pub mod handlers {
+    pub mod clip_edit;
     pub mod commands;
     pub mod drag_drop;
     pub mod engine_events;

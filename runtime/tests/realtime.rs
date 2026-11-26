@@ -308,11 +308,75 @@ fn the_audio_thread_never_allocates() {
         rig.handle.set_parameter("unused", value);
         rig.render(5, 512);
     }
+    // A layer following a parameter along a curve, while that parameter glides.
+    rig.send(EngineMessage::SetLayerVolumeCurve {
+        bank_id: 0,
+        cue_id: 0,
+        layer_id: 0,
+        curve: Some(runtime::VolumeCurve::new(
+            "tension",
+            [(0.0, f32::NEG_INFINITY), (0.5, -6.0), (1.0, 0.0)],
+        )),
+    });
+    rig.render(3, 512);
+    // Gliding parameters: set while gliding, set at once, and a definition changed midway.
+    rig.send(EngineMessage::DefineParameter {
+        name: "tension".into(),
+        definition: Some(runtime::ParameterDef::default().with_speed(2.0, 4.0)),
+    });
+    for value in [1.0, 0.0, 0.6] {
+        rig.handle.set_parameter("tension", value);
+        rig.render(4, 512);
+    }
+    rig.handle.set_parameter_now("tension", 0.2);
+    rig.render(2, 512);
+    // The element hearing changes at the next pass, with a long switch fade.
+    rig.send(EngineMessage::SetElementBehaviorParams {
+        bank_id: 0,
+        cue_id: 0,
+        element_id: 3,
+        params: Some(json!({
+            "strategy": "FirstMatch",
+            "switch_on": "NextPass",
+            "switch_fade_ms": 500,
+            "rules": [
+                {"target_clip": 1, "predicate":
+                    {"kind": "ExternalParamCmp", "key": "tension", "op": "Gt", "value": 0.5}},
+                {"target_clip": 2, "predicate": {"kind": "PlayheadRange", "start": 0, "end": 2500}}
+            ]
+        })),
+    });
+    rig.render(3, 512);
+    rig.handle.set_parameter_now("tension", 0.9);
+    rig.render(10, 512);
+    rig.handle.set_parameter("tension", 1.0);
+    rig.render(2, 512);
+    rig.send(EngineMessage::DefineParameter {
+        name: "tension".into(),
+        definition: Some(runtime::ParameterDef::default().with_speed(0.5, 0.5)),
+    });
+    rig.render(4, 512);
     rig.send(EngineMessage::SetClipGain {
         clip_id: 4,
         gain_db: -9.0,
     });
     rig.render(3, 512);
+    // Trims and fades, some reaching past the audio.
+    for (clip_id, offset, length) in [(4, 100, 600), (5, 0, 5000), (6, 700, 400)] {
+        rig.send(EngineMessage::SetClipTrim {
+            clip_id,
+            element_offset_samples: 20,
+            source_offset_samples: offset,
+            length_samples: length,
+        });
+        rig.send(EngineMessage::SetClipFades {
+            clip_id,
+            fade_in_samples: 150,
+            fade_out_samples: 300,
+            curve: runtime::CrossfadeCurve::EqualPower,
+        });
+        rig.render(3, 512);
+    }
     for message in [
         EngineMessage::Undo,
         EngineMessage::Undo,

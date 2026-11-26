@@ -112,7 +112,8 @@ fn every_panel_draws_for_every_kind_of_selection() {
     ] {
         harness.get_by_label(label);
     }
-    harness.get_by_label("Select an element or a clip to edit its settings.");
+    harness
+        .get_by_label("Select an element, a clip or a track (by its header) to edit its settings.");
     for element_id in [0, 1] {
         harness.state_mut().state.select_element(element_id);
         harness.run_steps(2);
@@ -121,6 +122,59 @@ fn every_panel_draws_for_every_kind_of_selection() {
     harness.state_mut().state.select_clip(1);
     harness.run_steps(2);
     harness.get_by_label("Clip: snare.wav");
+    harness.state_mut().state.select_layer(0);
+    harness.run_steps(2);
+    harness.get_by_label("Track: Layer 0");
+}
+
+#[test]
+fn a_track_volume_follows_a_parameter_set_in_the_inspector() {
+    let mut harness = harness(app());
+    let curve = |harness: &Harness<'_, App>| {
+        let bank = harness.state().engine.session().get_bank(0).unwrap();
+        bank.get_cue(0).unwrap().layers[0].volume_curve.clone()
+    };
+    harness.state_mut().state.select_layer(0);
+    harness.run_steps(2);
+    click(&mut harness, "Volume follows a parameter");
+    // With no parameter yet: "intensity", rising from silence to 0 dB across 0 to 1.
+    assert_eq!(
+        curve(&harness),
+        Some(runtime::VolumeCurve::new(
+            "intensity",
+            [(0.0, f32::NEG_INFINITY), (1.0, 0.0)]
+        ))
+    );
+    harness.get_by_label("At 0.000: silent");
+    let session = harness.state().state.session.clone().unwrap();
+    assert!(
+        session
+            .parameters
+            .iter()
+            .any(|p| p.name == "intensity" && p.is_read)
+    );
+
+    // Renamed; the points stay.
+    harness
+        .get_by_role_and_label(egui::accesskit::Role::TextInput, "Parameter")
+        .focus();
+    harness.run_steps(2);
+    press(&mut harness, Modifiers::COMMAND, Key::A);
+    harness
+        .get_by_role_and_label(egui::accesskit::Role::TextInput, "Parameter")
+        .type_text("tension");
+    harness.run_steps(2);
+    let renamed = curve(&harness).unwrap();
+    assert_eq!(renamed.parameter, "tension");
+    assert_eq!(renamed.points(), [(0.0, f32::NEG_INFINITY), (1.0, 0.0)]);
+
+    // The value the music reads moves along the curve.
+    harness.state_mut().engine.set_parameter("tension", 0.5);
+    harness.run_steps(2);
+    harness.get_by_label("At 0.500: -40.0 dB");
+
+    click(&mut harness, "Volume follows a parameter");
+    assert_eq!(curve(&harness), None);
 }
 
 #[test]
@@ -210,6 +264,42 @@ fn the_crossfade_curve_is_chosen_in_the_inspector() {
     assert_eq!(
         element(&harness, 1).behavior_params,
         Some(json!({"curve": "EqualPower"}))
+    );
+}
+
+#[test]
+fn a_conditional_switch_is_set_in_the_inspector() {
+    let mut harness = harness(app());
+    harness.state_mut().state.select_element(0);
+    harness.run_steps(2);
+    let switch = |harness: &Harness<'_, App>| element(harness, 0).conditional().map(|c| c.switch);
+    harness
+        .get_by_role_and_label(egui::accesskit::Role::ComboBox, "Parameter changes")
+        .click();
+    harness.run_steps(3);
+    click(&mut harness, "at the next pass");
+    type_number(&mut harness, "Switch fade", "50");
+    harness
+        .get_by_role_and_label(egui::accesskit::Role::ComboBox, "Switch curve")
+        .click();
+    harness.run_steps(3);
+    click(&mut harness, "Linear");
+    assert_eq!(
+        switch(&harness),
+        Some(runtime::element::ConditionalSwitch {
+            fade_ms: 50,
+            curve: runtime::CrossfadeCurve::Linear,
+            at_next_pass: true,
+        })
+    );
+    let params = element(&harness, 0).behavior_params.unwrap();
+    assert_eq!(
+        (
+            &params["switch_on"],
+            &params["switch_fade_ms"],
+            &params["switch_curve"]
+        ),
+        (&json!("NextPass"), &json!(50), &json!("Linear"))
     );
 }
 
@@ -872,7 +962,8 @@ fn tracks_are_renamed_reordered_and_deleted() {
     harness.run_steps(3);
     assert_eq!(tracks(&harness), ["Drums", "Layer 2"]);
     assert_eq!(harness.state().state.selection.selected_element_id, None);
-    harness.get_by_label("Select an element or a clip to edit its settings.");
+    harness
+        .get_by_label("Select an element, a clip or a track (by its header) to edit its settings.");
     press(&mut harness, Modifiers::COMMAND, Key::Z);
     assert_eq!(tracks(&harness), ["Layer 0", "Drums", "Layer 2"]);
     assert_eq!(element_names(&harness), ["Conditional", "Crossfade"]);
@@ -1561,7 +1652,9 @@ fn parameters_are_defined_in_the_inspector_and_saved_with_their_test_values() {
             name: "tension".into(),
             default: 0.0,
             min: 0.0,
-            max: 1.0
+            max: 1.0,
+            rise: 0.0,
+            fall: 0.0
         }]
     );
     assert_eq!(
@@ -1585,6 +1678,26 @@ fn parameters_are_defined_in_the_inspector_and_saved_with_their_test_values() {
     assert_eq!(defined(&harness), Some(ParameterDef::new(0.0, 0.0, 1.0)));
     assert_eq!(harness.state().engine.parameter("tension"), 0.7);
     assert_eq!(harness.state().state.window_title, "song.rgxproj - Regxis");
+
+    // Speeds: the music glides to a value set instead of jumping there.
+    type_number(&mut harness, "speed up", "0.5");
+    type_number(&mut harness, "down", "2");
+    assert_eq!(
+        defined(&harness),
+        Some(ParameterDef::new(0.0, 0.0, 1.0).with_speed(0.5, 2.0))
+    );
+    harness.get_by_label_contains("passes through every value");
+    harness.state_mut().engine.set_parameter_now("tension", 0.0);
+    harness.state_mut().engine.send(EngineMessage::Play);
+    harness.state_mut().engine.set_parameter("tension", 1.0);
+    harness.run_steps(1);
+    render(&mut harness, SR as usize / 2);
+    let now = harness.state().engine.parameter_now("tension");
+    assert!(
+        (0.2..0.3).contains(&now),
+        "a quarter of the way after half a second: {now}"
+    );
+    harness.get_by_label_contains("now 0.2");
 
     // Removing the definition is undoable.
     harness.get_by_label("Remove definition").click();
@@ -1796,6 +1909,79 @@ fn a_dragged_clip_moves_within_its_element() {
     let from = timeline_pos(&harness, 0.05, KICK_LANE);
     drag(&mut harness, from, 30.0, |_| {});
     assert_eq!(layout(&harness, 0), (0, S, vec![(0, 3 * S / 10), (1, 0)]));
+}
+
+/// Zoomed in to 1000 px a second, so the kick clip (0.1 s) is 100 px wide.
+fn zoomed_drag_app() -> Harness<'static, App> {
+    let mut harness = drag_app(&[]);
+    harness.state_mut().state.viewport.zoom = 1000.0;
+    harness.run_steps(2);
+    harness
+}
+
+fn kick(harness: &Harness<'_, App>) -> runtime::Clip {
+    element(harness, 0)
+        .clips
+        .iter()
+        .find(|c| c.id == 0)
+        .cloned()
+        .unwrap()
+}
+
+#[test]
+fn dragging_a_clip_edge_trims_it() {
+    let mut harness = zoomed_drag_app();
+    // The right edge 30 px (0.03 s) to the left.
+    let from = timeline_pos(&harness, 0.1, 25.0) - egui::vec2(1.0, 0.0);
+    drag(&mut harness, from, -30.0, |_| {});
+    let clip = kick(&harness);
+    assert_eq!(
+        (clip.source_offset_samples(), clip.len_samples()),
+        (0, 7 * S / 100)
+    );
+    // The left edge 10 px to the right: it starts later in the file too.
+    let from = timeline_pos(&harness, 0.0, 25.0) + egui::vec2(1.0, 0.0);
+    drag(&mut harness, from, 10.0, |_| {});
+    let clip = kick(&harness);
+    assert_eq!(clip.element_offset_samples, S / 100);
+    assert_eq!(
+        (clip.source_offset_samples(), clip.len_samples()),
+        (S / 100, 6 * S / 100)
+    );
+
+    // Trims of one clip within a second of each other undo together, as gain edits do.
+    press(&mut harness, Modifiers::COMMAND, Key::Z);
+    let clip = kick(&harness);
+    assert_eq!(
+        (clip.element_offset_samples, clip.len_samples()),
+        (0, S / 10)
+    );
+}
+
+#[test]
+fn dragging_a_fade_handle_sets_the_fade() {
+    let mut harness = zoomed_drag_app();
+    // The handles sit in the band along the clip's top (from 10 px into the lane).
+    let from = timeline_pos(&harness, 0.0, 13.0) + egui::vec2(1.0, 0.0);
+    drag(&mut harness, from, 20.0, |_| {});
+    let from = timeline_pos(&harness, 0.1, 13.0) - egui::vec2(1.0, 0.0);
+    drag(&mut harness, from, -30.0, |_| {});
+    let clip = kick(&harness);
+    assert_eq!(
+        (clip.fade_in_samples(), clip.fade_out_samples()),
+        (2 * S / 100, 3 * S / 100)
+    );
+    assert_eq!(clip.element_offset_samples, 0, "the clip stays put");
+
+    // Its fades are typed in the inspector too.
+    harness.state_mut().state.select_clip(0);
+    harness.run_steps(2);
+    type_number(&mut harness, "Fade in", "0.05");
+    assert_eq!(kick(&harness).fade_in_samples(), 5 * S / 100);
+    type_number(&mut harness, "Start in file", "0.02");
+    let clip = kick(&harness);
+    assert_eq!(clip.source_offset_samples(), 2 * S / 100);
+    assert_eq!(clip.len_samples(), 8 * S / 100, "kept inside the file");
 }
 
 #[test]

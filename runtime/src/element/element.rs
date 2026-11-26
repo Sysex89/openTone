@@ -52,7 +52,8 @@ impl ElementType {
     }
 }
 
-/// How a Crossfade element blends neighbouring clips.
+/// The shape of a crossfade: how a Crossfade element blends neighbouring clips, or how a
+/// Conditional element moves between clips.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum CrossfadeCurve {
     /// Gains sum to one (suits correlated material, e.g. takes of the same part).
@@ -60,6 +61,26 @@ pub enum CrossfadeCurve {
     Linear,
     /// Powers sum to one (suits unrelated material: no dip in loudness mid-fade).
     EqualPower,
+}
+
+impl CrossfadeCurve {
+    /// The curve named `name` (`"Linear"` or `"EqualPower"`), or `default`.
+    pub fn from_name(name: Option<&str>, default: Self) -> Self {
+        match name {
+            Some("Linear") => Self::Linear,
+            Some("EqualPower") => Self::EqualPower,
+            _ => default,
+        }
+    }
+
+    /// Gain of a sound fading in, `t` of the way through (0 to 1). The sound fading out
+    /// meanwhile has the gain at `1 - t`.
+    pub fn gain(self, t: f32) -> f32 {
+        match self {
+            Self::Linear => t,
+            Self::EqualPower => (t * std::f32::consts::FRAC_PI_2).sin(),
+        }
+    }
 }
 
 /// A placement of audio inside an element. Cheap to clone: the audio itself is shared.
@@ -78,23 +99,38 @@ pub struct Clip {
     pub element_offset_samples: u64,
     /// Linear gain applied to this clip.
     pub gain: f32,
+    /// Where in its audio file the clip starts, at the engine rate.
+    source_offset_samples: u64,
     /// Length at the engine rate; kept while the audio is unloaded.
     length_samples: u64,
+    /// Length of the whole audio file at the engine rate (as far as known while it is
+    /// unloaded or missing).
+    source_length_samples: u64,
+    /// Fades at the clip's start and end, in samples; together never longer than the clip.
+    fade_in_samples: u64,
+    fade_out_samples: u64,
+    pub fade_curve: CrossfadeCurve,
 }
 
 impl Clip {
     /// A clip playing `data` from `element_offset_samples` into its element. The engine
     /// assigns `id` and `element_id` when the clip is added.
     pub fn new(data: Arc<AudioData>, element_offset_samples: u64) -> Self {
+        let frames = data.frames() as u64;
         Self {
             id: 0,
             element_id: 0,
             asset_id: data.path().to_string(),
             name: data.name().to_string(),
-            length_samples: data.frames() as u64,
             data: Some(data),
             element_offset_samples,
             gain: 1.0,
+            source_offset_samples: 0,
+            length_samples: frames,
+            source_length_samples: frames,
+            fade_in_samples: 0,
+            fade_out_samples: 0,
+            fade_curve: CrossfadeCurve::default(),
         }
     }
 
@@ -114,7 +150,12 @@ impl Clip {
             data: None,
             element_offset_samples,
             gain: 1.0,
+            source_offset_samples: 0,
             length_samples,
+            source_length_samples: length_samples,
+            fade_in_samples: 0,
+            fade_out_samples: 0,
+            fade_curve: CrossfadeCurve::default(),
         }
     }
 
@@ -123,10 +164,52 @@ impl Clip {
         self.length_samples
     }
 
-    /// Give the clip its audio (back).
+    /// Where in its audio file the clip starts, in samples at the engine rate.
+    pub fn source_offset_samples(&self) -> u64 {
+        self.source_offset_samples
+    }
+
+    /// Length of the clip's whole audio file, in samples at the engine rate.
+    pub fn source_len_samples(&self) -> u64 {
+        self.source_length_samples
+    }
+
+    pub fn fade_in_samples(&self) -> u64 {
+        self.fade_in_samples
+    }
+
+    pub fn fade_out_samples(&self) -> u64 {
+        self.fade_out_samples
+    }
+
+    /// Play `length` samples of the audio file from `source_offset`, both kept inside the
+    /// file (and the clip at least one sample long). The fades shorten to fit. Without its
+    /// audio the file's length is not known, so the trim is taken as it is until the audio
+    /// arrives (see [`Clip::set_data`]).
+    pub fn set_trim(&mut self, source_offset: u64, length: u64) {
+        if self.data.is_none() {
+            self.source_length_samples = self
+                .source_length_samples
+                .max(source_offset.saturating_add(length));
+        }
+        let file = self.source_length_samples.max(1);
+        self.source_offset_samples = source_offset.min(file - 1);
+        self.length_samples = length.clamp(1, file - self.source_offset_samples);
+        self.set_fades(self.fade_in_samples, self.fade_out_samples);
+    }
+
+    /// Fade in over the clip's first `fade_in` samples and out over its last `fade_out`,
+    /// shortened so that together they fit the clip.
+    pub fn set_fades(&mut self, fade_in: u64, fade_out: u64) {
+        self.fade_in_samples = fade_in.min(self.length_samples);
+        self.fade_out_samples = fade_out.min(self.length_samples - self.fade_in_samples);
+    }
+
+    /// Give the clip its audio (back). The trim is kept as far as the audio reaches.
     pub fn set_data(&mut self, data: Arc<AudioData>) {
-        self.length_samples = data.frames() as u64;
+        self.source_length_samples = data.frames() as u64;
         self.data = Some(data);
+        self.set_trim(self.source_offset_samples, self.length_samples);
     }
 
     /// Gain in decibels (negative infinity for a gain of zero).
@@ -200,14 +283,13 @@ impl Element {
             .as_ref()
             .filter(|p| p.get("rules").is_some())
             .map(CompiledConditional::from_params);
-        self.crossfade_curve = match params
-            .as_ref()
-            .and_then(|p| p.get("curve"))
-            .and_then(Value::as_str)
-        {
-            Some("EqualPower") => CrossfadeCurve::EqualPower,
-            _ => CrossfadeCurve::Linear,
-        };
+        self.crossfade_curve = CrossfadeCurve::from_name(
+            params
+                .as_ref()
+                .and_then(|p| p.get("curve"))
+                .and_then(Value::as_str),
+            CrossfadeCurve::Linear,
+        );
         self.behavior_params = params;
     }
 
@@ -288,6 +370,12 @@ pub struct ClipInfo {
     pub gain_db: f32,
     /// False while the clip's bank is unloaded (no audio in memory).
     pub is_loaded: bool,
+    /// Where in its audio file the clip starts, and the file's whole length.
+    pub source_offset_samples: u64,
+    pub source_length_samples: u64,
+    pub fade_in_samples: u64,
+    pub fade_out_samples: u64,
+    pub fade_curve: CrossfadeCurve,
 }
 
 /// Information about an element, sent to the UI for rendering.
@@ -317,6 +405,11 @@ impl From<&Clip> for ClipInfo {
             length_samples: clip.len_samples(),
             gain_db: clip.gain_db(),
             is_loaded: clip.data.is_some(),
+            source_offset_samples: clip.source_offset_samples,
+            source_length_samples: clip.source_length_samples,
+            fade_in_samples: clip.fade_in_samples,
+            fade_out_samples: clip.fade_out_samples,
+            fade_curve: clip.fade_curve,
         }
     }
 }
@@ -353,6 +446,29 @@ pub struct CompiledConditional {
     pub strategy: ConditionalStrategy,
     pub default_clip: Option<u32>,
     pub rules: Vec<CompiledRule>,
+    pub switch: ConditionalSwitch,
+}
+
+/// How a Conditional element moves to other clips when its rules choose differently
+/// partway through a pass.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ConditionalSwitch {
+    /// Length of the crossfade in milliseconds (0 cuts).
+    pub fade_ms: u32,
+    pub curve: CrossfadeCurve,
+    /// Whether parameter rules read the parameters' values as each pass starts, so a change
+    /// is heard at the next pass, instead of at once.
+    pub at_next_pass: bool,
+}
+
+impl Default for ConditionalSwitch {
+    fn default() -> Self {
+        Self {
+            fade_ms: file_format::behavior::DEFAULT_SWITCH_FADE_MS,
+            curve: CrossfadeCurve::EqualPower,
+            at_next_pass: false,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -434,10 +550,23 @@ impl CompiledConditional {
         if strategy == ConditionalStrategy::FirstMatch {
             rules.sort_by_key(|r| r.priority); // stable: equal priorities keep file order
         }
+        let defaults = ConditionalSwitch::default();
+        let switch = ConditionalSwitch {
+            fade_ms: params
+                .get("switch_fade_ms")
+                .and_then(Value::as_u64)
+                .map_or(defaults.fade_ms, |ms| ms.min(u32::MAX as u64) as u32),
+            curve: CrossfadeCurve::from_name(
+                params.get("switch_curve").and_then(Value::as_str),
+                defaults.curve,
+            ),
+            at_next_pass: params.get("switch_on").and_then(Value::as_str) == Some("NextPass"),
+        };
         Self {
             strategy,
             default_clip,
             rules,
+            switch,
         }
     }
 }

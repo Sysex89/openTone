@@ -139,6 +139,8 @@ pub struct SelectionState {
     pub selected_element_id: Option<u64>,
     pub selected_element_ids: std::collections::HashSet<u64>, // For multi-selection
     pub selected_asset_id: Option<String>,
+    /// A track picked by its header, for its settings in the inspector.
+    pub selected_layer_id: Option<u64>,
 }
 
 /// User interaction state
@@ -150,6 +152,8 @@ pub struct InteractionState {
     pub context_menu: Option<ContextMenuState>,
     /// A clip's gain being set by Alt+dragging it.
     pub gain_drag: Option<GainDragState>,
+    /// A clip's edge (trim) or fade handle being dragged.
+    pub clip_edit: Option<crate::handlers::clip_edit::ClipEditDrag>,
 }
 
 /// Alt+drag on a clip, setting its gain.
@@ -249,6 +253,7 @@ impl DawState {
                 selected_element_id: None,
                 selected_element_ids: HashSet::new(),
                 selected_asset_id: None,
+                selected_layer_id: None,
             },
             interaction: InteractionState {
                 dragging_clip: None,
@@ -256,6 +261,7 @@ impl DawState {
                 resizing_element: None,
                 context_menu: None,
                 gain_drag: None,
+                clip_edit: None,
             },
             config: DawConfig::default(),
             theme: Theme::default(),
@@ -397,6 +403,7 @@ impl DawState {
         self.selection.selected_clip_id = None;
         self.selection.selected_element_id = None;
         self.selection.selected_asset_id = None;
+        self.selection.selected_layer_id = None;
     }
 
     /// Select a clip and clear other selections
@@ -405,14 +412,22 @@ impl DawState {
         self.selection.selected_clip_id = Some(clip_id);
         self.selection.selected_element_id = None;
         self.selection.selected_asset_id = None;
+        self.selection.selected_layer_id = None;
     }
 
-    /// Make an element the primary selection and clear clip and asset selection. Elements
-    /// multi-selected with it stay selected.
+    /// Make an element the primary selection and clear clip, asset and track selection.
+    /// Elements multi-selected with it stay selected.
     pub fn select_element(&mut self, element_id: u64) {
         self.selection.selected_element_id = Some(element_id);
         self.selection.selected_clip_id = None;
         self.selection.selected_asset_id = None;
+        self.selection.selected_layer_id = None;
+    }
+
+    /// Select a track (for its settings in the inspector) and clear other selections.
+    pub fn select_layer(&mut self, layer_id: u64) {
+        self.clear_selection();
+        self.selection.selected_layer_id = Some(layer_id);
     }
 
     /// Select an asset and clear other selections

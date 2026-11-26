@@ -40,14 +40,25 @@ pub fn default_fade_ms() -> u32 {
     100
 }
 
-/// An engine parameter's definition: the value it has until a game sets it, and the range
-/// set values are kept in.
+/// An engine parameter's definition: the value it has until a game sets it, the range set
+/// values are kept in, and how fast the music follows a value set.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ProjectParameter {
     pub name: String,
     pub default: f32,
     pub min: f32,
     pub max: f32,
+    /// Units per second the value the music reads rises at towards a higher value set; 0
+    /// (the default, and all there was before project format 1.9) jumps there.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub rise: f32,
+    /// Units per second it falls at towards a lower value set; 0 jumps there.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub fall: f32,
+}
+
+fn is_zero(v: &f32) -> bool {
+    *v == 0.0
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -82,6 +93,58 @@ pub struct ProjectLayer {
     pub pan: Option<f32>,
     pub mute: Option<bool>,
     pub solo: Option<bool>,
+    /// An engine parameter the volume follows (added in project format 1.9).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volume_curve: Option<ProjectVolumeCurve>,
+}
+
+/// How a track's volume follows an engine parameter: points of (parameter value, gain),
+/// joined evenly in decibels.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectVolumeCurve {
+    pub parameter: String,
+    pub points: Vec<CurvePoint>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct CurvePoint {
+    /// The parameter's value.
+    pub value: f32,
+    /// Gain in decibels (ignored when `silent`).
+    pub gain_db: f32,
+    /// Silence: a gain of minus infinity, which JSON cannot hold. Written only when true.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub silent: bool,
+}
+
+impl ProjectVolumeCurve {
+    /// A curve through `points` of (parameter value, gain in decibels, minus infinity for
+    /// silence).
+    pub fn new(parameter: impl Into<String>, points: impl IntoIterator<Item = (f32, f32)>) -> Self {
+        Self {
+            parameter: parameter.into(),
+            points: points
+                .into_iter()
+                .map(|(value, gain_db)| CurvePoint {
+                    value,
+                    gain_db: if gain_db.is_finite() { gain_db } else { 0.0 },
+                    silent: gain_db == f32::NEG_INFINITY,
+                })
+                .collect(),
+        }
+    }
+
+    /// The points as (parameter value, gain in decibels, minus infinity for silence).
+    pub fn points_db(&self) -> impl Iterator<Item = (f32, f32)> + '_ {
+        self.points.iter().map(|p| {
+            let db = if p.silent {
+                f32::NEG_INFINITY
+            } else {
+                p.gain_db
+            };
+            (p.value, db)
+        })
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -105,6 +168,30 @@ pub struct ProjectClip {
     /// ignored). Written only when true.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub silent: bool,
+    /// Where in the audio file the clip starts (added in project format 1.9; before, clips
+    /// started at the file's start). `length_samples` is then how much of the file it plays.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub source_offset_samples: u64,
+    /// Fades at the clip's start and end (added in project format 1.9).
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub fade_in_samples: u64,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub fade_out_samples: u64,
+    /// Shape of the fades (none: linear).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fade_curve: Option<FadeCurve>,
+}
+
+/// The shape of a clip's fades.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum FadeCurve {
+    #[default]
+    Linear,
+    EqualPower,
+}
+
+fn is_zero_u64(v: &u64) -> bool {
+    *v == 0
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -130,6 +217,41 @@ pub struct ConditionalSpec {
     pub strategy: ConditionStrategy,
     pub rules: Vec<ConditionRule>,
     pub default_clip: Option<u32>,
+    /// How the element moves to other clips when its rules choose differently (added in
+    /// project format 1.9).
+    #[serde(default, skip_serializing_if = "SwitchSpec::is_default")]
+    pub switch: SwitchSpec,
+}
+
+/// How a Conditional element moves to other clips when its rules choose differently
+/// partway through a pass. Unset fields take the defaults below.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SwitchSpec {
+    /// Length of the crossfade, in milliseconds (default
+    /// [`crate::behavior::DEFAULT_SWITCH_FADE_MS`]; 0 cuts).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fade_ms: Option<u32>,
+    /// `"Linear"` or `"EqualPower"` (the default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub curve: Option<String>,
+    /// When a change of parameter is heard (default: now).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on: Option<SwitchOn>,
+}
+
+impl SwitchSpec {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// When a Conditional element hears a parameter change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SwitchOn {
+    /// As soon as the parameter changes, crossfading to the new clip.
+    Now,
+    /// At the next pass through the element: parameters are read as a pass starts.
+    NextPass,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

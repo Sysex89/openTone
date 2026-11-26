@@ -64,6 +64,11 @@ fn all_behaviors() -> Vec<ElementPlaybackMode> {
                     priority: None,
                 },
             ],
+            switch: file_format::project::model::SwitchSpec {
+                fade_ms: Some(50),
+                curve: Some("Linear".into()),
+                on: Some(file_format::project::model::SwitchOn::NextPass),
+            },
         }),
     ]
 }
@@ -94,6 +99,10 @@ fn sample_project() -> Project {
                 length_samples: 900,
                 gain_db: Some(-6.0),
                 silent: false,
+                source_offset_samples: 300,
+                fade_in_samples: 10,
+                fade_out_samples: 20,
+                fade_curve: Some(file_format::project::model::FadeCurve::EqualPower),
             }],
         })
         .collect();
@@ -115,6 +124,10 @@ fn sample_project() -> Project {
                         pan: Some(-0.25),
                         mute: Some(true),
                         solo: Some(false),
+                        volume_curve: Some(file_format::project::model::ProjectVolumeCurve::new(
+                            "tension",
+                            [(0.0, f32::NEG_INFINITY), (1.0, -3.0)],
+                        )),
                     }],
                     loop_enabled: Some(true),
                     loop_start: Some(100),
@@ -126,6 +139,8 @@ fn sample_project() -> Project {
                 default: 0.25,
                 min: 0.0,
                 max: 2.0,
+                rise: 0.5,
+                fall: 0.25,
             }],
         },
         ui_state: Some(UiState {

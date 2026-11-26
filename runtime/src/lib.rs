@@ -42,7 +42,7 @@ pub fn start_audio_engine() -> AudioEngineHandle {
         .and_then(|d| d.default_output_config().ok());
     let sample_rate = config
         .as_ref()
-        .map_or(DEFAULT_SAMPLE_RATE, |c| c.sample_rate().0);
+        .map_or(DEFAULT_SAMPLE_RATE, |c| c.sample_rate());
     let channels = config.as_ref().map_or(2, |c| c.channels() as usize);
 
     let (handle, engine) = create_engine(sample_rate, channels);

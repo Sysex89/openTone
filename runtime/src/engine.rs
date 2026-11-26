@@ -171,13 +171,13 @@ impl AudioEngine {
         // sent to it once the stream is running; until then the callback outputs silence.
         let (handoff_tx, handoff_rx) = std::sync::mpsc::sync_channel::<AudioEngine>(1);
         let stream = match sample_format {
-            cpal::SampleFormat::F32 => build_stream::<f32>(&device, &config, handoff_rx),
-            cpal::SampleFormat::F64 => build_stream::<f64>(&device, &config, handoff_rx),
-            cpal::SampleFormat::I16 => build_stream::<i16>(&device, &config, handoff_rx),
-            cpal::SampleFormat::I32 => build_stream::<i32>(&device, &config, handoff_rx),
-            cpal::SampleFormat::I8 => build_stream::<i8>(&device, &config, handoff_rx),
-            cpal::SampleFormat::U16 => build_stream::<u16>(&device, &config, handoff_rx),
-            cpal::SampleFormat::U8 => build_stream::<u8>(&device, &config, handoff_rx),
+            cpal::SampleFormat::F32 => build_stream::<f32>(&device, config, handoff_rx),
+            cpal::SampleFormat::F64 => build_stream::<f64>(&device, config, handoff_rx),
+            cpal::SampleFormat::I16 => build_stream::<i16>(&device, config, handoff_rx),
+            cpal::SampleFormat::I32 => build_stream::<i32>(&device, config, handoff_rx),
+            cpal::SampleFormat::I8 => build_stream::<i8>(&device, config, handoff_rx),
+            cpal::SampleFormat::U16 => build_stream::<u16>(&device, config, handoff_rx),
+            cpal::SampleFormat::U8 => build_stream::<u8>(&device, config, handoff_rx),
             other => {
                 return Err((
                     Box::new(self),
@@ -449,9 +449,9 @@ impl AudioEngine {
 /// (silence until it arrives).
 fn build_stream<T>(
     device: &cpal::Device,
-    config: &cpal::StreamConfig,
+    config: cpal::StreamConfig,
     handoff: std::sync::mpsc::Receiver<AudioEngine>,
-) -> Result<cpal::Stream, cpal::BuildStreamError>
+) -> Result<cpal::Stream, cpal::Error>
 where
     T: SizedSample + FromSample<f32>,
 {

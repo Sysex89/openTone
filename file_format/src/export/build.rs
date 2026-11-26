@@ -14,14 +14,12 @@ use std::collections::HashSet;
 
 pub struct ExportOptions {
     pub target_sample_rate: u32,
-    pub deterministic_seed: u64,
     pub include_debug_names: bool,
 }
 impl Default for ExportOptions {
     fn default() -> Self {
         Self {
             target_sample_rate: 48_000,
-            deterministic_seed: 0,
             include_debug_names: true,
         }
     }
@@ -112,6 +110,7 @@ pub fn build_export(project: &Project, opts: &ExportOptions) -> Result<ExportArt
         runtime_banks.push(RuntimeBank {
             name: opts.include_debug_names.then(|| bank.name.clone()),
             cue_keys,
+            load_priority: bank.load_priority,
         });
     }
 
@@ -124,15 +123,6 @@ pub fn build_export(project: &Project, opts: &ExportOptions) -> Result<ExportArt
                 project.session.sample_rate, opts.target_sample_rate
             ),
         ));
-    }
-
-    // 4. Manifest hash (simple aggregate hash of asset keys + cue keys)
-    let mut manifest_hasher: u64 = 0xcbf29ce484222325; // FNV offset basis style seed
-    for a in &asset_refs {
-        manifest_hasher = hash_mix(manifest_hasher, a.key.0);
-    }
-    for c in &runtime_cues {
-        manifest_hasher = hash_mix(manifest_hasher, c.key.0);
     }
 
     let mut parameters: Vec<RuntimeParameter> = project
@@ -155,7 +145,8 @@ pub fn build_export(project: &Project, opts: &ExportOptions) -> Result<ExportArt
         banks: runtime_banks,
         cues: runtime_cues,
         assets: asset_refs,
-        manifest_hash: manifest_hasher,
+        master_volume: project.session.master_volume.max(0.0),
+        fade_ms: project.session.fade_ms,
         parameters,
     };
 
@@ -281,10 +272,6 @@ fn map_behavior(
         }
     };
     (kind, params)
-}
-
-fn hash_mix(acc: u64, v: u64) -> u64 {
-    acc.rotate_left(5) ^ v.wrapping_mul(0x517cc1b727220a95)
 }
 
 fn file_name(path: &str) -> String {

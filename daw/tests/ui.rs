@@ -1916,7 +1916,8 @@ fn the_editor_shows_what_each_element_chose_and_steps_through_passes() {
     harness.get_by_label("Pass 3: playing kick.wav");
 
     click(&mut harness, "Stop");
-    render(&mut harness, 512);
+    // Past the default fade (100 ms), after which the transport stops.
+    render(&mut harness, SR as usize / 10 + 512);
     harness.get_by_label("Not played yet");
     assert_eq!(outlined_clips(&harness), 0);
 }
@@ -2153,4 +2154,41 @@ fn missing_files_are_shown_and_relinked_from_one_folder() {
     press(&mut harness, Modifiers::COMMAND, Key::Z);
     wait_for(&mut harness, 2);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ---------- Session settings ----------
+
+#[test]
+fn master_volume_fade_and_load_priority_are_set_in_the_editor() {
+    use egui::accesskit::Role;
+    let mut harness = harness(app());
+    let settings = |harness: &Harness<'_, App>| {
+        let s = &harness.state().engine.session().global_settings;
+        (s.master_volume, s.fade_ms)
+    };
+    assert_eq!(settings(&harness), (1.0, 100));
+
+    // The master fader comes before the tracks' volume sliders.
+    harness
+        .get_all_by_role_and_label(Role::Slider, "Vol")
+        .next()
+        .unwrap()
+        .set_value_accesskit(0.5);
+    harness.run_steps(3);
+    assert_eq!(settings(&harness).0, 0.5);
+
+    harness
+        .get_by_role_and_label(Role::SpinButton, "Fade")
+        .set_value_accesskit(250.0);
+    harness.run_steps(3);
+    assert_eq!(settings(&harness).1, 250);
+
+    harness
+        .get_by_role_and_label(Role::ComboBox, "Load")
+        .click();
+    harness.run_steps(3);
+    click(&mut harness, "On demand");
+    let bank = harness.state().engine.session().get_bank(0).unwrap();
+    assert_eq!(bank.load_priority, runtime::LoadPriority::OnDemand);
+    assert!(bank.is_loaded, "the editor keeps the bank loaded");
 }

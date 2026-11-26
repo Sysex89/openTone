@@ -13,7 +13,7 @@ use ringbuf::{HeapCons, HeapProd};
 use std::sync::Arc;
 
 use crate::assets::AudioData;
-use crate::graph::{CueGraph, ElementActivity};
+use crate::graph::{CueGraph, ElementActivity, gain_smoothing};
 use crate::{BankId, CueId};
 
 /// Frames rendered per internal step. Larger device buffers are rendered in several steps,
@@ -52,6 +52,13 @@ pub(crate) enum Command {
     StopPreview,
     /// Start a new pass of every element now, as if the loop had wrapped here.
     NextPass,
+    /// The session's output settings changed.
+    SetOutput {
+        /// Linear gain of everything played.
+        master_volume: f32,
+        /// Length of the transport fade, in milliseconds.
+        fade_ms: u32,
+    },
 }
 
 /// What the audio thread is done with, sent back to be freed by the handle.
@@ -99,6 +106,17 @@ pub struct AudioEngine {
     mix: Box<[f32]>,
     /// Per-layer scratch, same size as `mix`.
     bus: Box<[f32]>,
+    /// Gain of the whole output: where it is heading, and where it is now (smoothed).
+    master_target: f32,
+    master_gain: f32,
+    /// Length of the transport fade, in frames (0: none).
+    fade_frames: u32,
+    /// Gain of the cue: 1 while it plays, rising from 0 after it resumes partway through,
+    /// falling to 0 while a command waits in `after_fade`.
+    fade_gain: f32,
+    /// A command that would cut the cue off (Stop, Pause, ClearGraph, or a graph that
+    /// restarts the transport), held while the cue fades out. Later commands wait behind it.
+    after_fade: Option<Command>,
 }
 
 impl AudioEngine {
@@ -121,6 +139,11 @@ impl AudioEngine {
             output_channels: output_channels.max(1),
             mix: vec![0.0; MAX_BLOCK_FRAMES * 2].into(),
             bus: vec![0.0; MAX_BLOCK_FRAMES * 2].into(),
+            master_target: 1.0,
+            master_gain: 1.0,
+            fade_frames: 0,
+            fade_gain: 1.0,
+            after_fade: None,
         }
     }
 
@@ -256,87 +279,133 @@ impl AudioEngine {
     /// Apply queued commands. Returns whether the playhead moved.
     fn handle_commands(&mut self) -> bool {
         let mut moved = false;
-        while let Some(command) = self.commands.try_pop() {
-            match command {
-                Command::SetGraph { mut graph, reset } => {
-                    let same_cue = self.graph.as_ref().is_some_and(|g| g.key == graph.key);
-                    if reset || !same_cue {
-                        self.forget_activity();
-                        self.playing = false;
-                        self.playhead = 0;
-                        graph.reset();
-                        moved = true;
-                    } else if let Some(old) = &self.graph {
-                        graph.adopt_state(old);
-                        if !self.playing {
-                            graph.settle_gains();
-                        }
-                    }
-                    if let Some(old) = self.graph.replace(graph) {
-                        self.retire(old);
-                    }
-                }
-                Command::ClearGraph => {
+        while self.after_fade.is_none() {
+            let Some(command) = self.commands.try_pop() else {
+                break;
+            };
+            if self.fades_out(&command) {
+                self.after_fade = Some(command);
+            } else {
+                moved |= self.execute(command);
+            }
+        }
+        moved
+    }
+
+    /// Whether `command` would cut off a cue that is sounding, so must wait for it to fade.
+    fn fades_out(&self, command: &Command) -> bool {
+        let Some(current) = self
+            .graph
+            .as_ref()
+            .filter(|_| self.playing && self.fade_frames > 0)
+        else {
+            return false;
+        };
+        match command {
+            Command::Stop | Command::Pause | Command::ClearGraph => true,
+            Command::SetGraph { graph, reset } => *reset || graph.key != current.key,
+            _ => false,
+        }
+    }
+
+    /// Carry out a command now. Returns whether the playhead moved.
+    fn execute(&mut self, command: Command) -> bool {
+        let mut moved = false;
+        match command {
+            Command::SetGraph { mut graph, reset } => {
+                let same_cue = self.graph.as_ref().is_some_and(|g| g.key == graph.key);
+                if reset || !same_cue {
                     self.forget_activity();
                     self.playing = false;
                     self.playhead = 0;
+                    graph.reset();
                     moved = true;
-                    if let Some(old) = self.graph.take() {
-                        self.retire(old);
-                    }
-                }
-                Command::Play => {
-                    if !self.playing
-                        && let Some(graph) = &mut self.graph
-                    {
-                        // Mix changes made while stopped take effect at once, not as a fade.
+                } else if let Some(old) = &self.graph {
+                    graph.adopt_state(old);
+                    if !self.playing {
                         graph.settle_gains();
                     }
-                    self.playing = true;
                 }
-                Command::Pause => self.playing = false,
-                Command::Stop => {
-                    self.forget_activity();
-                    self.playing = false;
-                    self.playhead = 0;
-                    if let Some(graph) = &mut self.graph {
-                        graph.reset();
-                    }
-                    moved = true;
+                if let Some(old) = self.graph.replace(graph) {
+                    self.retire(old);
                 }
-                Command::Seek(position) => {
-                    self.playhead = position;
-                    if let Some(graph) = &mut self.graph {
-                        let key = graph.key;
-                        let events = &mut self.events;
-                        graph.seek(position, &mut |element, activity| {
-                            report_activity(events, key, element, activity)
-                        });
-                    }
-                    moved = true;
+            }
+            Command::ClearGraph => {
+                self.forget_activity();
+                self.playing = false;
+                self.playhead = 0;
+                moved = true;
+                if let Some(old) = self.graph.take() {
+                    self.retire(old);
                 }
-                Command::SetParam { id, value } => {
-                    if let Some(graph) = &mut self.graph {
-                        graph.set_param(id, value);
-                    }
+            }
+            Command::Play => {
+                if !self.playing
+                    && let Some(graph) = &mut self.graph
+                {
+                    // Mix changes made while stopped take effect at once, not as a fade.
+                    graph.settle_gains();
                 }
-                Command::StartPreview { id, audio } => {
-                    self.end_preview();
-                    self.preview = Some(PreviewVoice {
-                        id,
-                        audio,
-                        position: 0,
+                if !self.playing {
+                    // Resuming partway through fades in; starting from the top keeps the
+                    // opening attack.
+                    self.fade_gain = if self.fade_frames > 0 && self.playhead != 0 {
+                        0.0
+                    } else {
+                        1.0
+                    };
+                }
+                self.playing = true;
+            }
+            Command::Pause => self.playing = false,
+            Command::Stop => {
+                self.forget_activity();
+                self.playing = false;
+                self.playhead = 0;
+                if let Some(graph) = &mut self.graph {
+                    graph.reset();
+                }
+                moved = true;
+            }
+            Command::Seek(position) => {
+                self.playhead = position;
+                if let Some(graph) = &mut self.graph {
+                    let key = graph.key;
+                    let events = &mut self.events;
+                    graph.seek(position, &mut |element, activity| {
+                        report_activity(events, key, element, activity)
                     });
                 }
-                Command::StopPreview => self.end_preview(),
-                Command::NextPass => {
-                    if let Some(graph) = &mut self.graph {
-                        let key = graph.key;
-                        let events = &mut self.events;
-                        graph.next_pass(self.playhead, &mut |element, activity| {
-                            report_activity(events, key, element, activity)
-                        });
-                    }
+                moved = true;
+            }
+            Command::SetParam { id, value } => {
+                if let Some(graph) = &mut self.graph {
+                    graph.set_param(id, value);
+                }
+            }
+            Command::StartPreview { id, audio } => {
+                self.end_preview();
+                self.preview = Some(PreviewVoice {
+                    id,
+                    audio,
+                    position: 0,
+                });
+            }
+            Command::StopPreview => self.end_preview(),
+            Command::SetOutput {
+                master_volume,
+                fade_ms,
+            } => {
+                self.master_target = master_volume.max(0.0);
+                self.fade_frames = (fade_ms as u64 * self.sample_rate as u64 / 1000) as u32;
+            }
+            Command::NextPass => {
+                if let Some(graph) = &mut self.graph {
+                    let key = graph.key;
+                    let events = &mut self.events;
+                    graph.next_pass(self.playhead, &mut |element, activity| {
+                        report_activity(events, key, element, activity)
+                    });
                 }
             }
         }
@@ -354,9 +423,64 @@ impl AudioEngine {
     /// is playing, then any preview on top. Returns whether the playhead moved.
     fn render(&mut self, frames: usize) -> bool {
         self.mix[..frames * 2].fill(0.0);
-        let moved = self.render_cue(frames);
+        let mut moved = self.render_cue(frames);
+        self.apply_fade(frames);
         self.render_preview(frames);
+        self.apply_master(frames);
+        if self.fade_gain == 0.0
+            && let Some(command) = self.after_fade.take()
+        {
+            // Faded out: carry out what was waiting, then whatever queued up behind it.
+            moved |= self.execute(command);
+            moved |= self.handle_commands();
+        }
         moved
+    }
+
+    /// Scale the cue (all of the mix so far) by the transport fade, moving it a step per
+    /// frame towards 0 if a command waits for the cue to fade out, else towards 1.
+    fn apply_fade(&mut self, frames: usize) {
+        let target = if self.after_fade.is_some() { 0.0 } else { 1.0 };
+        if self.fade_gain == target && target == 1.0 {
+            return;
+        }
+        let step = 1.0 / self.fade_frames.max(1) as f32;
+        let mut gain = self.fade_gain;
+        for frame in self.mix[..frames * 2].as_chunks_mut::<2>().0 {
+            gain = if target > gain {
+                (gain + step).min(target)
+            } else {
+                (gain - step).max(target)
+            };
+            frame[0] *= gain;
+            frame[1] *= gain;
+        }
+        self.fade_gain = gain;
+    }
+
+    /// Scale the whole mix by the master gain, gliding it towards its target.
+    fn apply_master(&mut self, frames: usize) {
+        let mix = &mut self.mix[..frames * 2];
+        let target = self.master_target;
+        if self.master_gain == target {
+            if target != 1.0 {
+                mix.iter_mut().for_each(|s| *s *= target);
+            }
+            return;
+        }
+        let smoothing = gain_smoothing(self.sample_rate);
+        let mut gain = self.master_gain;
+        for frame in mix.as_chunks_mut::<2>().0 {
+            gain += (target - gain) * smoothing;
+            frame[0] *= gain;
+            frame[1] *= gain;
+        }
+        // Land exactly on the target once inaudibly close (also keeps denormals away).
+        self.master_gain = if (gain - target).abs() < 1e-5 {
+            target
+        } else {
+            gain
+        };
     }
 
     /// Add the preview's next `frames` to the mix; end it when its sound runs out.

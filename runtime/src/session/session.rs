@@ -9,10 +9,13 @@ pub type SessionId = u64;
 /// Global audio settings for the entire session
 #[derive(Debug, Clone)]
 pub struct GlobalSettings {
+    /// Linear gain of everything the engine plays.
     pub master_volume: f32,
     pub sample_rate: u32,
     pub output_channels: u8,
-    pub default_fade_time_ms: u32,
+    /// Length of the fade when playback stops, pauses, switches cue or resumes partway
+    /// through a cue, in milliseconds. 0 cuts at once.
+    pub fade_ms: u32,
 }
 
 impl Default for GlobalSettings {
@@ -21,7 +24,7 @@ impl Default for GlobalSettings {
             master_volume: 1.0,
             sample_rate: 48000,
             output_channels: 2,
-            default_fade_time_ms: 100,
+            fade_ms: file_format::project::model::default_fade_ms(),
         }
     }
 }

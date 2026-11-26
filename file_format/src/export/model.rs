@@ -3,6 +3,7 @@
 //! Sample positions are at [`RuntimeSession::sample_rate`]; the runtime rescales them to its
 //! device rate when it loads the export.
 
+use crate::LoadPriority;
 use crate::keys::{AssetKey, ClipKey, CueKey, ElementKey};
 use crate::version::ExportFileVersion;
 use serde::{Deserialize, Serialize};
@@ -14,7 +15,11 @@ pub struct RuntimeSession {
     pub banks: Vec<RuntimeBank>,
     pub cues: Vec<RuntimeCue>,
     pub assets: Vec<RuntimeAssetRef>,
-    pub manifest_hash: u64,
+    /// Linear gain of everything the engine plays.
+    pub master_volume: f32,
+    /// Length of the fade when playback stops, pauses, switches cue or resumes partway
+    /// through a cue, in milliseconds.
+    pub fade_ms: u32,
     /// Definitions of the engine parameters the cues' rules read, sorted by name.
     pub parameters: Vec<RuntimeParameter>,
 }
@@ -33,6 +38,7 @@ pub struct RuntimeParameter {
 pub struct RuntimeBank {
     pub name: Option<String>,
     pub cue_keys: Vec<CueKey>,
+    pub load_priority: LoadPriority,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -56,8 +56,11 @@ fn project(dir: &Path, rate: u32) -> Project {
         version: file_format::CURRENT_PROJECT_VERSION,
         session: ProjectSession {
             sample_rate: rate,
+            master_volume: 1.0,
+            fade_ms: 100,
             banks: vec![ProjectBank {
                 name: "Music".into(),
+                load_priority: file_format::LoadPriority::Essential,
                 cues: vec![ProjectCue {
                     name: "Theme".into(),
                     layers: vec![
@@ -254,5 +257,102 @@ fn missing_audio_and_bad_files_are_reported() {
     bytes[4] = bytes[4].wrapping_add(1);
     let err = deserialize_runtime(&bytes).unwrap_err().to_string();
     assert!(err.contains("cannot be read"), "{err}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn banks_load_when_their_priority_says() {
+    use file_format::LoadPriority;
+    const SR: u32 = 48_000;
+    let dir = temp_dir("priority");
+    let mut project = project(&dir, SR);
+    project.session.master_volume = 0.5;
+    project.session.fade_ms = 30;
+    let music = project.session.banks[0].clone();
+    for (name, load_priority) in [
+        ("Later", LoadPriority::OnDemand),
+        ("Ambient", LoadPriority::Background),
+    ] {
+        project.session.banks.push(ProjectBank {
+            name: name.into(),
+            load_priority,
+            ..music.clone()
+        });
+    }
+    let path = export(&project, &dir);
+    let (mut handle, mut engine) = create_engine(SR, 2);
+    let loaded = load_export(&path, &handle.loader()).unwrap();
+    assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+    let settings = &loaded.session.global_settings;
+    assert_eq!((settings.master_volume, settings.fade_ms), (0.5, 30));
+
+    // Only the Essential bank's audio is read before `load_export` returns; the others keep
+    // their clips' places and lengths.
+    for (bank_id, essential) in [(0, true), (1, false), (2, false)] {
+        let bank = loaded.session.get_bank(bank_id).unwrap();
+        assert_eq!(bank.is_loaded, essential, "bank {bank_id}");
+        assert_eq!(bank.memory_usage() > 0, essential, "bank {bank_id}");
+        let clip = &bank.get_cue(0).unwrap().layers[0].elements[0].clips[0];
+        assert_eq!(clip.len_samples(), SR as u64 / 2, "bank {bank_id}");
+    }
+
+    let wait_for_bank = |handle: &mut runtime::AudioEngineHandle, bank_id: u64| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let arrived = handle
+                .poll_events()
+                .any(|e| matches!(e, runtime::UIEvent::BankLoaded(b) if b == bank_id));
+            if arrived {
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "bank {bank_id} never loaded"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    };
+    // Handing the session over loads the Background bank without being asked.
+    handle.replace_session(loaded.session, loaded.first_cue);
+    wait_for_bank(&mut handle, 2);
+    assert!(handle.session().get_bank(2).unwrap().memory_usage() > 0);
+    assert!(!handle.session().get_bank(1).unwrap().is_loaded);
+
+    // Selecting a cue of the OnDemand bank loads it; it then plays at the master volume.
+    handle.send(EngineMessage::SelectCue {
+        bank_id: 1,
+        cue_id: 0,
+    });
+    wait_for_bank(&mut handle, 1);
+    handle.send(EngineMessage::Play);
+    let mut buf = vec![0.0f32; SR as usize / 2 * 2];
+    handle.poll_events().for_each(drop);
+    engine.process_block(&mut buf);
+    let level = buf[2 * 20_000];
+    assert!((level - 0.25).abs() < 1e-3, "{level}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_cue_handed_over_gets_its_bank_loaded() {
+    use file_format::LoadPriority;
+    let dir = temp_dir("active_on_demand");
+    let mut project = project(&dir, 48_000);
+    project.session.banks[0].load_priority = LoadPriority::OnDemand;
+    let path = export(&project, &dir);
+    let (mut handle, _engine) = create_engine(48_000, 2);
+    let loaded = load_export(&path, &handle.loader()).unwrap();
+    assert!(!loaded.session.get_bank(0).unwrap().is_loaded);
+    let cue = loaded.cue("Music", "Theme");
+    handle.replace_session(loaded.session, cue);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while handle.session().get_bank(0).unwrap().memory_usage() == 0 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the bank never loaded"
+        );
+        handle.poll_events().for_each(drop);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }

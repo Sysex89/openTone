@@ -1,4 +1,3 @@
-use crate::cue::trigger::TriggerParameters;
 use crate::layer::Layer;
 
 /// Unique identifier for a cue
@@ -12,7 +11,6 @@ pub struct Cue {
     pub id: CueId,
     pub name: String,
     pub layers: Vec<Layer>,
-    pub trigger_params: TriggerParameters,
     pub sample_rate: u32,
     pub loop_enabled: bool,
     pub loop_start: u64,
@@ -31,7 +29,6 @@ impl Cue {
             id,
             name,
             layers: Vec::new(),
-            trigger_params: TriggerParameters::default(),
             sample_rate,
             loop_enabled: false,
             loop_start: 0,

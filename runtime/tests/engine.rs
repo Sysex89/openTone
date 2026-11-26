@@ -18,13 +18,27 @@ struct Rig {
 }
 
 impl Rig {
+    /// An engine with the default session (bank 0 holding cue 0), but with the transport
+    /// fade off so stopping and switching cue take effect at once; the fade has tests of its
+    /// own.
     fn new() -> Self {
-        let (handle, engine) = create_engine(SR, 2);
-        Self {
+        let (mut handle, engine) = create_engine(SR, 2);
+        let mut session = Session::new("Test".into());
+        session.global_settings.fade_ms = 0;
+        let mut bank = runtime::Bank::new(0, "Default Bank".into(), LoadPriority::Essential);
+        bank.add_cue(runtime::Cue::new(0, "Default Cue".into(), SR));
+        session.add_bank(bank);
+        let _ = session.load_bank(0);
+        handle.replace_session(session, Some((0, 0)));
+        let mut rig = Self {
             handle,
             engine,
             events: Vec::new(),
-        }
+        };
+        // Let the audio thread take the session, so its graph is not still in flight.
+        rig.block();
+        rig.events.clear();
+        rig
     }
 
     fn send(&mut self, m: EngineMessage) {
@@ -1337,6 +1351,9 @@ fn selecting_a_cue_loads_its_bank_and_the_active_bank_stays_loaded() {
     assert!(wait_until(&mut rig, |events| events
         .iter()
         .any(|e| matches!(e, UIEvent::BankLoaded(1)))));
+    // Let the audio thread take the edits: more graphs than may be in flight at once were
+    // sent while it was not running.
+    rig.block();
     rig.send(EngineMessage::Play);
     assert!((left(&rig.block())[100] - 0.5).abs() < 1e-3);
 
@@ -1745,4 +1762,136 @@ fn relinking_several_files_at_once_leaves_no_stale_reports() {
         .iter()
         .any(|e| matches!(e, UIEvent::ClipLoadFailed { path, .. } if path.starts_with("/gone")));
     assert!(!stale, "no failure reported for a path no clip uses");
+}
+
+// ---------- Master volume and transport fade ----------
+
+/// A rig playing a constant 0.5 on cue 0 for two seconds, with the transport fade set to
+/// `fade_ms`.
+fn dc_rig(fade_ms: u32) -> Rig {
+    let mut rig = Rig::new().with_element(ElementType::Sequential, 0, 2 * SR as u64);
+    rig.add_clip(0, dc_clip(1, 2 * SR as usize, 0.5));
+    rig.send(EngineMessage::SetFadeTime { ms: fade_ms });
+    rig
+}
+
+/// Largest difference between neighbouring frames of the left channel.
+fn largest_step(buf: &[f32]) -> f32 {
+    left(buf)
+        .windows(2)
+        .fold(0.0, |a, w| a.max((w[1] - w[0]).abs()))
+}
+
+#[test]
+fn master_volume_scales_the_output_and_glides_there() {
+    let mut rig = dc_rig(0);
+    rig.send(EngineMessage::Play);
+    let out = rig.block();
+    assert!((out[0] - 0.5).abs() < 1e-6);
+    rig.send(EngineMessage::SetMasterVolume { volume: 0.5 });
+    let out = rig.render(SR as usize / 10);
+    assert!(largest_step(&out) < 0.01, "glides: {}", largest_step(&out));
+    let settled = *left(&out).last().unwrap();
+    assert!((settled - 0.25).abs() < 1e-4, "{settled}");
+    assert_eq!(
+        rig.last_session().unwrap().global_settings.master_volume,
+        0.5
+    );
+    // It is an edit: undo brings the old level back.
+    rig.send(EngineMessage::Undo);
+    let out = rig.render(SR as usize / 10);
+    assert!((*left(&out).last().unwrap() - 0.5).abs() < 1e-4);
+    assert_eq!(
+        rig.last_session().unwrap().global_settings.master_volume,
+        1.0
+    );
+}
+
+#[test]
+fn stop_fades_out_over_the_fade_time_then_rewinds() {
+    let fade_frames = SR as usize / 100; // 10 ms
+    let mut rig = dc_rig(10);
+    rig.send(EngineMessage::Play);
+    rig.render(SR as usize / 10);
+    rig.send(EngineMessage::Stop);
+    assert!(
+        !rig.handle.is_playing(),
+        "the handle reports the stop at once"
+    );
+    let out = left(&rig.render(2 * fade_frames));
+    assert!(out[0] > 0.49, "starts from full level: {}", out[0]);
+    assert!(
+        out[fade_frames / 2] > 0.2 && out[fade_frames / 2] < 0.3,
+        "halfway: {}",
+        out[fade_frames / 2]
+    );
+    assert!(out[fade_frames..].iter().all(|&s| s == 0.0), "silent after");
+    let step = out
+        .windows(2)
+        .fold(0.0f32, |a, w| a.max((w[1] - w[0]).abs()));
+    assert!(step < 0.5 / fade_frames as f32 * 1.01, "no jump: {step}");
+    assert_eq!(rig.last_playhead(), Some(0), "rewound once faded");
+}
+
+#[test]
+fn without_a_fade_stop_cuts_at_once() {
+    let mut rig = dc_rig(0);
+    rig.send(EngineMessage::Play);
+    rig.block();
+    rig.send(EngineMessage::Stop);
+    assert_eq!(peak(&rig.block()), 0.0);
+}
+
+#[test]
+fn resuming_partway_fades_in_but_starting_from_the_top_does_not() {
+    let fade_frames = SR as usize / 100;
+    let mut rig = dc_rig(10);
+    rig.send(EngineMessage::Play);
+    let out = left(&rig.block());
+    assert!(
+        (out[0] - 0.5).abs() < 1e-6,
+        "the opening is kept: {}",
+        out[0]
+    );
+    rig.send(EngineMessage::Pause);
+    rig.render(2 * fade_frames);
+    rig.send(EngineMessage::Play);
+    let out = left(&rig.render(2 * fade_frames));
+    assert!(out[0] < 0.01, "fades in: {}", out[0]);
+    assert!((out[fade_frames + 10] - 0.5).abs() < 1e-6);
+    // Stop rewinds, so playing again starts from the top at full level.
+    rig.send(EngineMessage::Stop);
+    rig.render(2 * fade_frames);
+    rig.send(EngineMessage::Play);
+    let out = left(&rig.block());
+    assert!((out[0] - 0.5).abs() < 1e-6, "{}", out[0]);
+}
+
+#[test]
+fn switching_cue_fades_the_old_one_out() {
+    let fade_frames = SR as usize / 100;
+    let mut rig = dc_rig(10);
+    rig.send(EngineMessage::CreateCue {
+        bank_id: 0,
+        name: "Other".into(),
+    });
+    rig.send(EngineMessage::Play);
+    rig.render(SR as usize / 10);
+    rig.send(EngineMessage::SelectCue {
+        bank_id: 0,
+        cue_id: 1,
+    });
+    let out = left(&rig.render(2 * fade_frames));
+    assert!(out[0] > 0.49, "{}", out[0]);
+    assert!(out[fade_frames..].iter().all(|&s| s == 0.0));
+    let step = out
+        .windows(2)
+        .fold(0.0f32, |a, w| a.max((w[1] - w[0]).abs()));
+    assert!(step < 0.5 / fade_frames as f32 * 1.01, "no jump: {step}");
+    assert_eq!(
+        rig.last_playhead(),
+        Some(0),
+        "the new cue waits at its start"
+    );
+    assert_eq!(rig.last_session().unwrap().global_settings.fade_ms, 10);
 }

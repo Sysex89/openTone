@@ -15,7 +15,6 @@ pub struct BankBrowserState {
     pub new_cue_name: String,
     pub rename_bank_name: String,
     pub rename_cue_name: String,
-    pub selected_priority: LoadPriority,
 }
 
 pub struct BankBrowser;
@@ -33,6 +32,25 @@ impl BankBrowser {
                 // Session info
                 if let Some(session) = &state.session {
                     ui.label(format!("Session: {}", session.name));
+                    ui.horizontal(|ui| {
+                        let mut fade_ms = session.global_settings.fade_ms;
+                        let label = ui.label("Fade");
+                        let response = ui
+                            .add(
+                                egui::DragValue::new(&mut fade_ms)
+                                    .range(0..=5000)
+                                    .suffix(" ms"),
+                            )
+                            .labelled_by(label.id)
+                            .on_hover_text(
+                                "How long playback takes to fade out when it stops, pauses or \
+                                 switches cue, and to fade in when it resumes partway through a \
+                                 cue (0 cuts at once)",
+                            );
+                        if response.changed() {
+                            engine.send(runtime::EngineMessage::SetFadeTime { ms: fade_ms });
+                        }
+                    });
                     ui.separator();
                 }
 
@@ -45,7 +63,7 @@ impl BankBrowser {
                         // Add state for dialog management to DawState later
                         engine.send(runtime::EngineMessage::CreateBank {
                             name: format!("Bank {}", state.banks.len() + 1),
-                            load_priority: LoadPriority::OnDemand,
+                            load_priority: LoadPriority::Essential,
                         });
                     }
 
@@ -315,7 +333,29 @@ impl BankBrowser {
 
                         // Bank info
                         ui.horizontal(|ui| {
-                            ui.small(format!("Priority: {:?}", bank.load_priority));
+                            let mut priority = bank.load_priority;
+                            let label = ui.small("Load");
+                            egui::ComboBox::from_id_salt(("load_priority", bank.id))
+                                .selected_text(egui::RichText::new(priority.label()).small())
+                                .show_ui(ui, |ui| {
+                                    for option in LoadPriority::ALL {
+                                        ui.selectable_value(&mut priority, option, option.label());
+                                    }
+                                })
+                                .response
+                                .labelled_by(label.id)
+                                .on_hover_text(
+                                    "When a game loads this bank's audio: Essential with the \
+                                     export, Background straight after it, On demand when the \
+                                     game asks for the bank or plays one of its cues. The \
+                                     editor loads every bank.",
+                                );
+                            if priority != bank.load_priority {
+                                engine.send(runtime::EngineMessage::SetBankLoadPriority {
+                                    bank_id: bank.id,
+                                    load_priority: priority,
+                                });
+                            }
                             ui.small(if is_loaded {
                                 format!(
                                     "Audio: {:.1} MB",

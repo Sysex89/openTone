@@ -49,7 +49,24 @@ engine.set_parameter("tension", 0.8); // read by conditional rules
 ```
 
 Parameters the editor defines come with the export: until the game sets one it reads its
-default, and values set are kept in its range.
+default, and values set are kept in its range. So do the master volume and the fade time
+(how long playback takes to fade out when it stops, pauses or switches cue, and to fade in
+when it resumes partway through a cue).
+
+Each bank has a load priority, set in the editor's bank list:
+
+- **Essential**: its audio is read by `load_export`, before it returns.
+- **Background**: read in the background straight after `replace_session`.
+- **On demand**: read when the game sends `EngineMessage::LoadBank(id)`, or when one of its
+  cues is selected or handed to `replace_session`. Load it ahead of time (on entering a
+  level, say): a cue played before its audio has arrived is silent where the audio is
+  missing. `UIEvent::BankLoaded(id)` reports when it is all there.
+
+`EngineMessage::UnloadBank(id)` frees a bank's audio again. The editor itself loads every
+bank, whatever its priority.
+
+Exports are versioned; an export made by an older editor with a different major version is
+refused, and needs exporting again.
 
 Call `engine.poll_events()` regularly (e.g. once per frame). To try an export from the
 command line:

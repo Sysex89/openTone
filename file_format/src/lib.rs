@@ -5,11 +5,12 @@ pub mod behavior;
 pub mod diagnostics;
 pub mod export;
 pub mod keys;
-pub mod manifest;
+pub mod load_priority;
 pub mod project;
 pub mod version;
 
 pub use diagnostics::{ExportDiagnostic, ExportDiagnosticLevel};
+pub use load_priority::LoadPriority;
 pub use version::{
     CURRENT_EXPORT_VERSION, CURRENT_PROJECT_VERSION, ExportFileVersion, ProjectFileVersion,
 };

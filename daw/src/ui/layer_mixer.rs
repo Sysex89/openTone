@@ -23,14 +23,27 @@ impl LayerMixer {
         let Some(cue) = state.current_cue() else {
             return;
         };
-        if cue.layers.is_empty() {
-            return;
-        }
         let mut track_edit = None;
         egui::CollapsingHeader::new("Tracks")
             .default_open(true)
             .show(ui, |ui| {
-                let last = cue.layers.len() - 1;
+                if let Some(session) = &state.session {
+                    let mut volume = session.global_settings.master_volume;
+                    ui.horizontal_wrapped(|ui| {
+                        ui.add_sized(
+                            [90.0, ui.spacing().interact_size.y],
+                            egui::Label::new("Master"),
+                        )
+                        .on_hover_text("Level of everything the session plays");
+                        if mix_slider(ui, &mut volume, 0.0..=2.0, "Vol").changed() {
+                            engine_handle.send(EngineMessage::SetMasterVolume { volume });
+                        }
+                    });
+                    if !cue.layers.is_empty() {
+                        ui.separator();
+                    }
+                }
+                let last = cue.layers.len().saturating_sub(1);
                 for (index, layer) in cue.layers.iter().enumerate() {
                     let (mut volume, mut pan, mut mute, mut solo) =
                         (layer.volume, layer.pan, layer.mute, layer.solo);

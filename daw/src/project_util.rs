@@ -6,7 +6,7 @@ use file_format::behavior::{behavior_from_params, behavior_params, rescale_param
 use file_format::project::model::*;
 use runtime::element::Element;
 use runtime::layer::Layer;
-use runtime::{Bank, BankId, Clip, Cue, CueId, ElementType, LoadPriority, ParameterDef, Session};
+use runtime::{Bank, BankId, Clip, Cue, CueId, ElementType, ParameterDef, Session};
 
 fn element_type_name(t: ElementType) -> &'static str {
     match t {
@@ -84,6 +84,7 @@ pub fn build_project_from_state(state: &DawState) -> Option<Project> {
         banks.push(ProjectBank {
             name: b.name.clone(),
             cues,
+            load_priority: b.load_priority,
         });
     }
     let ui_state = UiState {
@@ -120,6 +121,8 @@ pub fn build_project_from_state(state: &DawState) -> Option<Project> {
                     })
                 })
                 .collect(),
+            master_volume: session_info.global_settings.master_volume,
+            fade_ms: session_info.global_settings.fade_ms,
         },
         ui_state: Some(ui_state),
         metadata,
@@ -239,6 +242,8 @@ pub fn build_session_from_project(
         .unwrap_or_else(|| "Untitled".to_string());
     let mut session = Session::new(title);
     session.global_settings.sample_rate = engine_rate;
+    session.global_settings.master_volume = project.session.master_volume.max(0.0);
+    session.global_settings.fade_ms = project.session.fade_ms;
     session.project_path = path;
     session.parameters = project
         .session
@@ -256,7 +261,8 @@ pub fn build_session_from_project(
 
     for (bank_index, pbank) in project.session.banks.iter().enumerate() {
         let bank_id = bank_index as BankId;
-        let mut bank = Bank::new(bank_id, pbank.name.clone(), LoadPriority::Essential);
+        // The editor loads every bank; the priority is for games.
+        let mut bank = Bank::new(bank_id, pbank.name.clone(), pbank.load_priority);
         for (cue_index, pcue) in pbank.cues.iter().enumerate() {
             let cue_id = cue_index as CueId;
             let mut cue = Cue::new(cue_id, pcue.name.clone(), engine_rate);
@@ -428,9 +434,12 @@ mod tests {
             version: file_format::CURRENT_PROJECT_VERSION,
             session: ProjectSession {
                 sample_rate: ENGINE_RATE,
+                master_volume: 1.0,
+                fade_ms: 100,
                 banks: vec![
                     ProjectBank {
                         name: "Music".into(),
+                        load_priority: file_format::LoadPriority::Essential,
                         cues: vec![ProjectCue {
                             name: "Intro".into(),
                             layers: vec![ProjectLayer {
@@ -448,6 +457,7 @@ mod tests {
                     },
                     ProjectBank {
                         name: "SFX".into(),
+                        load_priority: file_format::LoadPriority::Essential,
                         cues: vec![ProjectCue {
                             name: "Hit".into(),
                             layers: vec![],

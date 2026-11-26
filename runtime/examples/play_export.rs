@@ -33,7 +33,24 @@ fn main() -> anyhow::Result<()> {
     let Some(cue) = cue else {
         anyhow::bail!("the export has no cues");
     };
+    // A bank not loaded with the export (On demand or Background) is read once the session
+    // is handed over; wait for it, so the cue does not start silent.
+    let loaded = export.session.get_bank(cue.0).is_some_and(|b| b.is_loaded);
     engine.replace_session(export.session, Some(cue));
+    let mut ready = loaded;
+    if !ready {
+        println!("Loading the cue's bank...");
+    }
+    while !ready {
+        for event in engine.poll_events() {
+            match event {
+                UIEvent::BankLoaded(id) if id == cue.0 => ready = true,
+                UIEvent::OutputUnavailable(reason) => eprintln!("no audio output: {reason}"),
+                _ => {}
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
     engine.send(EngineMessage::Play);
     println!("Playing. Type name=value to set a parameter, Ctrl+C to stop.");
 

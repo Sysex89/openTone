@@ -1,3 +1,4 @@
+use crate::LoadPriority;
 use crate::version::ProjectFileVersion;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -20,6 +21,23 @@ pub struct ProjectSession {
     /// format 1.7; older files have none).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub parameters: Vec<ProjectParameter>,
+    /// Linear gain of everything the engine plays (added in project format 1.8).
+    #[serde(default = "default_master_volume")]
+    pub master_volume: f32,
+    /// Length of the fade when playback stops, pauses, switches cue or resumes partway
+    /// through a cue, in milliseconds (added in project format 1.8).
+    #[serde(default = "default_fade_ms")]
+    pub fade_ms: u32,
+}
+
+/// Master volume of projects that predate it.
+pub fn default_master_volume() -> f32 {
+    1.0
+}
+
+/// Fade length of projects that predate it, and of new sessions.
+pub fn default_fade_ms() -> u32 {
+    100
 }
 
 /// An engine parameter's definition: the value it has until a game sets it, and the range
@@ -36,6 +54,14 @@ pub struct ProjectParameter {
 pub struct ProjectBank {
     pub name: String,
     pub cues: Vec<ProjectCue>,
+    /// When a game loads the bank (added in project format 1.8; older banks are Essential,
+    /// loaded with the export, as all banks were).
+    #[serde(default = "essential")]
+    pub load_priority: LoadPriority,
+}
+
+fn essential() -> LoadPriority {
+    LoadPriority::Essential
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

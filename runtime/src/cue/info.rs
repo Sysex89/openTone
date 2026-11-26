@@ -1,5 +1,4 @@
 use crate::{
-    cue::trigger::TriggerParameters,
     cue::{Cue, CueId},
     layer::LayerInfo,
 };
@@ -10,7 +9,6 @@ pub struct CueInfo {
     pub id: CueId,
     pub name: String,
     pub layers: Vec<LayerInfo>,
-    pub trigger_params: TriggerParameters,
     pub duration_samples: u64,
     pub loop_enabled: bool,
     pub loop_start: u64,
@@ -23,7 +21,6 @@ impl From<&Cue> for CueInfo {
             id: cue.id,
             name: cue.name.clone(),
             layers: cue.layers.iter().map(LayerInfo::from).collect(),
-            trigger_params: cue.trigger_params.clone(),
             duration_samples: cue.duration_samples(),
             loop_enabled: cue.loop_enabled,
             loop_start: cue.loop_start,

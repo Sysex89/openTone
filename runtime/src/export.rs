@@ -8,8 +8,12 @@
 //! engine.send(runtime::EngineMessage::Play);
 //! ```
 //!
-//! Loading reads and decodes every audio file, so do it off the UI thread for large exports
-//! ([`AssetLoader`] is cheap to clone and can be used from any thread).
+//! Loading reads and decodes the audio of every bank whose [`LoadPriority`] is `Essential`,
+//! so do it off the UI thread for large exports ([`AssetLoader`] is cheap to clone and can be
+//! used from any thread). The other banks arrive unloaded: `Background` banks load on their
+//! own once the session is handed to the engine, `OnDemand` banks when the game sends
+//! `EngineMessage::LoadBank` or selects one of their cues. A cue played before its bank's
+//! audio has arrived plays silence where the audio is missing.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -19,7 +23,7 @@ use file_format::export::model::{RuntimePlaybackMode, RuntimeSession};
 use file_format::export::serialize::deserialize_runtime;
 
 use crate::assets::AssetLoader;
-use crate::element::{Element, ElementType};
+use crate::element::{Clip, Element, ElementType};
 use crate::layer::Layer;
 use crate::{Bank, BankId, Cue, CueId, LoadPriority, ParameterDef, Session};
 
@@ -54,7 +58,8 @@ pub fn load_export(path: &Path, loader: &AssetLoader) -> Result<LoadedExport> {
     Ok(session_from_export(&export, &name, base_dir, loader))
 }
 
-/// Build a session from a decoded export, loading its audio with `loader`. Relative audio
+/// Build a session from a decoded export, loading the audio of its `Essential` banks with
+/// `loader`. Relative audio
 /// paths are resolved against `base_dir`. Positions are rescaled from the export's sample
 /// rate to the loader's (the engine's).
 pub fn session_from_export(
@@ -76,13 +81,15 @@ pub fn session_from_export(
             (samples as u128 * engine_rate as u128 / export_rate as u128) as u64
         }
     };
-    let asset_paths: HashMap<_, _> = export.assets.iter().map(|a| (a.key, &a.path)).collect();
+    let assets: HashMap<_, _> = export.assets.iter().map(|a| (a.key, a)).collect();
     let cues: HashMap<_, _> = export.cues.iter().map(|c| (c.key, c)).collect();
     let mut warnings = Vec::new();
     let mut first_cue = None;
 
     let mut session = Session::new(name.to_string());
     session.global_settings.sample_rate = engine_rate;
+    session.global_settings.master_volume = export.master_volume.max(0.0);
+    session.global_settings.fade_ms = export.fade_ms;
     session.parameters = export
         .parameters
         .iter()
@@ -94,7 +101,8 @@ pub fn session_from_export(
             .name
             .clone()
             .unwrap_or_else(|| format!("Bank {bank_index}"));
-        let mut bank = Bank::new(bank_id, bank_name.clone(), LoadPriority::Essential);
+        let essential = export_bank.load_priority == LoadPriority::Essential;
+        let mut bank = Bank::new(bank_id, bank_name.clone(), export_bank.load_priority);
         for (cue_index, cue_key) in export_bank.cue_keys.iter().enumerate() {
             let Some(export_cue) = cues.get(cue_key) else {
                 warnings.push(format!("{bank_name}: cue {:016x} is missing", cue_key.0));
@@ -139,15 +147,31 @@ pub fn session_from_export(
                     }
                     element.set_behavior_params(params);
                     for export_clip in &export_element.clips {
-                        let loaded = asset_paths
+                        let offset = scale(export_clip.element_offset_samples);
+                        let loaded = assets
                             .get(&export_clip.asset_key)
                             .context("audio file is not listed in the export")
-                            .and_then(|path| {
-                                let path = base_dir.join(path); // absolute paths stay as they are
-                                loader.clip(
-                                    &path.to_string_lossy(),
-                                    scale(export_clip.element_offset_samples),
-                                )
+                            .and_then(|asset| {
+                                // Absolute paths stay as they are.
+                                let path = base_dir.join(&asset.path);
+                                let path = path.to_string_lossy();
+                                if essential {
+                                    return loader.clip(&path, offset);
+                                }
+                                // Keeps its place and length until the bank is loaded.
+                                let name = asset.original_name.clone().unwrap_or_else(|| {
+                                    Path::new(&asset.path)
+                                        .file_name()
+                                        .map_or(path.to_string(), |n| {
+                                            n.to_string_lossy().into_owned()
+                                        })
+                                });
+                                Ok(Clip::missing(
+                                    path,
+                                    name,
+                                    offset,
+                                    scale(export_clip.length_samples),
+                                ))
                             });
                         match loaded {
                             Ok(mut clip) => {
@@ -167,7 +191,9 @@ pub fn session_from_export(
             bank.add_cue(cue);
         }
         session.add_bank(bank);
-        let _ = session.load_bank(bank_id);
+        if essential {
+            let _ = session.load_bank(bank_id);
+        }
     }
     LoadedExport {
         session,

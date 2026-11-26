@@ -6,8 +6,11 @@ fn demo_project() -> Project {
         version: file_format::CURRENT_PROJECT_VERSION,
         session: ProjectSession {
             sample_rate: 48000,
+            master_volume: 1.0,
+            fade_ms: 100,
             banks: vec![ProjectBank {
                 name: "BankA".into(),
+                load_priority: file_format::LoadPriority::Essential,
                 cues: vec![ProjectCue {
                     name: "Cue1".into(),
                     layers: vec![ProjectLayer {
@@ -107,6 +110,9 @@ fn export_survives_the_file_encoding() {
         });
     project.session.banks[0].cues[0].layers[0].pan = Some(-0.5);
     project.session.banks[0].cues[0].layers[0].name = Some("Pads".into());
+    project.session.banks[0].load_priority = file_format::LoadPriority::Background;
+    project.session.master_volume = 0.7;
+    project.session.fade_ms = 250;
     project.session.parameters = vec![
         ProjectParameter {
             name: "tension".into(),
@@ -134,6 +140,11 @@ fn export_survives_the_file_encoding() {
         Some(&serde_json::json!("EqualPower"))
     );
     assert_eq!(decoded.cues[0].name.as_deref(), Some("Cue1"));
+    assert_eq!((decoded.master_volume, decoded.fade_ms), (0.7, 250));
+    assert_eq!(
+        decoded.banks[0].load_priority,
+        file_format::LoadPriority::Background
+    );
     assert_eq!(decoded.cues[0].layers[0].name.as_deref(), Some("Pads"));
     assert_eq!(element.name.as_deref(), Some("Elem1"));
     let parameters: Vec<_> = decoded

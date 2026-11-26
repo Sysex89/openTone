@@ -270,7 +270,7 @@ impl CueGraph {
         let frames = out.len() / 2;
         let end = start + frames as u64;
         let bus = &mut bus[..out.len()];
-        let smoothing = 1.0 - (-1.0 / (GAIN_SMOOTHING_SECONDS * sample_rate.max(1) as f32)).exp();
+        let smoothing = gain_smoothing(sample_rate);
         let Self {
             layers,
             elements,
@@ -324,6 +324,11 @@ impl CueGraph {
             }
         }
     }
+}
+
+/// How far a smoothed gain moves towards its target each frame at `sample_rate`.
+pub(crate) fn gain_smoothing(sample_rate: u32) -> f32 {
+    1.0 - (-1.0 / (GAIN_SMOOTHING_SECONDS * sample_rate.max(1) as f32)).exp()
 }
 
 /// Add `bus` into `out` at the layer gain, gliding `gain` towards `target`.

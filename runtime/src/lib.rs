@@ -16,8 +16,8 @@ pub mod layer;
 pub mod session;
 
 pub use assets::{AssetLoader, AudioData};
-pub use bank::{Bank, BankCategory, BankId, BankInfo, LoadPriority};
-pub use cue::{Cue, CueId, CueInfo, TriggerParameters};
+pub use bank::{Bank, BankId, BankInfo, LoadPriority};
+pub use cue::{Cue, CueId, CueInfo};
 pub use element::{Clip, ClipInfo, CrossfadeCurve, Element, ElementInfo, ElementType};
 pub use engine::AudioEngine;
 pub use export::{LoadedExport, load_export, session_from_export};

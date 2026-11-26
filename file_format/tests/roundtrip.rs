@@ -101,8 +101,11 @@ fn sample_project() -> Project {
         version: file_format::CURRENT_PROJECT_VERSION,
         session: ProjectSession {
             sample_rate: 44_100,
+            master_volume: 1.0,
+            fade_ms: 100,
             banks: vec![ProjectBank {
                 name: "B".into(),
+                load_priority: file_format::LoadPriority::Essential,
                 cues: vec![ProjectCue {
                     name: "C".into(),
                     layers: vec![ProjectLayer {
@@ -162,6 +165,13 @@ fn legacy_string_behaviors_are_migrated() {
     let project = load_project_from_reader(json.as_bytes()).unwrap();
     let layer = &project.session.banks[0].cues[0].layers[0];
     assert!(layer.name.is_none(), "files without layer names still load");
+    // Settings added since read as the behavior the file was made with.
+    assert_eq!(project.session.master_volume, 1.0);
+    assert_eq!(project.session.fade_ms, 100);
+    assert_eq!(
+        project.session.banks[0].load_priority,
+        file_format::LoadPriority::Essential
+    );
     assert!(matches!(
         layer.elements[0].behavior,
         ElementPlaybackMode::RoundRobin

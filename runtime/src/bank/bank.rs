@@ -7,19 +7,7 @@ use std::sync::Arc;
 /// Unique identifier for a bank
 pub type BankId = u64;
 
-/// Loading priority for banks
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum LoadPriority {
-    /// Always loaded (e.g., UI sounds, essential game sounds)
-    Essential,
-    /// Load when entering a specific scene or area
-    #[default]
-    OnDemand,
-    /// Load during idle time or in background
-    Background,
-    /// Streaming - load chunks as needed
-    Streaming,
-}
+pub use file_format::LoadPriority;
 
 /// A bank is a collection of related cues
 #[derive(Clone, Debug)]
@@ -162,29 +150,5 @@ impl Bank {
             .iter()
             .map(|(id, cue)| (*id, cue.name.clone()))
             .collect()
-    }
-}
-
-/// Categories for organizing banks
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum BankCategory {
-    UI,
-    Music,
-    SFX,
-    Voice,
-    Ambience,
-    Custom(String),
-}
-
-impl BankCategory {
-    pub fn name(&self) -> &str {
-        match self {
-            BankCategory::UI => "UI",
-            BankCategory::Music => "Music",
-            BankCategory::SFX => "Sound Effects",
-            BankCategory::Voice => "Voice",
-            BankCategory::Ambience => "Ambience",
-            BankCategory::Custom(name) => name,
-        }
     }
 }

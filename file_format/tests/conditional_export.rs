@@ -9,8 +9,11 @@ fn export_conditional_element_json_structure() {
         version: file_format::version::CURRENT_PROJECT_VERSION,
         session: ProjectSession {
             sample_rate: 48000,
+            master_volume: 1.0,
+            fade_ms: 100,
             banks: vec![ProjectBank {
                 name: "Bank".into(),
+                load_priority: file_format::LoadPriority::Essential,
                 cues: vec![ProjectCue {
                     name: "Cue".into(),
                     layers: vec![ProjectLayer {

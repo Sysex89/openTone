@@ -335,7 +335,18 @@ fn the_audio_thread_never_allocates() {
     }
     rig.render(20, 256);
 
-    // Transport, and stepping through passes while playing and while paused.
+    // The master volume gliding, and the fade length changed, while playing.
+    rig.send(EngineMessage::SetMasterVolume { volume: 0.4 });
+    rig.render(3, 512);
+    rig.send(EngineMessage::SetFadeTime { ms: 5 });
+    rig.render(2, 512);
+    rig.send(EngineMessage::SetFadeTime { ms: 100 });
+    rig.send(EngineMessage::SetMasterVolume { volume: 1.0 });
+    rig.render(2, 512);
+
+    // Transport, and stepping through passes while playing and while paused. With the
+    // 100 ms fade, Pause, Stop and switching cue wait for the cue to fade out (longer than
+    // a few blocks), with the commands after them queued behind.
     rig.send(EngineMessage::Seek(2_000));
     rig.render(5, 512);
     for _ in 0..3 {

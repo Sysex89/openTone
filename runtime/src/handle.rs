@@ -168,6 +168,12 @@ pub enum EngineMessage {
     /// cue cannot be unloaded.
     UnloadBank(BankId),
     DeleteBank(BankId),
+    /// Set when a game loads the bank (see [`LoadPriority`]). The editor's own loading is
+    /// unaffected.
+    SetBankLoadPriority {
+        bank_id: BankId,
+        load_priority: LoadPriority,
+    },
     RenameBank {
         bank_id: BankId,
         new_name: String,
@@ -232,6 +238,16 @@ pub enum EngineMessage {
     DefineParameter {
         name: String,
         definition: Option<ParameterDef>,
+    },
+    /// Set the linear gain of everything the engine plays (at least 0). Glides there over a
+    /// few milliseconds.
+    SetMasterVolume {
+        volume: f32,
+    },
+    /// Set how long playback takes to fade out when it stops, pauses or switches cue, and to
+    /// fade in when it resumes partway through a cue, in milliseconds (0 cuts at once).
+    SetFadeTime {
+        ms: u32,
     },
     /// Take back the last edit to the session. Edits sent between two
     /// [`AudioEngineHandle::poll_events`] calls undo together.
@@ -322,6 +338,8 @@ enum UndoKey {
     LoopRange,
     /// A parameter's definition, by a hash of its name.
     Parameter(u64),
+    MasterVolume,
+    FadeTime,
 }
 
 /// A handle to the audio engine: the UI edits through it and reads events from it.
@@ -362,6 +380,8 @@ pub struct AudioEngineHandle {
     params: HashMap<String, (u32, Option<f32>)>,
     /// Seed for the next graph's random choices.
     seed: u64,
+    /// The master volume and fade length last sent to the audio thread.
+    output_sent: Option<(f32, u32)>,
     undo: Vec<Snapshot>,
     redo: Vec<Snapshot>,
     /// Identifies the session's contents: every edit gives it a new number, undo and redo
@@ -405,6 +425,7 @@ impl AudioEngineHandle {
             is_playing: false,
             params: HashMap::new(),
             seed: rand::random(),
+            output_sent: None,
             undo: Vec::new(),
             redo: Vec::new(),
             version: 0,
@@ -1333,6 +1354,22 @@ impl AudioEngineHandle {
                     self.is_playing = false;
                 }
             }
+            EngineMessage::SetBankLoadPriority {
+                bank_id,
+                load_priority,
+            } => {
+                if let Some(bank) = self.session.get_bank_mut(bank_id) {
+                    bank.load_priority = load_priority;
+                }
+            }
+            EngineMessage::SetMasterVolume { volume } => {
+                self.session.global_settings.master_volume = if volume.is_nan() {
+                    1.0
+                } else {
+                    volume.max(0.0)
+                };
+            }
+            EngineMessage::SetFadeTime { ms } => self.session.global_settings.fade_ms = ms,
             EngineMessage::RenameBank { bank_id, new_name } => {
                 if let Some(bank) = self.session.get_bank_mut(bank_id) {
                     bank.name = new_name;
@@ -1432,6 +1469,22 @@ impl AudioEngineHandle {
         for bank_id in loaded {
             self.request_bank_audio(bank_id);
         }
+        // Background banks load now, as does the bank of the cue to play.
+        let mut to_load: Vec<BankId> = self
+            .session
+            .banks
+            .values()
+            .filter(|b| !b.is_loaded)
+            .filter(|b| {
+                b.load_priority == LoadPriority::Background
+                    || self.active_cue.is_some_and(|(active, _)| active == b.id)
+            })
+            .map(|b| b.id)
+            .collect();
+        to_load.sort_unstable();
+        for bank_id in to_load {
+            self.load_bank(bank_id);
+        }
         true
     }
 
@@ -1525,6 +1578,15 @@ impl AudioEngineHandle {
             (Some(slot), clear) => *slot = clear,
             (None, command) => self.outbox.push_back(command),
         }
+        let settings = &self.session.global_settings;
+        let output = (settings.master_volume, settings.fade_ms);
+        if self.output_sent != Some(output) {
+            self.output_sent = Some(output);
+            self.outbox.push_back(Command::SetOutput {
+                master_volume: output.0,
+                fade_ms: output.1,
+            });
+        }
     }
 
     /// Free retired graphs and pass queued commands to the audio thread, in order. A graph
@@ -1614,6 +1676,8 @@ fn undo_scope(message: &EngineMessage) -> UndoScope {
             bank_id, cue_id, ..
         } => Some(UndoKey::MoveElement(*bank_id, *cue_id)),
         M::MoveClip { .. } => Some(UndoKey::MoveClip),
+        M::SetMasterVolume { .. } => Some(UndoKey::MasterVolume),
+        M::SetFadeTime { .. } => Some(UndoKey::FadeTime),
         M::SetClipGain { clip_id, .. } => Some(UndoKey::ClipGain(*clip_id)),
         M::SetElementBehaviorParams {
             bank_id,

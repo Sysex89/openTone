@@ -1,5 +1,5 @@
 use crate::{
-    bank::{Bank, BankCategory, BankId, LoadPriority},
+    bank::{Bank, BankId, LoadPriority},
     cue::CueInfo,
 };
 
@@ -14,7 +14,6 @@ pub struct BankInfo {
     pub is_loaded: bool,
     /// Bytes of audio the bank holds in memory.
     pub memory_usage: usize,
-    pub category: Option<BankCategory>,
 }
 
 impl From<&Bank> for BankInfo {
@@ -31,7 +30,6 @@ impl From<&Bank> for BankInfo {
             load_priority: bank.load_priority,
             is_loaded: bank.is_loaded,
             memory_usage: bank.memory_usage(),
-            category: None, // TODO: Add category to Bank struct
         }
     }
 }

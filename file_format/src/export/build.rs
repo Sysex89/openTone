@@ -2,8 +2,8 @@ use crate::{
     behavior::{behavior_params, rescale_params},
     diagnostics::ExportDiagnostic,
     export::model::{
-        RuntimeAssetRef, RuntimeBank, RuntimeClip, RuntimeCue, RuntimeElement, RuntimeLayer,
-        RuntimeParameter, RuntimePlaybackMode, RuntimeSession, RuntimeVolumeCurve,
+        RuntimeAssetRef, RuntimeBank, RuntimeClip, RuntimeCue, RuntimeCueRule, RuntimeElement,
+        RuntimeLayer, RuntimeParameter, RuntimePlaybackMode, RuntimeSession, RuntimeVolumeCurve,
     },
     keys::{AssetKey, ClipKey, CueKey, ElementKey, hash_str},
     project::model::{CueJump, CueMarker, ElementPlaybackMode, Project},
@@ -71,13 +71,22 @@ pub fn build_export(project: &Project, opts: &ExportOptions) -> Result<ExportArt
     let mut runtime_banks: Vec<RuntimeBank> = Vec::new();
     let mut runtime_cues: Vec<RuntimeCue> = Vec::new();
 
+    // Every cue's key by bank and cue name, for rules naming cues.
+    let cue_key = |bank_index: usize, cue_index: usize, name: &str| {
+        CueKey(hash_str(&format!("cue:{bank_index}:{cue_index}:{name}")))
+    };
+    let mut keys: std::collections::HashMap<(&String, &String), CueKey> =
+        std::collections::HashMap::new();
+    for (bank_index, bank) in project.session.banks.iter().enumerate() {
+        for (cue_index, cue) in bank.cues.iter().enumerate() {
+            keys.entry((&bank.name, &cue.name))
+                .or_insert(cue_key(bank_index, cue_index, &cue.name));
+        }
+    }
     for (bank_index, bank) in project.session.banks.iter().enumerate() {
         let mut cue_keys: Vec<CueKey> = Vec::new();
         for (cue_index, cue) in bank.cues.iter().enumerate() {
-            let cue_key = CueKey(hash_str(&format!(
-                "cue:{}:{}:{}",
-                bank_index, cue_index, cue.name
-            )));
+            let cue_key = cue_key(bank_index, cue_index, &cue.name);
             let (layers, max_len, mut cue_diags) =
                 build_layers_for_cue(cue, project.session.sample_rate, opts);
             diagnostics.append(&mut cue_diags);
@@ -121,8 +130,24 @@ pub fn build_export(project: &Project, opts: &ExportOptions) -> Result<ExportArt
                         ..j.clone()
                     })
                     .collect(),
-                exit: cue.exit.clone(),
-                entry: cue.entry.clone(),
+                leave: cue.effective_leave(),
+                enter: cue.effective_enter(),
+                stinger: cue.stinger.clone(),
+                rules: cue
+                    .rules
+                    .iter()
+                    .filter_map(|rule| {
+                        Some(RuntimeCueRule {
+                            to: *keys.get(&(&rule.to.bank, &rule.to.cue))?,
+                            leave: rule.leave.clone(),
+                            enter: rule.enter.clone(),
+                            bridge: rule
+                                .bridge
+                                .as_ref()
+                                .and_then(|b| keys.get(&(&b.bank, &b.cue)).copied()),
+                        })
+                    })
+                    .collect(),
             });
             cue_keys.push(cue_key);
         }

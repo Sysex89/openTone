@@ -129,6 +129,10 @@ fn project(dir: &Path, rate: u32) -> Project {
                     }],
                     exit: file_format::project::model::ExitAt::NextMarker { named: None },
                     entry: file_format::project::model::EnterAt::Marker("exit".into()),
+                    leave: Default::default(),
+                    enter: Default::default(),
+                    stinger: Default::default(),
+                    rules: Vec::new(),
                 }],
             }],
             parameters: vec![ProjectParameter {
@@ -209,8 +213,11 @@ fn an_export_loads_and_plays_after_being_moved() {
         (theme.jumps[0].start, theme.jumps[0].end),
         (SR as u64 / 2, SR as u64)
     );
-    assert_eq!(theme.exit, runtime::ExitAt::NextMarker { named: None });
-    assert_eq!(theme.entry, runtime::EnterAt::Marker("exit".into()));
+    assert_eq!(
+        theme.leave.exit,
+        runtime::ExitAt::NextMarker { named: None }
+    );
+    assert_eq!(theme.enter.entry, runtime::EnterAt::Marker("exit".into()));
     assert_eq!(
         loaded.session.parameters.get("tension"),
         Some(&runtime::ParameterDef::new(0.2, 0.0, 1.0)),

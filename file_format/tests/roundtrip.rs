@@ -149,8 +149,38 @@ fn sample_project() -> Project {
                         },
                         to: file_format::project::model::JumpTo::Start,
                     }],
-                    exit: file_format::project::model::ExitAt::LoopEnd,
-                    entry: file_format::project::model::EnterAt::SamePosition,
+                    exit: Default::default(),
+                    entry: Default::default(),
+                    leave: file_format::project::model::CueLeave {
+                        exit: file_format::project::model::ExitAt::LoopEnd,
+                        fade_out_ms: Some(300),
+                        fade_out_curve: file_format::project::model::FadeCurve::EqualPower,
+                        tail_ms: 800,
+                    },
+                    enter: file_format::project::model::CueEnter {
+                        entry: file_format::project::model::EnterAt::SamePosition,
+                        pickup_from: Some("exit".into()),
+                        fade_in_ms: 40,
+                        fade_in_curve: file_format::project::model::FadeCurve::Linear,
+                    },
+                    stinger: file_format::project::model::CueStinger {
+                        at: file_format::project::model::StingerAt::NextMarker {
+                            named: Some("exit".into()),
+                        },
+                        not_within_ms: 250,
+                    },
+                    rules: vec![file_format::project::model::ProjectCueRule {
+                        to: file_format::project::model::CueRef {
+                            bank: "B".into(),
+                            cue: "C".into(),
+                        },
+                        leave: Some(Default::default()),
+                        enter: None,
+                        bridge: Some(file_format::project::model::CueRef {
+                            bank: "B".into(),
+                            cue: "C".into(),
+                        }),
+                    }],
                 }],
             }],
             parameters: vec![ProjectParameter {
@@ -224,4 +254,26 @@ fn legacy_string_behaviors_are_migrated() {
         layer.elements[1].behavior,
         ElementPlaybackMode::Unknown
     ));
+}
+
+#[test]
+fn a_project_from_format_1_10_keeps_its_exit_and_entry() {
+    let json = r#"{
+        "version": {"major": 1, "minor": 10},
+        "session": {"sample_rate": 48000, "banks": [{"name": "B", "cues": [{"name": "C",
+            "layers": [], "loop_enabled": null, "loop_start": null, "loop_end": null,
+            "exit": "LoopEnd", "entry": "SamePosition"}]}]},
+        "ui_state": null, "metadata": null, "assets": [], "extras": null
+    }"#;
+    let project = load_project_from_reader(json.as_bytes()).unwrap();
+    let cue = &project.session.banks[0].cues[0];
+    assert_eq!(
+        cue.effective_leave().exit,
+        file_format::project::model::ExitAt::LoopEnd
+    );
+    assert_eq!(
+        cue.effective_enter().entry,
+        file_format::project::model::EnterAt::SamePosition
+    );
+    assert_eq!(cue.effective_leave().tail_ms, 0, "no tail, as before");
 }

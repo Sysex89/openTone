@@ -266,6 +266,37 @@ impl BankBrowser {
                                                 engine.transition_to(bank.id, cue.id);
                                                 ui.close();
                                             }
+                                            let music = engine.is_playing();
+                                            if ui
+                                                .add_enabled(
+                                                    music,
+                                                    egui::Button::new("Play Alongside"),
+                                                )
+                                                .on_disabled_hover_text("While the music plays")
+                                                .on_hover_text(
+                                                    "Play this cue alongside the music, as a \
+                                                     game plays an ambience bed",
+                                                )
+                                                .clicked()
+                                            {
+                                                engine.play_alongside(bank.id, cue.id);
+                                                ui.close();
+                                            }
+                                            if ui
+                                                .add_enabled(
+                                                    music,
+                                                    egui::Button::new("Play as Stinger"),
+                                                )
+                                                .on_disabled_hover_text("While the music plays")
+                                                .on_hover_text(
+                                                    "Play this cue once over the music, as its \
+                                                     stinger settings say",
+                                                )
+                                                .clicked()
+                                            {
+                                                engine.play_stinger(bank.id, cue.id);
+                                                ui.close();
+                                            }
                                             if ui
                                                 .add(
                                                     Icon::Rename.button_with_text(ui, "Rename Cue"),

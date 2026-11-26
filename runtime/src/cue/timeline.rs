@@ -2,7 +2,9 @@
 //! regions (loops and jumps that hold while a parameter says so), and where a change of cue
 //! leaves this cue and enters the next.
 
+use crate::element::CrossfadeCurve;
 use crate::element::element::CmpOp;
+use crate::{BankId, CueId};
 
 /// A named point on a cue's timeline. Several markers may share a name.
 #[derive(Debug, Clone, PartialEq)]
@@ -99,6 +101,60 @@ pub enum EnterAt {
     Marker(String),
     /// Where the cue being left had got to.
     SamePosition,
+}
+
+/// How a change to another cue leaves a cue.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Leave {
+    pub exit: ExitAt,
+    /// How long the fade out takes, in milliseconds (`None`: the session's fade time).
+    pub fade_out_ms: Option<u32>,
+    pub fade_out_curve: CrossfadeCurve,
+    /// How long the cue rings on past its exit point, in milliseconds; the fade out ends
+    /// there.
+    pub tail_ms: u32,
+}
+
+/// How a change to a cue enters it.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Enter {
+    pub entry: EnterAt,
+    /// A marker where its pickup starts: from there to the entry plays ahead of the exit
+    /// point, so that the entry lands on it.
+    pub pickup_from: Option<String>,
+    pub fade_in_ms: u32,
+    pub fade_in_curve: CrossfadeCurve,
+}
+
+/// When a cue played as a stinger starts.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub enum StingerAt {
+    #[default]
+    Now,
+    /// At the music's next marker (of this name, if given).
+    NextMarker { named: Option<String> },
+}
+
+/// How a cue plays as a stinger.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct StingerSettings {
+    pub at: StingerAt,
+    /// A stinger of this cue asked for within this many milliseconds of the last is refused.
+    pub not_within_ms: u32,
+}
+
+/// How a change from one cue to a particular other cue goes, overriding the two cues' own
+/// settings.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CueRule {
+    /// The cue changed to.
+    pub to: (BankId, CueId),
+    /// In place of the leaving cue's own [`Leave`].
+    pub leave: Option<Leave>,
+    /// In place of the entering cue's own [`Enter`].
+    pub enter: Option<Enter>,
+    /// A cue played in between, from its entry to its end.
+    pub bridge: Option<(BankId, CueId)>,
 }
 
 // ------- Conversion to and from the file formats -------
@@ -226,14 +282,16 @@ impl Jump {
 }
 
 impl crate::Cue {
-    /// Take the markers, jump regions and change-of-cue settings from a file, positions
-    /// passed through `scale` (from the file's sample rate to the engine's).
+    /// Take the markers, jump regions and change-of-cue and stinger settings from a file,
+    /// positions passed through `scale` (from the file's sample rate to the engine's). Rules,
+    /// which name other cues, are taken once every cue exists ([`CueRule::from_file`]).
     pub fn set_timeline_from_file(
         &mut self,
         markers: &[file::CueMarker],
         jumps: &[file::CueJump],
-        exit: &file::ExitAt,
-        entry: &file::EnterAt,
+        leave: &file::CueLeave,
+        enter: &file::CueEnter,
+        stinger: &file::CueStinger,
         scale: impl Fn(u64) -> u64,
     ) {
         for marker in markers {
@@ -248,8 +306,114 @@ impl crate::Cue {
             let id = self.next_jump_id();
             self.jumps.push(Jump::from_file(id, jump, &scale));
         }
-        self.exit = exit.into();
-        self.entry = entry.into();
+        self.leave = leave.into();
+        self.enter = enter.into();
+        self.stinger = stinger.into();
+    }
+}
+
+fn curve_from_file(curve: file::FadeCurve) -> CrossfadeCurve {
+    match curve {
+        file::FadeCurve::Linear => CrossfadeCurve::Linear,
+        file::FadeCurve::EqualPower => CrossfadeCurve::EqualPower,
+    }
+}
+
+fn curve_to_file(curve: CrossfadeCurve) -> file::FadeCurve {
+    match curve {
+        CrossfadeCurve::Linear => file::FadeCurve::Linear,
+        CrossfadeCurve::EqualPower => file::FadeCurve::EqualPower,
+    }
+}
+
+impl From<&file::CueLeave> for Leave {
+    fn from(leave: &file::CueLeave) -> Self {
+        Self {
+            exit: (&leave.exit).into(),
+            fade_out_ms: leave.fade_out_ms,
+            fade_out_curve: curve_from_file(leave.fade_out_curve),
+            tail_ms: leave.tail_ms,
+        }
+    }
+}
+
+impl From<&Leave> for file::CueLeave {
+    fn from(leave: &Leave) -> Self {
+        Self {
+            exit: (&leave.exit).into(),
+            fade_out_ms: leave.fade_out_ms,
+            fade_out_curve: curve_to_file(leave.fade_out_curve),
+            tail_ms: leave.tail_ms,
+        }
+    }
+}
+
+impl From<&file::CueEnter> for Enter {
+    fn from(enter: &file::CueEnter) -> Self {
+        Self {
+            entry: (&enter.entry).into(),
+            pickup_from: enter.pickup_from.clone(),
+            fade_in_ms: enter.fade_in_ms,
+            fade_in_curve: curve_from_file(enter.fade_in_curve),
+        }
+    }
+}
+
+impl From<&Enter> for file::CueEnter {
+    fn from(enter: &Enter) -> Self {
+        Self {
+            entry: (&enter.entry).into(),
+            pickup_from: enter.pickup_from.clone(),
+            fade_in_ms: enter.fade_in_ms,
+            fade_in_curve: curve_to_file(enter.fade_in_curve),
+        }
+    }
+}
+
+impl From<&file::CueStinger> for StingerSettings {
+    fn from(stinger: &file::CueStinger) -> Self {
+        Self {
+            at: match &stinger.at {
+                file::StingerAt::Now => StingerAt::Now,
+                file::StingerAt::NextMarker { named } => StingerAt::NextMarker {
+                    named: named.clone(),
+                },
+            },
+            not_within_ms: stinger.not_within_ms,
+        }
+    }
+}
+
+impl From<&StingerSettings> for file::CueStinger {
+    fn from(stinger: &StingerSettings) -> Self {
+        Self {
+            at: match &stinger.at {
+                StingerAt::Now => file::StingerAt::Now,
+                StingerAt::NextMarker { named } => file::StingerAt::NextMarker {
+                    named: named.clone(),
+                },
+            },
+            not_within_ms: stinger.not_within_ms,
+        }
+    }
+}
+
+impl CueRule {
+    /// A rule from a file, its cues found by `find` (`None` if the cue changed to is gone; a
+    /// bridge that is gone is left out).
+    pub fn from_file<R>(
+        to: &R,
+        leave: Option<&file::CueLeave>,
+        enter: Option<&file::CueEnter>,
+        bridge: Option<&R>,
+        find: impl Fn(&R) -> Option<(BankId, CueId)>,
+    ) -> Option<Self> {
+        Some(Self {
+            to: find(to)?,
+            leave: leave.map(Leave::from),
+            enter: enter.map(Enter::from),
+            bridge: bridge.and_then(&find),
+        })
     }
 }
 

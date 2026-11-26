@@ -30,6 +30,7 @@ pub fn handle_engine_events(state: &mut DawState, engine_handle: &mut AudioEngin
                 state.status_message = Some(format!("Could not load {path}: {error}"));
             }
             UIEvent::CueChanged {
+                voice: runtime::MAIN_VOICE,
                 bank_id,
                 cue_id,
                 position,
@@ -41,7 +42,10 @@ pub fn handle_engine_events(state: &mut DawState, engine_handle: &mut AudioEngin
                 state.sync_loop_from_current_cue();
                 state.playhead_position = position;
             }
-            UIEvent::MarkerReached { .. }
+            UIEvent::CueChanged { .. }
+            | UIEvent::VoiceStarted { .. }
+            | UIEvent::VoiceEnded { .. }
+            | UIEvent::MarkerReached { .. }
             | UIEvent::Looped { .. }
             | UIEvent::Jumped { .. }
             | UIEvent::CueEnded { .. } => {}

@@ -88,12 +88,105 @@ pub struct ProjectCue {
     /// Regions that loop or jump while a condition holds.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub jumps: Vec<CueJump>,
-    /// When a change to another cue leaves this one.
-    #[serde(default, skip_serializing_if = "is_default")]
+    /// When a change to another cue leaves this one, as project format 1.10 wrote it (read
+    /// into `leave`; never written).
+    #[serde(default, skip_serializing)]
     pub exit: ExitAt,
-    /// Where a change to this cue enters it.
-    #[serde(default, skip_serializing_if = "is_default")]
+    /// Where a change to this cue enters it, as project format 1.10 wrote it (read into
+    /// `enter`; never written).
+    #[serde(default, skip_serializing)]
     pub entry: EnterAt,
+    /// How a change to another cue leaves this one (added in project format 1.11, as are the
+    /// fields below).
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub leave: CueLeave,
+    /// How a change to this cue enters it.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub enter: CueEnter,
+    /// How it plays as a stinger.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub stinger: CueStinger,
+    /// How changes to particular cues go.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rules: Vec<ProjectCueRule>,
+}
+
+impl ProjectCue {
+    /// How a change leaves it, from a file of any format.
+    pub fn effective_leave(&self) -> CueLeave {
+        if self.leave == CueLeave::default() {
+            CueLeave {
+                exit: self.exit.clone(),
+                ..CueLeave::default()
+            }
+        } else {
+            self.leave.clone()
+        }
+    }
+
+    /// How a change enters it, from a file of any format.
+    pub fn effective_enter(&self) -> CueEnter {
+        if self.enter == CueEnter::default() {
+            CueEnter {
+                entry: self.entry.clone(),
+                ..CueEnter::default()
+            }
+        } else {
+            self.enter.clone()
+        }
+    }
+}
+
+/// How a change to another cue leaves a cue.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct CueLeave {
+    pub exit: ExitAt,
+    /// `None`: the session's fade time.
+    pub fade_out_ms: Option<u32>,
+    pub fade_out_curve: FadeCurve,
+    pub tail_ms: u32,
+}
+
+/// How a change to a cue enters it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct CueEnter {
+    pub entry: EnterAt,
+    /// The marker its pickup starts at.
+    pub pickup_from: Option<String>,
+    pub fade_in_ms: u32,
+    pub fade_in_curve: FadeCurve,
+}
+
+/// How a cue plays as a stinger.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct CueStinger {
+    pub at: StingerAt,
+    pub not_within_ms: u32,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub enum StingerAt {
+    #[default]
+    Now,
+    NextMarker {
+        named: Option<String>,
+    },
+}
+
+/// A cue named by its bank and its own name.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CueRef {
+    pub bank: String,
+    pub cue: String,
+}
+
+/// How a change from a cue to a particular other cue goes.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectCueRule {
+    pub to: CueRef,
+    pub leave: Option<CueLeave>,
+    pub enter: Option<CueEnter>,
+    pub bridge: Option<CueRef>,
 }
 
 fn is_default<T: Default + PartialEq>(value: &T) -> bool {

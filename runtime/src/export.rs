@@ -85,6 +85,9 @@ pub fn session_from_export(
     let cues: HashMap<_, _> = export.cues.iter().map(|c| (c.key, c)).collect();
     let mut warnings = Vec::new();
     let mut first_cue = None;
+    // Each cue's IDs by key, and the cues with rules, for the rules once every cue exists.
+    let mut ids = HashMap::new();
+    let mut with_rules = Vec::new();
 
     let mut session = Session::new(name.to_string());
     session.global_settings.sample_rate = engine_rate;
@@ -123,8 +126,9 @@ pub fn session_from_export(
             cue.set_timeline_from_file(
                 &export_cue.markers,
                 &export_cue.jumps,
-                &export_cue.exit,
-                &export_cue.entry,
+                &export_cue.leave,
+                &export_cue.enter,
+                &export_cue.stinger,
                 scale,
             );
             for (layer_index, export_layer) in export_cue.layers.iter().enumerate() {
@@ -217,11 +221,35 @@ pub fn session_from_export(
                 cue.layers.push(layer);
             }
             first_cue.get_or_insert((bank_id, cue_id));
+            ids.insert(*cue_key, (bank_id, cue_id));
+            if !export_cue.rules.is_empty() {
+                with_rules.push(((bank_id, cue_id), &export_cue.rules));
+            }
             bank.add_cue(cue);
         }
         session.add_bank(bank);
         if essential {
             let _ = session.load_bank(bank_id);
+        }
+    }
+    for ((bank_id, cue_id), rules) in with_rules {
+        let rules = rules
+            .iter()
+            .filter_map(|r| {
+                crate::CueRule::from_file(
+                    &r.to,
+                    r.leave.as_ref(),
+                    r.enter.as_ref(),
+                    r.bridge.as_ref(),
+                    |key| ids.get(key).copied(),
+                )
+            })
+            .collect();
+        if let Some(cue) = session
+            .get_bank_mut(bank_id)
+            .and_then(|b| b.get_cue_mut(cue_id))
+        {
+            cue.rules = rules;
         }
     }
     LoadedExport {

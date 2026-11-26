@@ -3119,13 +3119,15 @@ fn cue_of(harness: &Harness<'_, App>, cue_id: u64) -> runtime::Cue {
     bank.get_cue(cue_id).unwrap().clone()
 }
 
-/// Open the combo box labelled `combo` and pick `option`.
+/// Open the combo box labelled `combo` and pick `option` (in its popup, drawn last, should
+/// the same words show elsewhere too).
 fn choose(harness: &mut Harness<'_, App>, combo: &str, option: &str) {
     harness
         .get_by_role_and_label(egui::accesskit::Role::ComboBox, combo)
         .click();
     harness.run_steps(3);
-    click(harness, option);
+    harness.get_all_by_label(option).last().unwrap().click();
+    harness.run_steps(3);
 }
 
 #[test]
@@ -3198,8 +3200,8 @@ fn a_cue_change_is_set_up_in_the_inspector_and_tried_from_the_bank_list() {
     choose(&mut harness, "Leave", "at the next marker");
     choose(&mut harness, "Enter", "where the other cue was");
     let cue = cue_of(&harness, 0);
-    assert_eq!(cue.exit, runtime::ExitAt::NextMarker { named: None });
-    assert_eq!(cue.entry, runtime::EnterAt::SamePosition);
+    assert_eq!(cue.leave.exit, runtime::ExitAt::NextMarker { named: None });
+    assert_eq!(cue.enter.entry, runtime::EnterAt::SamePosition);
     choose(&mut harness, "Leave", "at once");
 
     // While playing, the other cue's menu changes to it; the editor follows the change.
@@ -3242,4 +3244,126 @@ fn a_marker_is_dragged_along_the_ruler_in_one_undo_step() {
     assert_eq!(cue_of(&harness, 0).markers[0].position, 7 * S / 10);
     press(&mut harness, Modifiers::COMMAND, Key::Z);
     assert_eq!(cue_of(&harness, 0).markers[0].position, S / 2);
+}
+
+#[test]
+fn leave_enter_stinger_and_rules_are_set_in_the_cue_section() {
+    let mut harness = harness(app());
+    for name in ["Battle", "Bridge"] {
+        harness.state_mut().engine.send(EngineMessage::CreateCue {
+            bank_id: 0,
+            name: name.into(),
+        });
+    }
+    harness.state_mut().engine.send(EngineMessage::AddMarker {
+        bank_id: 0,
+        cue_id: 0,
+        name: "up".into(),
+        position: S / 2,
+    });
+    harness.run_steps(2);
+    type_number(&mut harness, "Tail", "400");
+    click(&mut harness, "Fade out over");
+    choose(&mut harness, "Pickup from", "marker \"up\"");
+    type_number(&mut harness, "Fade in", "25");
+    choose(&mut harness, "Starts", "at the music's next marker");
+    type_number(&mut harness, "Not again within", "300");
+    let cue = cue_of(&harness, 0);
+    assert_eq!(cue.leave.tail_ms, 400);
+    assert_eq!(
+        cue.leave.fade_out_ms,
+        Some(100),
+        "from the session's fade time"
+    );
+    assert_eq!(cue.enter.pickup_from.as_deref(), Some("up"));
+    assert_eq!(cue.enter.fade_in_ms, 25);
+    assert_eq!(
+        cue.stinger,
+        runtime::StingerSettings {
+            at: runtime::StingerAt::NextMarker { named: None },
+            not_within_ms: 300,
+        }
+    );
+
+    // A rule for changes to Battle, through Bridge.
+    click(&mut harness, "Add a rule");
+    choose(&mut harness, "To", "Battle");
+    click(&mut harness, "Through a bridge");
+    choose(&mut harness, "Bridge", "Bridge");
+    let rules = cue_of(&harness, 0).rules;
+    assert_eq!(rules.len(), 1);
+    assert_eq!((rules[0].to, rules[0].bridge), ((0, 1), Some((0, 2))));
+    harness.get_by_label("Remove rule").click();
+    harness.run_steps(3);
+    assert!(cue_of(&harness, 0).rules.is_empty());
+}
+
+#[test]
+fn beds_and_stingers_are_tried_from_the_bank_list_and_stopped_from_the_status_bar() {
+    let mut harness = harness(app());
+    harness.state_mut().engine.send(EngineMessage::CreateCue {
+        bank_id: 0,
+        name: "Rain".into(),
+    });
+    harness
+        .state_mut()
+        .engine
+        .send(EngineMessage::AddLayerToCue {
+            bank_id: 0,
+            cue_id: 1,
+        });
+    harness
+        .state_mut()
+        .engine
+        .send(EngineMessage::AddElementToCue {
+            bank_id: 0,
+            cue_id: 1,
+            layer_id: 0,
+            element_type: ElementType::Sequential,
+            name: "rain".into(),
+            start_time_samples: 0,
+            duration_samples: S / 10,
+        });
+    harness.state_mut().engine.send(EngineMessage::AddClip {
+        bank_id: 0,
+        cue_id: 1,
+        element_id: 0,
+        clip: clip("rain.wav"),
+    });
+    harness.run_steps(2);
+    harness.state_mut().engine.send(EngineMessage::Play);
+    harness.run_steps(2);
+    let mut buf = vec![0.0f32; 512 * 2];
+    let mut play = |harness: &mut Harness<'_, App>, blocks: usize| {
+        for _ in 0..blocks {
+            harness.state_mut().audio.process_block(&mut buf);
+            harness.run_steps(1);
+        }
+    };
+    harness.get_by_label("Rain").click_secondary();
+    harness.run_steps(3);
+    click(&mut harness, "Play Alongside");
+    play(&mut harness, 3);
+    let voices: Vec<_> = harness.state().engine.voices().values().copied().collect();
+    assert_eq!(voices, [(0, 1)]);
+    harness.get_by_label("Also playing:");
+    harness.get_by_label("Stop Rain").click();
+    play(&mut harness, 3);
+    assert_eq!(harness.state().engine.voices().len(), 1, "fading out");
+    // Over the session's fade time (100 ms).
+    play(&mut harness, 10);
+    assert!(harness.state().engine.voices().is_empty());
+
+    harness.get_by_label("Rain").click_secondary();
+    harness.run_steps(3);
+    click(&mut harness, "Play as Stinger");
+    play(&mut harness, 1);
+    assert_eq!(
+        harness.state().engine.voices().len(),
+        1,
+        "playing once, over the music"
+    );
+    // The clip is 0.1 s long: the stinger is over after it.
+    play(&mut harness, 12);
+    assert!(harness.state().engine.voices().is_empty());
 }

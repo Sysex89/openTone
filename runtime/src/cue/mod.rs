@@ -5,4 +5,7 @@ pub mod timeline;
 
 pub use cue::{Cue, CueId};
 pub use info::CueInfo;
-pub use timeline::{EnterAt, ExitAt, Jump, JumpAt, JumpTo, Marker, ParamCondition};
+pub use timeline::{
+    CueRule, Enter, EnterAt, ExitAt, Jump, JumpAt, JumpTo, Leave, Marker, ParamCondition,
+    StingerAt, StingerSettings,
+};

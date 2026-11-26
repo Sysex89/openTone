@@ -1,4 +1,4 @@
-use crate::cue::timeline::{EnterAt, ExitAt, Jump, Marker};
+use crate::cue::timeline::{CueRule, Enter, EnterAt, Jump, Leave, Marker, StingerSettings};
 use crate::layer::Layer;
 
 /// Unique identifier for a cue
@@ -20,10 +20,14 @@ pub struct Cue {
     pub markers: Vec<Marker>,
     /// Regions that loop or jump while a condition holds.
     pub jumps: Vec<Jump>,
-    /// When a change to another cue leaves this one.
-    pub exit: ExitAt,
-    /// Where a change to this cue enters it.
-    pub entry: EnterAt,
+    /// How a change to another cue leaves this one.
+    pub leave: Leave,
+    /// How a change to this cue enters it.
+    pub enter: Enter,
+    /// How it plays as a stinger.
+    pub stinger: StingerSettings,
+    /// How changes to particular cues go, in place of the cues' own settings.
+    pub rules: Vec<CueRule>,
 
     // Counters for generating IDs
     layer_id_counter: u64,
@@ -46,8 +50,10 @@ impl Cue {
             loop_end: 0,
             markers: Vec::new(),
             jumps: Vec::new(),
-            exit: ExitAt::default(),
-            entry: EnterAt::default(),
+            leave: Leave::default(),
+            enter: Enter::default(),
+            stinger: StingerSettings::default(),
+            rules: Vec::new(),
             layer_id_counter: 0,
             element_id_counter: 0,
             clip_id_counter: 0,

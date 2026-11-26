@@ -37,6 +37,16 @@ fn element_type_for(mode: &ElementPlaybackMode) -> ElementType {
 }
 
 /// Build a Project object snapshot from current DawState / SessionInfo.
+/// Cue `key` named by its bank and its own name, as files name cues.
+fn cue_ref(session: &runtime::SessionInfo, key: (BankId, CueId)) -> Option<CueRef> {
+    let bank = session.banks.iter().find(|b| b.id == key.0)?;
+    let cue = bank.cue_infos.iter().find(|c| c.id == key.1)?;
+    Some(CueRef {
+        bank: bank.name.clone(),
+        cue: cue.name.clone(),
+    })
+}
+
 /// Returns None if no session loaded yet.
 pub fn build_project_from_state(state: &DawState) -> Option<Project> {
     let session_info = state.session.as_ref()?;
@@ -99,8 +109,23 @@ pub fn build_project_from_state(state: &DawState) -> Option<Project> {
                 loop_end: Some(c.loop_end),
                 markers: c.markers.iter().map(runtime::Marker::to_file).collect(),
                 jumps: c.jumps.iter().map(runtime::Jump::to_file).collect(),
-                exit: (&c.exit).into(),
-                entry: (&c.entry).into(),
+                exit: Default::default(),
+                entry: Default::default(),
+                leave: (&c.leave).into(),
+                enter: (&c.enter).into(),
+                stinger: (&c.stinger).into(),
+                rules: c
+                    .rules
+                    .iter()
+                    .filter_map(|rule| {
+                        Some(ProjectCueRule {
+                            to: cue_ref(session_info, rule.to)?,
+                            leave: rule.leave.as_ref().map(Into::into),
+                            enter: rule.enter.as_ref().map(Into::into),
+                            bridge: rule.bridge.and_then(|b| cue_ref(session_info, b)),
+                        })
+                    })
+                    .collect(),
             });
         }
         banks.push(ProjectBank {
@@ -296,7 +321,14 @@ pub fn build_session_from_project(
             cue.loop_enabled = pcue.loop_enabled.unwrap_or(false);
             cue.loop_start = scale(pcue.loop_start.unwrap_or(0));
             cue.loop_end = scale(pcue.loop_end.unwrap_or(0));
-            cue.set_timeline_from_file(&pcue.markers, &pcue.jumps, &pcue.exit, &pcue.entry, scale);
+            cue.set_timeline_from_file(
+                &pcue.markers,
+                &pcue.jumps,
+                &pcue.effective_leave(),
+                &pcue.effective_enter(),
+                &pcue.stinger,
+                scale,
+            );
             for (layer_index, player) in pcue.layers.iter().enumerate() {
                 let layer_id = cue.next_layer_id();
                 let name = player
@@ -372,6 +404,42 @@ pub fn build_session_from_project(
         }
         session.add_bank(bank);
         let _ = session.load_bank(bank_id);
+    }
+    // Rules name other cues: take them once every cue exists. A bank or cue name shared by
+    // several finds the first.
+    let find = |r: &CueRef| {
+        let bank = session.banks.values().find(|b| b.name == r.bank)?;
+        let cue = bank.cues.values().find(|c| c.name == r.cue)?;
+        Some((bank.id, cue.id))
+    };
+    let mut rules = Vec::new();
+    for (bank_index, pbank) in project.session.banks.iter().enumerate() {
+        for (cue_index, pcue) in pbank.cues.iter().enumerate() {
+            let found: Vec<runtime::CueRule> = pcue
+                .rules
+                .iter()
+                .filter_map(|r| {
+                    runtime::CueRule::from_file(
+                        &r.to,
+                        r.leave.as_ref(),
+                        r.enter.as_ref(),
+                        r.bridge.as_ref(),
+                        find,
+                    )
+                })
+                .collect();
+            if !found.is_empty() {
+                rules.push(((bank_index as BankId, cue_index as CueId), found));
+            }
+        }
+    }
+    for ((bank_id, cue_id), found) in rules {
+        if let Some(cue) = session
+            .get_bank_mut(bank_id)
+            .and_then(|b| b.get_cue_mut(cue_id))
+        {
+            cue.rules = found;
+        }
     }
 
     LoadedSession {
@@ -511,10 +579,35 @@ mod tests {
                                 at: JumpAt::NextMarker { named: None },
                                 to: JumpTo::Marker("exit".into()),
                             }],
-                            exit: ExitAt::NextMarker {
-                                named: Some("exit".into()),
+                            exit: Default::default(),
+                            entry: Default::default(),
+                            leave: CueLeave {
+                                exit: ExitAt::NextMarker {
+                                    named: Some("exit".into()),
+                                },
+                                fade_out_ms: Some(250),
+                                fade_out_curve: FadeCurve::EqualPower,
+                                tail_ms: 500,
                             },
-                            entry: EnterAt::Marker("exit".into()),
+                            enter: CueEnter {
+                                entry: EnterAt::Marker("exit".into()),
+                                pickup_from: Some("exit".into()),
+                                fade_in_ms: 30,
+                                fade_in_curve: FadeCurve::Linear,
+                            },
+                            stinger: CueStinger {
+                                at: StingerAt::NextMarker { named: None },
+                                not_within_ms: 400,
+                            },
+                            rules: vec![ProjectCueRule {
+                                to: CueRef {
+                                    bank: "SFX".into(),
+                                    cue: "Hit".into(),
+                                },
+                                leave: None,
+                                enter: Some(CueEnter::default()),
+                                bridge: None,
+                            }],
                         }],
                     },
                     ProjectBank {
@@ -530,6 +623,10 @@ mod tests {
                             jumps: Vec::new(),
                             exit: Default::default(),
                             entry: Default::default(),
+                            leave: Default::default(),
+                            enter: Default::default(),
+                            stinger: Default::default(),
+                            rules: Vec::new(),
                         }],
                     },
                 ],

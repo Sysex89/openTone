@@ -425,13 +425,23 @@ fn the_audio_thread_never_allocates() {
         cue_id: 0,
         jump,
     });
-    rig.send(EngineMessage::SetCueTransition {
+    rig.send(EngineMessage::SetCueLeave {
         bank_id: 0,
         cue_id: 0,
-        exit: runtime::ExitAt::NextMarker {
-            named: Some("exit".into()),
+        leave: runtime::Leave {
+            exit: runtime::ExitAt::NextMarker {
+                named: Some("exit".into()),
+            },
+            ..Default::default()
         },
-        entry: runtime::EnterAt::SamePosition,
+    });
+    rig.send(EngineMessage::SetCueEnter {
+        bank_id: 0,
+        cue_id: 0,
+        enter: runtime::Enter {
+            entry: runtime::EnterAt::SamePosition,
+            ..Default::default()
+        },
     });
     rig.send(EngineMessage::CreateCue {
         bank_id: 0,
@@ -446,6 +456,78 @@ fn the_audio_thread_never_allocates() {
     rig.render(5, 512);
     rig.handle.transition_to(0, 1);
     rig.handle.transition_to(0, 0);
+    rig.render(10, 512);
+
+    // Several voices: beds (more than there are slots), stingers on the beat and too soon,
+    // changes of cue with tails and pickups, and one through a bridge.
+    rig.send(EngineMessage::SetCueStinger {
+        bank_id: 0,
+        cue_id: 1,
+        stinger: runtime::StingerSettings {
+            at: runtime::StingerAt::NextMarker { named: None },
+            not_within_ms: 50,
+        },
+    });
+    rig.send(EngineMessage::SetCueLeave {
+        bank_id: 0,
+        cue_id: 0,
+        leave: runtime::Leave {
+            exit: runtime::ExitAt::NextMarker { named: None },
+            fade_out_ms: Some(30),
+            tail_ms: 40,
+            ..Default::default()
+        },
+    });
+    rig.send(EngineMessage::SetCueEnter {
+        bank_id: 0,
+        cue_id: 0,
+        enter: runtime::Enter {
+            pickup_from: Some("bar".into()),
+            entry: runtime::EnterAt::Marker("exit".into()),
+            fade_in_ms: 20,
+            ..Default::default()
+        },
+    });
+    rig.render(3, 512);
+    let mut beds = Vec::new();
+    for _ in 0..20 {
+        beds.push(rig.handle.play_alongside(0, 0));
+    }
+    rig.render(5, 512);
+    for _ in 0..4 {
+        rig.handle.play_stinger(0, 1);
+        rig.render(2, 256);
+    }
+    for bed in beds.drain(..10) {
+        rig.handle.stop_voice(bed);
+    }
+    rig.render(5, 512);
+    rig.handle.transition_to(0, 1);
+    rig.render(10, 512);
+    rig.handle.transition_to(0, 0);
+    rig.render(20, 512);
+    rig.send(EngineMessage::AddCueRule {
+        bank_id: 0,
+        cue_id: 0,
+        to: (0, 1),
+    });
+    rig.send(EngineMessage::SetCueRule {
+        bank_id: 0,
+        cue_id: 0,
+        index: 0,
+        rule: runtime::CueRule {
+            to: (0, 1),
+            leave: None,
+            enter: None,
+            bridge: Some((0, 0)),
+        },
+    });
+    rig.render(2, 512);
+    rig.handle.transition_to(0, 1);
+    rig.render(30, 512);
+    for bed in beds.drain(..) {
+        rig.handle.stop_voice(bed);
+    }
     rig.render(10, 512);
 
     // A burst of edits between two blocks (more graphs than may be in flight).

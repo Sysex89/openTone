@@ -158,6 +158,32 @@ impl StatusPanel {
                         crate::handlers::commands::locate_missing(state, engine_handle, first);
                     }
                 }
+                // The voices playing besides the music, each with a stop button.
+                let voices: Vec<(runtime::VoiceId, (u64, u64))> = engine_handle
+                    .voices()
+                    .iter()
+                    .map(|(&voice, &key)| (voice, key))
+                    .collect();
+                if !voices.is_empty() {
+                    ui.separator();
+                    ui.label("Also playing:");
+                }
+                for (voice, (bank_id, cue_id)) in voices {
+                    let name = state
+                        .banks
+                        .iter()
+                        .find(|b| b.id == bank_id)
+                        .and_then(|b| b.cue_infos.iter().find(|c| c.id == cue_id))
+                        .map_or("a cue".to_string(), |c| c.name.clone());
+                    ui.label(&name);
+                    if ui
+                        .add(Icon::Close.button(ui, &format!("Stop {name}")).small())
+                        .on_hover_text(format!("Stop {name}"))
+                        .clicked()
+                    {
+                        engine_handle.stop_voice(voice);
+                    }
+                }
                 if let Some((bank_id, cue_id)) = engine_handle.pending_cue() {
                     let name = state
                         .banks

@@ -5,7 +5,7 @@
 
 use crate::LoadPriority;
 use crate::keys::{AssetKey, ClipKey, CueKey, ElementKey};
-use crate::project::model::{CueJump, CueMarker, EnterAt, ExitAt};
+use crate::project::model::{CueEnter, CueJump, CueLeave, CueMarker, CueStinger};
 use crate::version::ExportFileVersion;
 use serde::{Deserialize, Serialize};
 
@@ -58,8 +58,19 @@ pub struct RuntimeCue {
     pub loop_end: u64,
     pub markers: Vec<CueMarker>,
     pub jumps: Vec<CueJump>,
-    pub exit: ExitAt,
-    pub entry: EnterAt,
+    pub leave: CueLeave,
+    pub enter: CueEnter,
+    pub stinger: CueStinger,
+    pub rules: Vec<RuntimeCueRule>,
+}
+
+/// How a change from a cue to a particular other cue goes; cues named by key.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RuntimeCueRule {
+    pub to: CueKey,
+    pub leave: Option<CueLeave>,
+    pub enter: Option<CueEnter>,
+    pub bridge: Option<CueKey>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

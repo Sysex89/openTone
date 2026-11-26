@@ -55,6 +55,10 @@ fn demo_project() -> Project {
                     jumps: Vec::new(),
                     exit: Default::default(),
                     entry: Default::default(),
+                    leave: Default::default(),
+                    enter: Default::default(),
+                    stinger: Default::default(),
+                    rules: Vec::new(),
                 }],
             }],
             parameters: vec![],
@@ -208,8 +212,8 @@ fn export_survives_the_file_encoding() {
     assert!(decoded.assets.iter().any(|a| a.path == "assets/a.wav"));
 
     // Files from earlier major versions (2.0 without names, 5.0 without parameter speeds,
-    // 6.0 without markers) are refused clearly.
-    for major in [2u8, 5, 6] {
+    // 6.0 without markers, 7.0 without voices' settings) are refused clearly.
+    for major in [2u8, 5, 6, 7] {
         let mut old = bytes.clone();
         old[4..8].copy_from_slice(&[major, 0, 0, 0]);
         let error = deserialize_runtime(&old).unwrap_err().to_string();

@@ -67,17 +67,28 @@ Parameters move the music in two ways:
 
 To change cue as the composer set it up, call `engine.transition_to(bank_id, cue_id)` (IDs
 from `export.cue`). The playing cue carries on to its exit point (at once, at its next
-marker or next marker of a name, at the end of its loop, or at its end), fading out to
-silence exactly there, and the new cue starts at its entry (its start, a marker, or where
-the old cue had got to). With nothing playing, the cue starts at its entry at once.
+marker or next marker of a name, at the end of its loop, or at its end); it may ring on
+past it for a tail, fading out as it ends. The new cue enters at its entry (its start, a
+marker, or where the old cue had got to), fading in, and may start early for a pickup so
+that its entry lands on the exit point. A rule the composer set for the pair of cues may
+change any of this, or lead through a bridge cue on the way. With nothing playing, the cue
+starts at its entry at once.
+
+Several pieces can sound at once, each a voice: the music is `runtime::MAIN_VOICE`.
+`engine.play_alongside(bank_id, cue_id)` starts a cue beside it (an ambience bed) and
+returns its voice, for `transition_voice` and `stop_voice`. `engine.play_stinger(bank_id,
+cue_id)` plays a cue once over the music, at once or at the music's next marker as the
+cue's stinger settings say; one asked for too soon after the last of the same cue is
+refused (`UIEvent::VoiceEnded` reports it). Up to 16 voices sound at once.
 
 Within a cue, jump regions move the playhead while a parameter condition holds: when it
 reaches the region's end or the next marker inside it, it jumps to the region's start (a
 loop that lets go when the condition does) or to a marker.
 
-`poll_events` reports where the music is, each with its exact timeline position:
-`UIEvent::MarkerReached` (with the marker's name), `Looped`, `Jumped`, `CueEnded` and
-`CueChanged`. They arrive after the audio block they happen in.
+`poll_events` reports where the music is, each with its voice and exact timeline position:
+`UIEvent::MarkerReached` (with the marker's name), `Looped`, `Jumped`, `CueEnded`,
+`CueChanged`, `VoiceStarted` and `VoiceEnded`. They arrive after the audio block they happen
+in.
 
 The master volume and the fade time come with the export too (the fade time is how long
 playback takes to fade out when it stops, pauses or switches cue, and to fade in when it

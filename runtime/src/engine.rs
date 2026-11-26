@@ -1,9 +1,13 @@
 //! The audio thread.
 //!
-//! [`AudioEngine`] plays a [`CueGraph`] built by the engine handle and does nothing else: no
+//! [`AudioEngine`] plays [`CueGraph`]s built by the engine handle and does nothing else: no
 //! allocation, no freeing, no locks, no IO. Everything it needs arrives ready-made through
 //! lock-free queues, and anything it is finished with goes back the same way to be freed on
 //! the handle's side. `tests/realtime.rs` checks this with a counting allocator.
+//!
+//! It plays several [`Voice`]s at once and sums them: the music (the main voice, which the
+//! transport drives and the editor shows), beds and stingers the game starts, and cues
+//! ringing out or coming in during a change of cue.
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, Sample, SizedSample};
@@ -13,35 +17,60 @@ use ringbuf::{HeapCons, HeapProd};
 use std::sync::Arc;
 
 use crate::assets::AudioData;
+use crate::element::CrossfadeCurve;
 use crate::graph::{CueGraph, ElementActivity, gain_smoothing};
+use crate::voice::{MAIN_VOICE, Plan, Role, Step, StingerPlan, Voice, VoiceCtx, VoiceId, reaches};
 use crate::{BankId, CueId};
 
 /// Frames rendered per internal step. Larger device buffers are rendered in several steps,
 /// so the mix buffers never need to grow.
 pub const MAX_BLOCK_FRAMES: usize = 4096;
 
+/// Most voices sounding at once (the music, beds, stingers, and cues ringing out or coming
+/// in). With all taken, a new stinger is dropped and a change of cue cuts its tail.
+pub const MAX_VOICES: usize = 16;
+
+/// Stingers remembered, to refuse one of the same cue too soon after another.
+const RECENT_STINGERS: usize = 8;
+
 /// Block size used to pace the engine when no audio device is available.
 const NULL_OUTPUT_BLOCK_FRAMES: usize = 512;
 
 /// Commands from the handle to the audio thread.
 pub(crate) enum Command {
-    /// Play this graph. With `reset`, or when it is a different cue from the current one,
-    /// the transport stops and rewinds; otherwise playback continues where it was.
+    /// Play this graph on the main voice. With `reset`, or when it is a different cue from
+    /// the current one, the transport stops and rewinds; otherwise playback continues where
+    /// it was.
     SetGraph {
         graph: Box<CueGraph>,
         reset: bool,
     },
-    /// Change to this graph's cue when the playing cue reaches its exit point (at once if
-    /// nothing plays), entering it at `entry`.
+    /// Change a voice's cue when it reaches its exit point (at once if it is not playing).
     Transition {
-        graph: Box<CueGraph>,
-        entry: EntryPlan,
+        voice: VoiceId,
+        plan: Box<Plan>,
     },
+    /// Start a voice playing a cue alongside the others.
+    StartVoice {
+        voice: VoiceId,
+        graph: Box<CueGraph>,
+        position: u64,
+        fade_in: u64,
+        curve: CrossfadeCurve,
+    },
+    /// Fade a voice out over `fade` frames and end it.
+    StopVoice {
+        voice: VoiceId,
+        fade: u64,
+        curve: CrossfadeCurve,
+    },
+    /// Play a stinger at the music's next moment for it (at once if there is none).
+    PlayStinger(Box<StingerPlan>),
     /// No cue is active.
     ClearGraph,
     Play,
     Pause,
-    /// Pause and rewind to the start.
+    /// Pause and rewind to the start; every voice but the music ends.
     Stop,
     Seek(u64),
     /// An engine parameter changed (see `CueGraph::set_param`).
@@ -69,33 +98,14 @@ pub(crate) enum Command {
     },
 }
 
-/// Where a change of cue enters the new cue.
-#[derive(Clone, Copy, Debug)]
-pub(crate) enum EntryPlan {
-    Position(u64),
-    /// Where the cue being left had got to.
-    SamePosition,
-}
-
-/// A change of cue waiting for the playing cue's exit point.
-struct Pending {
-    graph: Box<CueGraph>,
-    entry: EntryPlan,
-    /// Where it leaves if it is to leave at once: a fade time after it was asked for (or the
-    /// equivalent after the playhead jumps). Set at the first look.
-    now: Option<u64>,
-    /// Gain of the cue being left, falling to 0 at the exit point.
-    gain: f32,
-}
-
-/// Most events at one position (jumps, loop wraps) handled before at least a frame plays, so
-/// regions that keep jumping into each other cannot hang the audio thread.
-const MAX_EVENTS_IN_PLACE: u32 = 8;
-
 /// What the audio thread is done with, sent back to be freed by the handle.
 pub(crate) enum Garbage {
     Graph(#[allow(dead_code)] Box<CueGraph>),
     Preview(Arc<AudioData>),
+    /// What is left of a change of cue or a stinger once its cue has started (or been given
+    /// up, its graph sent back separately).
+    Plan(#[allow(dead_code)] Box<Plan>),
+    Stinger(#[allow(dead_code)] Box<StingerPlan>),
 }
 
 /// A sound being auditioned.
@@ -126,33 +136,47 @@ pub(crate) enum EngineEvent {
     },
     /// Sent once, from `run`, if no audio output could be opened.
     OutputUnavailable(String),
-    /// The playhead reached a marker.
+    /// A voice's playhead reached a marker.
     Marker {
+        voice: VoiceId,
         cue: (BankId, CueId),
         id: u64,
         position: u64,
     },
-    /// The loop wrapped from its end to its start.
+    /// A voice's loop wrapped from its end to its start.
     Looped {
+        voice: VoiceId,
         cue: (BankId, CueId),
         from: u64,
         to: u64,
     },
     /// A jump region jumped.
     Jumped {
+        voice: VoiceId,
         cue: (BankId, CueId),
         id: u64,
         from: u64,
         to: u64,
     },
-    /// The playhead passed the end of the cue's last element.
+    /// A voice's playhead passed the end of its cue's last element.
     CueEnded {
+        voice: VoiceId,
         cue: (BankId, CueId),
     },
-    /// A change of cue happened: this cue plays now.
+    /// A change of cue happened: the voice plays this cue now.
     CueChanged {
+        voice: VoiceId,
         cue: (BankId, CueId),
         position: u64,
+    },
+    /// A voice started (a bed, a stinger, or a change of cue on a voice not playing).
+    VoiceStarted {
+        voice: VoiceId,
+        cue: (BankId, CueId),
+    },
+    /// A voice ended (stopped, its cue over, or a stinger refused).
+    VoiceEnded {
+        voice: VoiceId,
     },
 }
 
@@ -161,15 +185,22 @@ pub struct AudioEngine {
     commands: HeapCons<Command>,
     events: HeapProd<EngineEvent>,
     garbage: HeapProd<Garbage>,
-    graph: Option<Box<CueGraph>>,
+    voices: [Option<Voice>; MAX_VOICES],
+    /// The waiting stinger, if any.
+    stinger: Option<Box<StingerPlan>>,
+    /// `(cue, frame)` of recent stingers, oldest replaced first.
+    recent_stingers: [Option<((BankId, CueId), u64)>; RECENT_STINGERS],
+    recent_next: usize,
+    /// Frames rendered since the engine started.
+    clock: u64,
     preview: Option<PreviewVoice>,
-    playing: bool,
-    playhead: u64,
     sample_rate: u32,
     /// Number of interleaved channels in the device buffer.
     output_channels: usize,
     /// Stereo interleaved mix, `MAX_BLOCK_FRAMES` long.
     mix: Box<[f32]>,
+    /// One voice's mix, same size.
+    voice_mix: Box<[f32]>,
     /// Per-layer scratch, same size as `mix`.
     bus: Box<[f32]>,
     /// Gain of the whole output: where it is heading, and where it is now (smoothed).
@@ -177,16 +208,12 @@ pub struct AudioEngine {
     master_gain: f32,
     /// Length of the transport fade, in frames (0: none).
     fade_frames: u32,
-    /// Gain of the cue: 1 while it plays, rising from 0 after it resumes partway through,
-    /// falling to 0 while a command waits in `after_fade`.
+    /// Gain of the voices: 1 while playing, rising from 0 after the music resumes partway
+    /// through, falling to 0 while a command waits in `after_fade`.
     fade_gain: f32,
-    /// A command that would cut the cue off (Stop, Pause, ClearGraph, or a graph that
-    /// restarts the transport), held while the cue fades out. Later commands wait behind it.
+    /// A command that would cut the music off (Stop, Pause, ClearGraph, or a graph that
+    /// restarts the transport), held while it fades out. Later commands wait behind it.
     after_fade: Option<Command>,
-    /// A change of cue waiting for the playing cue's exit point.
-    pending: Option<Pending>,
-    /// Where a jump last landed the playhead, so it does not jump again before moving on.
-    landed: Option<u64>,
 }
 
 impl AudioEngine {
@@ -201,21 +228,22 @@ impl AudioEngine {
             commands,
             events,
             garbage,
-            graph: None,
+            voices: std::array::from_fn(|_| None),
+            stinger: None,
+            recent_stingers: [None; RECENT_STINGERS],
+            recent_next: 0,
+            clock: 0,
             preview: None,
-            playing: false,
-            playhead: 0,
             sample_rate,
             output_channels: output_channels.max(1),
             mix: vec![0.0; MAX_BLOCK_FRAMES * 2].into(),
+            voice_mix: vec![0.0; MAX_BLOCK_FRAMES * 2].into(),
             bus: vec![0.0; MAX_BLOCK_FRAMES * 2].into(),
             master_target: 1.0,
             master_gain: 1.0,
             fade_frames: 0,
             fade_gain: 1.0,
             after_fade: None,
-            pending: None,
-            landed: None,
         }
     }
 
@@ -344,8 +372,30 @@ impl AudioEngine {
             }
         }
         if playhead_moved {
-            let _ = self.events.try_push(EngineEvent::Playhead(self.playhead));
+            let playhead = self.main().map_or(0, |v| v.playhead);
+            let _ = self.events.try_push(EngineEvent::Playhead(playhead));
         }
+    }
+
+    /// Slot of the voice with ID `id`.
+    fn slot_of(&self, id: VoiceId) -> Option<usize> {
+        self.voices
+            .iter()
+            .position(|v| v.as_ref().is_some_and(|v| v.id == Some(id)))
+    }
+
+    fn main(&self) -> Option<&Voice> {
+        self.slot_of(MAIN_VOICE)
+            .and_then(|i| self.voices[i].as_ref())
+    }
+
+    fn free_slot(&self) -> Option<usize> {
+        self.voices.iter().position(Option::is_none)
+    }
+
+    /// Whether the music is playing.
+    fn music_playing(&self) -> bool {
+        self.main().is_some_and(|v| v.playing)
     }
 
     /// Apply queued commands. Returns whether the playhead moved.
@@ -364,18 +414,14 @@ impl AudioEngine {
         moved
     }
 
-    /// Whether `command` would cut off a cue that is sounding, so must wait for it to fade.
+    /// Whether `command` would cut off music that is sounding, so must wait for it to fade.
     fn fades_out(&self, command: &Command) -> bool {
-        let Some(current) = self
-            .graph
-            .as_ref()
-            .filter(|_| self.playing && self.fade_frames > 0)
-        else {
+        let Some(current) = self.main().filter(|v| v.playing && self.fade_frames > 0) else {
             return false;
         };
         match command {
             Command::Stop | Command::Pause | Command::ClearGraph => true,
-            Command::SetGraph { graph, reset } => *reset || graph.key != current.key,
+            Command::SetGraph { graph, reset } => *reset || graph.key != current.graph.key,
             _ => false,
         }
     }
@@ -385,103 +431,205 @@ impl AudioEngine {
         let mut moved = false;
         match command {
             Command::SetGraph { mut graph, reset } => {
-                let same_cue = self.graph.as_ref().is_some_and(|g| g.key == graph.key);
-                if !reset && !same_cue && self.graph.is_some() {
+                let Some(slot) = self.slot_of(MAIN_VOICE) else {
+                    // The first graph: the music, stopped at the start.
+                    match self.free_slot() {
+                        Some(slot) => {
+                            let mut voice = Voice::new(
+                                Some(MAIN_VOICE),
+                                Role::Cue,
+                                graph,
+                                0,
+                                0,
+                                CrossfadeCurve::Linear,
+                            );
+                            voice.playing = false;
+                            self.voices[slot] = Some(voice);
+                        }
+                        None => self.retire(graph),
+                    }
+                    return true;
+                };
+                let same_cue = self.voices[slot]
+                    .as_ref()
+                    .is_some_and(|v| v.graph.key == graph.key);
+                if !reset && !same_cue {
                     // An edit of the cue played before a change of cue, sent before the
                     // handle heard of the change: it no longer applies.
                     self.retire(graph);
                     return false;
                 }
                 if reset || !same_cue {
-                    self.drop_pending();
-                    self.forget_activity();
-                    self.settle_params();
-                    self.playing = false;
-                    self.playhead = 0;
+                    self.cancel_pending(slot);
+                    self.forget_activity(slot);
+                    self.settle_params(slot);
                     graph.reset();
+                    let voice = self.voices[slot].as_mut().expect("main voice");
+                    voice.playing = false;
+                    voice.jumped(0);
                     moved = true;
-                } else if let Some(old) = &self.graph {
-                    graph.adopt_state(old);
-                    if !self.playing {
+                } else if let Some(voice) = &self.voices[slot] {
+                    graph.adopt_state(&voice.graph);
+                    if !voice.playing {
                         graph.settle_gains();
                     }
                 }
-                if let Some(old) = self.graph.replace(graph) {
-                    self.retire(old);
+                let voice = self.voices[slot].as_mut().expect("main voice");
+                let old = std::mem::replace(&mut voice.graph, graph);
+                self.retire(old);
+            }
+            Command::Transition { voice: id, plan } => {
+                match self.slot_of(id).filter(|&i| {
+                    self.voices[i]
+                        .as_ref()
+                        .is_some_and(|v| v.playing && v.role == Role::Cue)
+                }) {
+                    Some(slot) => {
+                        // Wait for the exit point; a newer change replaces an older one.
+                        self.cancel_pending(slot);
+                        if let Some(voice) = self.voices[slot].as_mut() {
+                            voice.pending = Some(plan);
+                        }
+                    }
+                    None => {
+                        // Not playing: start the cue at its entry, as the voice.
+                        moved |= self.start_now(id, plan);
+                    }
                 }
             }
-            Command::Transition { graph, entry } => {
-                if self.playing && self.graph.is_some() {
-                    // Wait for the exit point; a newer change replaces an older one.
-                    self.drop_pending();
-                    self.pending = Some(Pending {
-                        graph,
-                        entry,
-                        now: None,
-                        gain: 1.0,
-                    });
+            Command::StartVoice {
+                voice: id,
+                graph,
+                position,
+                fade_in,
+                curve,
+            } => match self.free_slot() {
+                Some(slot) => {
+                    let key = graph.key;
+                    let mut voice =
+                        Voice::new(Some(id), Role::Cue, graph, position, fade_in, curve);
+                    self.copy_params(&mut voice);
+                    self.voices[slot] = Some(voice);
+                    report(
+                        &mut self.events,
+                        EngineEvent::VoiceStarted {
+                            voice: id,
+                            cue: key,
+                        },
+                    );
+                }
+                None => {
+                    self.retire(graph);
+                    report(&mut self.events, EngineEvent::VoiceEnded { voice: id });
+                }
+            },
+            Command::StopVoice {
+                voice: id,
+                fade,
+                curve,
+            } => {
+                if let Some(slot) = self.slot_of(id) {
+                    self.cancel_pending(slot);
+                    if let Some(voice) = self.voices[slot].as_mut() {
+                        voice.release(fade, curve);
+                    }
+                    if self.voices[slot].as_ref().is_some_and(|v| v.finished()) {
+                        self.end_voice(slot);
+                    }
+                }
+            }
+            Command::PlayStinger(plan) => {
+                // It waits for the music's next moment for it, if the music will reach one.
+                let waits = self
+                    .main()
+                    .filter(|v| v.playing)
+                    .is_some_and(|v| reaches(&plan.points, &v.graph, v.playhead));
+                if waits {
+                    if let Some(old) = self.stinger.replace(plan) {
+                        self.drop_stinger(old);
+                    }
                 } else {
-                    // Nothing playing: start the cue at its entry.
-                    self.drop_pending();
-                    let position = match entry {
-                        EntryPlan::Position(position) => position,
-                        EntryPlan::SamePosition => self.playhead,
-                    };
-                    self.switch_to(graph, position);
-                    self.playing = true;
-                    self.fade_gain = 1.0;
-                    moved = true;
+                    self.start_stinger(plan, 0);
                 }
             }
             Command::ClearGraph => {
-                self.drop_pending();
-                self.forget_activity();
-                self.settle_params();
-                self.playing = false;
-                self.playhead = 0;
-                moved = true;
-                if let Some(old) = self.graph.take() {
-                    self.retire(old);
+                if let Some(slot) = self.slot_of(MAIN_VOICE) {
+                    self.forget_activity(slot);
+                    self.settle_params(slot);
+                    self.remove_voice(slot);
                 }
+                moved = true;
             }
             Command::Play => {
-                if !self.playing {
+                let music = self.slot_of(MAIN_VOICE);
+                let stopped = music
+                    .and_then(|i| self.voices[i].as_ref())
+                    .is_some_and(|v| !v.playing);
+                if let Some(slot) = music.filter(|_| stopped) {
                     // Mix and parameter changes made while stopped take effect at once, not
                     // as a fade or a glide.
-                    if let Some(graph) = &mut self.graph {
-                        graph.settle_gains();
+                    if let Some(voice) = self.voices[slot].as_mut() {
+                        voice.graph.settle_gains();
                     }
-                    self.settle_params();
-                }
-                if !self.playing {
+                    self.settle_params(slot);
                     // Resuming partway through fades in; starting from the top keeps the
                     // opening attack.
-                    self.fade_gain = if self.fade_frames > 0 && self.playhead != 0 {
+                    let at_start = self.voices[slot].as_ref().is_some_and(|v| v.playhead == 0);
+                    self.fade_gain = if self.fade_frames > 0 && !at_start {
                         0.0
                     } else {
                         1.0
                     };
+                    if let Some(voice) = self.voices[slot].as_mut() {
+                        voice.playing = true;
+                    }
                 }
-                self.playing = true;
+                // Voices the transport paused go on too.
+                for voice in self.voices.iter_mut().flatten().filter(|v| v.paused) {
+                    voice.paused = false;
+                    voice.playing = true;
+                }
             }
-            Command::Pause => self.playing = false,
+            Command::Pause => {
+                for voice in self.voices.iter_mut().flatten().filter(|v| v.playing) {
+                    voice.playing = false;
+                    voice.paused = voice.id != Some(MAIN_VOICE);
+                }
+            }
             Command::Stop => {
-                self.drop_pending();
-                self.forget_activity();
-                self.settle_params();
-                self.playing = false;
-                self.playhead = 0;
-                if let Some(graph) = &mut self.graph {
-                    graph.reset();
+                if let Some(old) = self.stinger.take() {
+                    self.drop_stinger(old);
+                }
+                for slot in 0..MAX_VOICES {
+                    let is_music = self.voices[slot]
+                        .as_ref()
+                        .is_some_and(|v| v.id == Some(MAIN_VOICE));
+                    if self.voices[slot].is_none() {
+                        continue;
+                    }
+                    if is_music {
+                        self.cancel_pending(slot);
+                        self.forget_activity(slot);
+                        self.settle_params(slot);
+                        if let Some(voice) = self.voices[slot].as_mut() {
+                            voice.playing = false;
+                            voice.jumped(0);
+                            voice.graph.reset();
+                        }
+                    } else {
+                        self.end_voice(slot);
+                    }
                 }
                 moved = true;
             }
             Command::Seek(position) => {
-                self.jumped(position);
-                if let Some(graph) = &mut self.graph {
-                    let key = graph.key;
+                if let Some(slot) = self.slot_of(MAIN_VOICE)
+                    && let Some(voice) = self.voices[slot].as_mut()
+                {
+                    voice.jumped(position);
+                    let key = voice.graph.key;
                     let events = &mut self.events;
-                    graph.seek(position, &mut |element, activity| {
+                    voice.graph.seek(position, &mut |element, activity| {
                         report_activity(events, key, element, activity)
                     });
                 }
@@ -492,15 +640,18 @@ impl AudioEngine {
                 value,
                 immediate,
             } => {
-                if let Some(graph) = &mut self.graph {
-                    // Nothing glides while nothing plays.
+                // Every voice reads the same parameters; only the music reports them.
+                for voice in self.voices.iter_mut().flatten() {
+                    let is_music = voice.id == Some(MAIN_VOICE);
+                    let at_once = immediate || !voice.playing;
                     let events = &mut self.events;
-                    graph.set_param(
-                        id,
-                        value,
-                        immediate || !self.playing,
-                        &mut |id, value, moving| report_param(events, id, value, moving),
-                    );
+                    voice
+                        .graph
+                        .set_param(id, value, at_once, &mut |id, value, moving| {
+                            if is_music {
+                                report_param(events, id, value, moving)
+                            }
+                        });
                 }
             }
             Command::StartPreview { id, audio } => {
@@ -520,16 +671,170 @@ impl AudioEngine {
                 self.fade_frames = (fade_ms as u64 * self.sample_rate as u64 / 1000) as u32;
             }
             Command::NextPass => {
-                if let Some(graph) = &mut self.graph {
-                    let key = graph.key;
+                if let Some(slot) = self.slot_of(MAIN_VOICE)
+                    && let Some(voice) = self.voices[slot].as_mut()
+                {
+                    let key = voice.graph.key;
                     let events = &mut self.events;
-                    graph.next_pass(self.playhead, &mut |element, activity| {
-                        report_activity(events, key, element, activity)
-                    });
+                    voice
+                        .graph
+                        .next_pass(voice.playhead, &mut |element, activity| {
+                            report_activity(events, key, element, activity)
+                        });
                 }
             }
         }
         moved
+    }
+
+    /// Start a change of cue's cue at once as voice `id` (which is not playing), in place of
+    /// whatever that voice was.
+    fn start_now(&mut self, id: VoiceId, mut plan: Box<Plan>) -> bool {
+        let Some(graph) = plan.graph.take() else {
+            self.retire_plan(plan);
+            return false;
+        };
+        let old = self.slot_of(id);
+        let left_at = old
+            .and_then(|i| self.voices[i].as_ref())
+            .map_or(0, |v| v.playhead);
+        let position = match plan.entry {
+            crate::voice::EntryPlan::Position(p) => p,
+            crate::voice::EntryPlan::SamePosition => left_at,
+        };
+        if let Some(slot) = old {
+            self.forget_activity(slot);
+            self.settle_params(slot);
+            self.remove_voice(slot);
+        }
+        let Some(slot) = self.free_slot() else {
+            self.retire(graph);
+            self.retire_plan(plan);
+            return false;
+        };
+        let key = graph.key;
+        let mut voice = Voice::new(
+            Some(id),
+            Role::Cue,
+            graph,
+            position,
+            plan.fade_in,
+            plan.fade_in_curve,
+        );
+        self.copy_params(&mut voice);
+        self.voices[slot] = Some(voice);
+        if id == MAIN_VOICE {
+            self.fade_gain = 1.0;
+        }
+        self.retire_plan(plan);
+        report(
+            &mut self.events,
+            EngineEvent::CueChanged {
+                voice: id,
+                cue: key,
+                position,
+            },
+        );
+        true
+    }
+
+    /// Start a stinger now (`at` frames into the block), unless one of its cue played too
+    /// recently.
+    fn start_stinger(&mut self, mut plan: Box<StingerPlan>, at: usize) {
+        let now = self.clock + at as u64;
+        let key = plan.graph.as_ref().map(|g| g.key);
+        let too_soon = key.is_some_and(|key| {
+            self.recent_stingers
+                .iter()
+                .flatten()
+                .any(|&(cue, frame)| cue == key && now.saturating_sub(frame) < plan.not_within)
+        });
+        let slot = self.free_slot();
+        match (plan.graph.take(), slot) {
+            (Some(graph), Some(slot)) if !too_soon => {
+                let key = graph.key;
+                let mut voice = Voice::new(
+                    Some(plan.voice),
+                    Role::Stinger,
+                    graph,
+                    0,
+                    0,
+                    CrossfadeCurve::Linear,
+                );
+                voice.delay = at;
+                self.copy_params(&mut voice);
+                self.voices[slot] = Some(voice);
+                self.recent_stingers[self.recent_next] = Some((key, now));
+                self.recent_next = (self.recent_next + 1) % RECENT_STINGERS;
+                report(
+                    &mut self.events,
+                    EngineEvent::VoiceStarted {
+                        voice: plan.voice,
+                        cue: key,
+                    },
+                );
+                let _ = self.garbage.try_push(Garbage::Stinger(plan));
+            }
+            (graph, _) => {
+                plan.graph = graph;
+                report(
+                    &mut self.events,
+                    EngineEvent::VoiceEnded { voice: plan.voice },
+                );
+                self.drop_stinger(plan);
+            }
+        }
+    }
+
+    /// Give up a stinger: its graph and the rest go back separately.
+    fn drop_stinger(&mut self, mut plan: Box<StingerPlan>) {
+        if let Some(graph) = plan.graph.take() {
+            self.retire(graph);
+        }
+        let _ = self.garbage.try_push(Garbage::Stinger(plan));
+    }
+
+    /// Give a new voice the parameters' values as the music reads them now.
+    fn copy_params(&self, voice: &mut Voice) {
+        if let Some(music) = self.main() {
+            voice.graph.adopt_params(&music.graph);
+        }
+    }
+
+    /// Give up the change of cue waiting on the voice in `slot`, and stop the voice that had
+    /// come in early for it.
+    fn cancel_pending(&mut self, slot: usize) {
+        let Some(voice) = self.voices[slot].as_mut() else {
+            return;
+        };
+        let (plan, entering) = voice.cancel_pending();
+        if let Some(plan) = plan {
+            self.retire_plan(plan);
+        }
+        if let Some(entering) = entering {
+            self.remove_voice(entering);
+        }
+    }
+
+    /// End the voice in `slot`, reporting it if the game knows it.
+    fn end_voice(&mut self, slot: usize) {
+        if let Some(id) = self.voices[slot].as_ref().and_then(|v| v.id)
+            && id != MAIN_VOICE
+        {
+            report(&mut self.events, EngineEvent::VoiceEnded { voice: id });
+        }
+        self.cancel_pending(slot);
+        self.remove_voice(slot);
+    }
+
+    /// Empty `slot`, sending its graph back.
+    fn remove_voice(&mut self, slot: usize) {
+        if let Some(mut voice) = self.voices[slot].take() {
+            if let Some(plan) = voice.pending.take() {
+                self.retire_plan(plan);
+            }
+            self.retire(voice.graph);
+        }
     }
 
     /// Hand a graph back to the handle to be freed off the audio thread.
@@ -539,14 +844,24 @@ impl AudioEngine {
         let _ = self.garbage.try_push(Garbage::Graph(graph));
     }
 
-    /// Render `frames` (at most `MAX_BLOCK_FRAMES`) into `self.mix`: the cue if the transport
-    /// is playing, then any preview on top. Returns whether the playhead moved.
+    /// Hand a change of cue back: its graph (if it never started) and the rest separately,
+    /// as the handle counts them.
+    fn retire_plan(&mut self, mut plan: Box<Plan>) {
+        if let Some(graph) = plan.graph.take() {
+            self.retire(graph);
+        }
+        let _ = self.garbage.try_push(Garbage::Plan(plan));
+    }
+
+    /// Render `frames` (at most `MAX_BLOCK_FRAMES`) into `self.mix`: the voices if playing,
+    /// then any preview on top. Returns whether the playhead moved.
     fn render(&mut self, frames: usize) -> bool {
         self.mix[..frames * 2].fill(0.0);
-        let mut moved = self.render_cue(frames);
+        let mut moved = self.render_voices(frames);
         self.apply_fade(frames);
         self.render_preview(frames);
         self.apply_master(frames);
+        self.clock += frames as u64;
         if self.fade_gain == 0.0
             && let Some(command) = self.after_fade.take()
         {
@@ -557,8 +872,166 @@ impl AudioEngine {
         moved
     }
 
-    /// Scale the cue (all of the mix so far) by the transport fade, moving it a step per
-    /// frame towards 0 if a command waits for the cue to fade out, else towards 1.
+    /// Render every playing voice into the mix. Returns whether the music played.
+    fn render_voices(&mut self, frames: usize) -> bool {
+        let music_played = self.music_playing();
+        // Parameters move once a block, before anything reads them.
+        for slot in 0..MAX_VOICES {
+            if let Some(voice) = self.voices[slot].as_mut().filter(|v| v.playing) {
+                let is_main = voice.id == Some(MAIN_VOICE);
+                let mut ctx = VoiceCtx {
+                    events: &mut self.events,
+                    bus: &mut self.bus,
+                    sample_rate: self.sample_rate,
+                    fade_frames: self.fade_frames as u64,
+                    is_main,
+                    free_slot: None,
+                    stinger_points: None,
+                };
+                voice.glide(frames, &mut ctx);
+            }
+        }
+        // Voices started partway through the block are rendered in turn, after the others.
+        let mut rendered = [false; MAX_VOICES];
+        while let Some(slot) = (0..MAX_VOICES)
+            .find(|&i| !rendered[i] && self.voices[i].as_ref().is_some_and(|v| v.playing))
+        {
+            rendered[slot] = true;
+            self.render_voice(slot, frames);
+        }
+        for voice in self.voices.iter_mut().flatten() {
+            voice.delay = 0;
+        }
+        music_played
+    }
+
+    /// Render the voice in `slot` for the block and add it to the mix, acting on whatever
+    /// stops it partway.
+    fn render_voice(&mut self, slot: usize, frames: usize) {
+        self.voice_mix[..frames * 2].fill(0.0);
+        let mut from = 0;
+        loop {
+            let free_slot = self.free_slot();
+            let stinger = self.stinger.take();
+            let Some(voice) = self.voices[slot].as_mut() else {
+                self.stinger = stinger;
+                break;
+            };
+            let is_main = voice.id == Some(MAIN_VOICE);
+            let points = stinger.as_ref().filter(|_| is_main).map(|s| &s.points[..]);
+            let mut ctx = VoiceCtx {
+                events: &mut self.events,
+                bus: &mut self.bus,
+                sample_rate: self.sample_rate,
+                fade_frames: self.fade_frames as u64,
+                is_main,
+                free_slot,
+                stinger_points: points,
+            };
+            let step = voice.render(&mut ctx, &mut self.voice_mix[..frames * 2], from, frames);
+            self.stinger = stinger;
+            match step {
+                Step::Done => break,
+                Step::Spawn { at, voice } => {
+                    if let Some(free) = free_slot {
+                        let mut voice = voice;
+                        self.copy_params(&mut voice);
+                        self.voices[free] = Some(voice);
+                    } else {
+                        self.retire(voice.graph);
+                    }
+                    from = at;
+                }
+                Step::Handover {
+                    at,
+                    position,
+                    entering,
+                    voice,
+                    plan,
+                } => {
+                    self.retire_plan(plan);
+                    self.hand_over(slot, entering, voice, position);
+                    from = at;
+                    if self.voices[slot].as_ref().is_some_and(|v| v.finished()) {
+                        self.mix_voice(frames);
+                        self.remove_voice(slot);
+                        return;
+                    }
+                }
+                Step::Stinger { at } => {
+                    if let Some(plan) = self.stinger.take() {
+                        self.start_stinger(plan, at);
+                    }
+                    from = at;
+                }
+                Step::Ended => {
+                    self.mix_voice(frames);
+                    self.end_voice(slot);
+                    return;
+                }
+            }
+        }
+        self.mix_voice(frames);
+    }
+
+    /// Add the voice just rendered to the mix.
+    fn mix_voice(&mut self, frames: usize) {
+        for (out, voice) in self.mix[..frames * 2]
+            .iter_mut()
+            .zip(&self.voice_mix[..frames * 2])
+        {
+            *out += voice;
+        }
+    }
+
+    /// The voice in `slot` reached its exit point: the entering voice (already in slot
+    /// `entering`, or `voice` to start) takes its ID, and it rings out as a tail.
+    fn hand_over(
+        &mut self,
+        slot: usize,
+        entering: Option<usize>,
+        voice: Option<Voice>,
+        position: u64,
+    ) {
+        let Some(id) = self.voices[slot].as_mut().and_then(|v| v.id.take()) else {
+            return;
+        };
+        let target = match (entering, voice) {
+            (Some(entering), _) => Some(entering),
+            (None, Some(mut voice)) => {
+                self.copy_params(&mut voice);
+                // With every slot taken, the leaving cue gives up its tail for it.
+                let free = self.free_slot().or_else(|| {
+                    self.remove_voice(slot);
+                    Some(slot)
+                });
+                if let Some(free) = free {
+                    self.voices[free] = Some(voice);
+                }
+                free
+            }
+            (None, None) => None,
+        };
+        let Some(target) = target else {
+            return;
+        };
+        if let Some(voice) = self.voices[target].as_mut() {
+            voice.id = Some(id);
+            voice.role = Role::Cue;
+            let cue = voice.graph.key;
+            report(
+                &mut self.events,
+                EngineEvent::CueChanged {
+                    voice: id,
+                    cue,
+                    position,
+                },
+            );
+        }
+    }
+
+    /// Scale the voices (all of the mix so far) by the transport fade, moving it a step per
+    /// frame towards 0 if a command waits for the music to fade out, else towards 1.
     fn apply_fade(&mut self, frames: usize) {
         let target = if self.after_fade.is_some() { 0.0 } else { 1.0 };
         if self.fade_gain == target && target == 1.0 {
@@ -627,129 +1100,28 @@ impl AudioEngine {
         }
     }
 
-    /// Give up a change of cue that is waiting, if any.
-    fn drop_pending(&mut self) {
-        if let Some(pending) = self.pending.take() {
-            self.retire(pending.graph);
-        }
-    }
-
-    /// Play `graph` from `position`, in place of the current cue.
-    fn switch_to(&mut self, mut graph: Box<CueGraph>, position: u64) {
-        self.forget_activity();
-        self.settle_params();
-        graph.reset();
-        let cue = graph.key;
-        if let Some(old) = self.graph.replace(graph) {
-            self.retire(old);
-        }
-        self.playhead = position;
-        self.landed = Some(position);
-        report(&mut self.events, EngineEvent::CueChanged { cue, position });
-    }
-
-    /// The playhead jumps to `to` (a seek, a jump, the loop wrapping). A change of cue due at
-    /// once stays as far away as it was.
-    fn jumped(&mut self, to: u64) {
-        if let Some(pending) = &mut self.pending
-            && let Some(now) = &mut pending.now
-        {
-            *now = to + now.saturating_sub(self.playhead);
-        }
-        self.playhead = to;
-        self.landed = None;
-    }
-
-    /// Act on what happens with the playhead exactly where it is: a change of cue reaching
-    /// its exit point, a jump, the loop wrapping (in that order of precedence). Returns
-    /// whether the playhead moved.
-    fn act_at_playhead(&mut self) -> bool {
-        let Some(graph) = &self.graph else {
-            return false;
-        };
-        let (playhead, key) = (self.playhead, graph.key);
-        if let Some(pending) = &mut self.pending {
-            let now = *pending
-                .now
-                .get_or_insert(playhead + self.fade_frames as u64);
-            if graph
-                .exit_point(playhead, now)
-                .is_some_and(|p| p <= playhead)
-            {
-                self.report_markers_at(playhead);
-                let pending = self.pending.take().expect("pending");
-                let position = match pending.entry {
-                    EntryPlan::Position(position) => position,
-                    EntryPlan::SamePosition => playhead,
-                };
-                self.switch_to(pending.graph, position);
-                return true;
-            }
-        }
-        if self.landed != Some(playhead)
-            && let Some(jump) = graph.jump_at(playhead)
-        {
-            self.report_markers_at(playhead);
-            self.jumped(jump.to);
-            self.landed = Some(jump.to);
-            if let Some(graph) = &mut self.graph {
-                graph.wrap(jump.to);
-            }
-            let event = EngineEvent::Jumped {
-                cue: key,
-                id: jump.id,
-                from: playhead,
-                to: jump.to,
-            };
-            report(&mut self.events, event);
-            return true;
-        }
-        if let Some((start, end)) = graph.loop_range
-            && playhead >= end
-        {
-            self.jumped(start);
-            if let Some(graph) = &mut self.graph {
-                graph.wrap(start);
-            }
-            let event = EngineEvent::Looped {
-                cue: key,
-                from: end,
-                to: start,
-            };
-            report(&mut self.events, event);
-            return true;
-        }
-        false
-    }
-
-    /// Report the markers exactly at `position`, which the playhead reached but leaves at once.
-    fn report_markers_at(&mut self, position: u64) {
-        if let Some(graph) = &self.graph {
-            for &(position, id) in graph.markers_in(position, position + 1) {
-                let event = EngineEvent::Marker {
-                    cue: graph.key,
-                    id,
-                    position,
-                };
-                report(&mut self.events, event);
-            }
-        }
-    }
-
-    /// Bring the current graph's gliding parameters to their values set, and report them.
-    fn settle_params(&mut self) {
-        if let Some(graph) = &mut self.graph {
+    /// Bring a voice's gliding parameters to their values set (reported for the music).
+    fn settle_params(&mut self, slot: usize) {
+        if let Some(voice) = self.voices[slot].as_mut() {
+            let is_music = voice.id == Some(MAIN_VOICE);
             let events = &mut self.events;
-            graph.settle_params(&mut |id, value, moving| report_param(events, id, value, moving));
+            voice.graph.settle_params(&mut |id, value, moving| {
+                if is_music {
+                    report_param(events, id, value, moving)
+                }
+            });
         }
     }
 
-    /// Report the current graph's elements as idle: its playback state is being thrown away.
-    fn forget_activity(&mut self) {
-        if let Some(graph) = &mut self.graph {
-            let key = graph.key;
+    /// Report the music's elements as idle: its playback state is being thrown away.
+    fn forget_activity(&mut self, slot: usize) {
+        if let Some(voice) = self.voices[slot]
+            .as_mut()
+            .filter(|v| v.id == Some(MAIN_VOICE))
+        {
+            let key = voice.graph.key;
             let events = &mut self.events;
-            graph.forget_activity(&mut |element, activity| {
+            voice.graph.forget_activity(&mut |element, activity| {
                 report_activity(events, key, element, activity)
             });
         }
@@ -763,92 +1135,6 @@ impl AudioEngine {
             // cannot fail; if it somehow did, freeing here is a glitch, not a leak.
             let _ = self.garbage.try_push(Garbage::Preview(voice.audio));
         }
-    }
-
-    /// Render the cue into the (cleared) mix, advancing the playhead. The loop wraps, regions
-    /// jump and a waiting change of cue happens on the exact frame, even mid-block. Returns
-    /// whether the playhead moved.
-    fn render_cue(&mut self, frames: usize) -> bool {
-        let Some(graph) = self.graph.as_mut().filter(|_| self.playing) else {
-            return false;
-        };
-        // Parameters move once a block, before anything reads them.
-        let events = &mut self.events;
-        graph.glide(frames, self.sample_rate, &mut |id, value, moving| {
-            report_param(events, id, value, moving)
-        });
-        let mut done = 0;
-        let mut in_place = 0;
-        loop {
-            if in_place < MAX_EVENTS_IN_PLACE && self.act_at_playhead() {
-                in_place += 1;
-                continue;
-            }
-            if done == frames {
-                break;
-            }
-            let Some(graph) = self.graph.as_mut() else {
-                break;
-            };
-            // Render up to whatever happens next.
-            let start = self.playhead;
-            let mut stop = start + (frames - done) as u64;
-            if let Some((_, end)) = graph.loop_range
-                && start < end
-            {
-                stop = stop.min(end);
-            }
-            let exit = self.pending.as_ref().and_then(|pending| {
-                let now = pending.now.unwrap_or(start + self.fade_frames as u64);
-                graph.exit_point(start, now).filter(|&p| p > start)
-            });
-            if let Some(point) = exit {
-                stop = stop.min(point);
-            }
-            if let Some(jump) = graph.next_jump(start) {
-                stop = stop.min(jump.at);
-            }
-            let n = (stop - start) as usize;
-            let key = graph.key;
-            let events = &mut self.events;
-            let mix = &mut self.mix[done * 2..(done + n) * 2];
-            graph.render(
-                start,
-                mix,
-                &mut self.bus,
-                self.sample_rate,
-                &mut |element, activity| report_activity(events, key, element, activity),
-            );
-            // Fade out to silence at the exit point of a change of cue.
-            if let (Some(point), Some(pending)) = (exit, &mut self.pending) {
-                let fade = self.fade_frames as u64;
-                for (i, frame) in mix.as_chunks_mut::<2>().0.iter_mut().enumerate() {
-                    let left = point - (start + i as u64);
-                    if left <= fade {
-                        pending.gain -= pending.gain / left as f32;
-                    }
-                    frame[0] *= pending.gain;
-                    frame[1] *= pending.gain;
-                }
-            }
-            for &(position, id) in graph.markers_in(start, stop) {
-                report(
-                    events,
-                    EngineEvent::Marker {
-                        cue: key,
-                        id,
-                        position,
-                    },
-                );
-            }
-            if start < graph.cue_end && graph.cue_end <= stop {
-                report(events, EngineEvent::CueEnded { cue: key });
-            }
-            self.playhead = stop;
-            done += n;
-            in_place = 0;
-        }
-        true
     }
 }
 
@@ -880,19 +1166,19 @@ where
 }
 
 /// Tell the handle something happened. A full queue drops the report.
-fn report(events: &mut HeapProd<EngineEvent>, event: EngineEvent) {
+pub(crate) fn report(events: &mut HeapProd<EngineEvent>, event: EngineEvent) {
     let _ = events.try_push(event);
 }
 
 /// Tell the handle where a gliding parameter has got to. A full queue drops the report; the
 /// next one corrects it.
-fn report_param(events: &mut HeapProd<EngineEvent>, id: u32, value: f32, moving: bool) {
+pub(crate) fn report_param(events: &mut HeapProd<EngineEvent>, id: u32, value: f32, moving: bool) {
     let _ = events.try_push(EngineEvent::Param { id, value, moving });
 }
 
 /// Tell the handle an element's activity changed. A full queue drops the report: the editor
 /// then shows the element's previous state until it next changes.
-fn report_activity(
+pub(crate) fn report_activity(
     events: &mut HeapProd<EngineEvent>,
     cue: (BankId, CueId),
     element: u64,

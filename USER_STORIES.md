@@ -22,121 +22,124 @@ a behavior); an element holds *clips* (placed audio).
 The stories still to do come first, in the order to build them: each stage needs only the
 stages before it. Supported stories follow at the end.
 
-## Stage 1: more than one piece sounding at once
+## Stage 1: the game's side
 
-Overlapping fades, tails, bridges and stingers all need two pieces to sound together, which
-the one-cue engine cannot do. Stingers can start on markers, which exist now.
+With voices and transitions in place, the game can hand musical decisions to the composer.
 
-1. **More than one piece at once.** As an integrator, I want an ambience bed, a music cue
-   and stingers to play together, each controlled separately, so that the score has
-   independent strands. *(Both)*
-   **Missing.** One engine plays one cue.
-
-2. **Overlapping fades.** As a composer, I want to set a transition's fade-out and fade-in
-   lengths, curves and offsets, overlapping if I choose, so that one piece can dissolve
-   into the next. *(Both)*
-   **Partly.** A change of cue fades the old cue to silence at its exit point, over the
-   session's fade time, and the new cue starts there. The two never overlap, and the curve
-   cannot be chosen.
-
-3. **Pickups and tails.** As a composer, I want a section's upbeat to sound before the
-   point where it enters, and its reverb tail to ring on after the point where it is left
-   (Wwise entry and exit cues, pre-entry and post-exit), so that changes do not chop the
-   music. *(Wwise)*
-   **Missing.** The old cue fades to silence at the exit point, and the new cue starts
-   exactly there.
-
-4. **Stingers in time.** As an integrator, I want to play a short musical phrase over the
-   music when something happens, starting on the next marker, beat or bar, so that
-   events are scored without interrupting the music. *(Both: Wwise stingers; FMOD
-   event-triggered instruments)*
-   **Missing.** The runtime plays one cue at a time. The editor's asset preview plays a
-   sound over the cue, but games cannot use it.
-
-5. **Stinger variations and spacing.** As a composer, I want a stinger to choose among
-   variations and not to play again within a set time, so that frequent events do not
-   repeat the same phrase. *(Wwise)*
-   **Missing.**
-
-6. **Bridges.** As a composer, I want a short bridge to play between two particular cues
-   (Wwise transition segments; FMOD transition timelines), so that unrelated keys and
-   tempi meet smoothly. *(Both)*
-   **Missing.**
-
-7. **Rules per pair.** As a composer, I want transition settings for each from-and-to pair
-   of cues, with defaults for any pair, so that combat-to-explore can differ from
-   explore-to-combat. *(Wwise transition matrix)*
-   **Missing.** Each cue has one way to be left and one way to be entered, whatever the
-   other cue.
-
-## Stage 2: the game's side
-
-With transitions in place, the game can hand musical decisions to the composer.
-
-8. **Named states.** As an integrator, I want to set a named state ("explore", "combat")
+1. **Named states.** As an integrator, I want to set a named state ("explore", "combat")
    and let the composer decide which cue each state plays and how it moves there (Wwise
    states and switches; FMOD labelled parameters), so that game code never names cues.
    *(Both)*
-   **Partly.** The game changes cue with `transition_to`, which waits for the cue's exit
-   point, and sets numbers that rules, volume curves and jump regions read. Parameters have no
-   labelled values, and nothing maps a state to a cue.
+   **Partly.** The game changes cue with `transition_to` (or `transition_voice` for a bed),
+   which follows the cues' rules and settings, and sets numbers that rules, volume curves and
+   jump regions read. Parameters have no labelled values, and nothing maps a state to a cue.
 
-9. **What is playing.** As an integrator, I want to read the playhead and which material
+2. **What is playing.** As an integrator, I want to read the playhead and which material
    each element has chosen, so that the game can react to the music's state. *(Both)*
-   **Partly.** `UIEvent::UpdatePlayhead`, the marker, loop, jump and cue events, and
+   **Partly.** `UIEvent::UpdatePlayhead`, the marker, loop, jump, cue and voice events, and
    `element_activity` exist, but elements are found by ID, and the export gives no way to look
    them up by name.
 
-10. **Ducking.** As an integrator, I want the music to dip under dialogue and recover
-    afterwards (Wwise ducking; FMOD snapshots), so that speech stays clear. *(Both)*
-    **Partly.** The game can set the master volume, which glides there, but nothing ducks
-    by itself.
+3. **Ducking.** As an integrator, I want the music to dip under dialogue and recover
+   afterwards (Wwise ducking; FMOD snapshots), so that speech stays clear. *(Both)*
+   **Partly.** The game can set the master volume, which glides there, but nothing ducks
+   by itself.
 
-11. **Debug a running game.** As a composer, I want to connect the editor to the running
-    game and see the cue, playhead, parameter values and rule choices live (Wwise
-    profiler; FMOD live update), so that I can find why the music did something.
-    *(Both)*
-    **Partly.** In the editor, rules show whether they hold for the current parameter
-    values, and elements show their live choice; the editor cannot watch a running game.
+4. **Debug a running game.** As a composer, I want to connect the editor to the running
+   game and see the cue, playhead, parameter values and rule choices live (Wwise
+   profiler; FMOD live update), so that I can find why the music did something.
+   *(Both)*
+   **Partly.** In the editor, rules show whether they hold for the current parameter
+   values, and elements show their live choice; the editor cannot watch a running game.
 
-## Stage 3: refinements
+## Stage 2: refinements
 
 Each stands alone; take them as projects ask for them.
 
-12. **Finer control of random choice.** As a composer, I want random choices that avoid
-    the last several picks, can play every clip once before repeating (shuffle), can
-    weight some clips over others, and can remember their history across plays, so that
-    variation feels deliberate. *(Both)*
-    **Missing.** Random avoids only the clip just played, and gives every other clip an
-    equal chance.
+5. **Finer control of random choice.** As a composer, I want random choices that avoid
+   the last several picks, can play every clip once before repeating (shuffle), can
+   weight some clips over others, and can remember their history across plays, so that
+   variation feels deliberate. *(Both)*
+   **Missing.** Random avoids only the clip just played, and gives every other clip an
+   equal chance.
 
-13. **Reuse without copying.** As a composer, I want to use the same section in several
-    cues and edit it in one place (Wwise segments in several playlists; FMOD referenced
-    events), so that a fix reaches every use. *(Both)*
-    **Partly.** Elements can be copied and pasted across cues, sharing their audio, but the
-    copies are edited separately.
+6. **Reuse without copying.** As a composer, I want to use the same section in several
+   cues and edit it in one place (Wwise segments in several playlists; FMOD referenced
+   events), so that a fix reaches every use. *(Both)*
+   **Partly.** Elements can be copied and pasted across cues, sharing their audio, but the
+   copies are edited separately.
 
-14. **A tempo map.** As a composer of metred music, I want to give sections a tempo and
-    metre, which may change partway through, so that transitions can wait for the next bar
-    or beat. *(Both: Wwise tempo and time signature per segment; FMOD tempo markers)*
-    **Missing.** In both tools the tempo is only a grid for transitions, and FMOD users
-    set a "wrong" tempo to get the transition points they want. Markers (story 17) serve
-    music in free time, and markers placed on the bars serve metred music meanwhile.
+7. **A tempo map.** As a composer of metred music, I want to give sections a tempo and
+   metre, which may change partway through, so that transitions can wait for the next bar
+   or beat. *(Both: Wwise tempo and time signature per segment; FMOD tempo markers)*
+   **Missing.** In both tools the tempo is only a grid for transitions, and FMOD users
+   set a "wrong" tempo to get the transition points they want. Markers (story 17) serve
+   music in free time, and markers placed on the bars serve metred music meanwhile.
 
-15. **Music calls back the game.** As an integrator, I want events when the music reaches
-    a marker, a beat or bar, a loop wrap or the end of a cue, so that gameplay (lights,
-    animation, enemy waves) can follow the music. *(Both: Wwise music callbacks; FMOD
-    marker and beat callbacks)*
-    **Partly.** `UIEvent::MarkerReached`, `Looped`, `Jumped`, `CueEnded` and `CueChanged`
-    report each with its exact position, after the audio block it happens in. Beats and bars
-    wait for a tempo map (story 14).
+8. **Music calls back the game.** As an integrator, I want events when the music reaches
+   a marker, a beat or bar, a loop wrap or the end of a cue, so that gameplay (lights,
+   animation, enemy waves) can follow the music. *(Both: Wwise music callbacks; FMOD
+   marker and beat callbacks)*
+   **Partly.** `UIEvent::MarkerReached`, `Looped`, `Jumped`, `CueEnded`, `CueChanged`,
+   `VoiceStarted` and `VoiceEnded` report each with its voice and exact position, after the
+   audio block it happens in. Beats and bars wait for a tempo map (story 7).
 
-16. **Effects.** As a composer, I want filters, EQ and reverb on tracks, some driven by
-    parameters (Celeste's underwater EQ and cave reverb), so that the music reacts to the
-    space the player is in. *(Both)*
-    **Missing.** Tracks have volume, pan, mute and solo.
+9. **Effects.** As a composer, I want filters, EQ and reverb on tracks, some driven by
+   parameters (Celeste's underwater EQ and cave reverb), so that the music reacts to the
+   space the player is in. *(Both)*
+   **Missing.** Tracks have volume, pan, mute and solo.
 
 ## Supported
+
+10. **More than one piece at once.** As an integrator, I want an ambience bed, a music cue
+    and stingers to play together, each controlled separately, so that the score has
+    independent strands. *(Both)*
+    **Supported.** `play_alongside` starts a cue as a voice beside the music (a bed) and
+    `play_stinger` plays one once over it; `stop_voice` fades a voice out. Up to 16 voices
+    sound at once, counting cues ringing out or coming in during a change. The editor tries
+    them from a cue's menu in the bank list and lists them in the status bar.
+
+11. **Overlapping fades.** As a composer, I want to set a transition's fade-out and fade-in
+    lengths, curves and offsets, overlapping if I choose, so that one piece can dissolve
+    into the next. *(Both)*
+    **Supported.** A cue's Leave sets its fade out (length and curve) and a tail it rings on
+    past its exit point, the fade ending there; the entering cue's Enter sets its fade in
+    (length and curve) and a pickup. With a tail and a pickup the two cues overlap.
+
+12. **Pickups and tails.** As a composer, I want a section's upbeat to sound before the
+    point where it enters, and its reverb tail to ring on after the point where it is left
+    (Wwise entry and exit cues, pre-entry and post-exit), so that changes do not chop the
+    music. *(Wwise)*
+    **Supported.** Enter's "pickup from" names a marker: from there to the entry plays ahead
+    of the exit point, so that the entry lands on it. Leave's tail lets the old cue ring on
+    past it.
+
+13. **Stingers in time.** As an integrator, I want to play a short musical phrase over the
+    music when something happens, starting on the next marker, beat or bar, so that
+    events are scored without interrupting the music. *(Both: Wwise stingers; FMOD
+    event-triggered instruments)*
+    **Supported.** `play_stinger` plays a cue over the music at once or at the music's next
+    marker (of a name, if set), as the cue's stinger settings say.
+
+14. **Stinger variations and spacing.** As a composer, I want a stinger to choose among
+    variations and not to play again within a set time, so that frequent events do not
+    repeat the same phrase. *(Wwise)*
+    **Supported.** Each play builds the stinger afresh, so its Random and Conditional
+    elements choose again (a Random element's first choice is random too); "not again within"
+    refuses one asked for too soon after the last.
+
+15. **Bridges.** As a composer, I want a short bridge to play between two particular cues
+    (Wwise transition segments; FMOD transition timelines), so that unrelated keys and
+    tempi meet smoothly. *(Both)*
+    **Supported.** A rule from one cue to another can name a bridge: the change goes to the
+    bridge, which plays from its entry to its end, and then on to the cue changed to.
+
+16. **Rules per pair.** As a composer, I want transition settings for each from-and-to pair
+    of cues, with defaults for any pair, so that combat-to-explore can differ from
+    explore-to-combat. *(Wwise transition matrix)*
+    **Supported.** A cue's "Changes to particular cues" holds rules, each overriding the way
+    of leaving, the way of entering and the bridge for changes to one cue. Without a rule, the
+    two cues' own settings apply.
 
 17. **Marked points in the music.** As a composer, I want to place named markers at the
     points where the music may change (phrase ends, downbeats I choose by ear), so that

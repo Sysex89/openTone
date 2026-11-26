@@ -7,6 +7,7 @@ pub mod engine;
 pub mod export;
 mod graph;
 pub mod handle;
+mod voice;
 
 // The editable model: session → banks → cues → layers → elements → clips.
 pub mod bank;
@@ -17,7 +18,10 @@ pub mod session;
 
 pub use assets::{AssetLoader, AudioData};
 pub use bank::{Bank, BankId, BankInfo, LoadPriority};
-pub use cue::{Cue, CueId, CueInfo, EnterAt, ExitAt, Jump, JumpAt, JumpTo, Marker, ParamCondition};
+pub use cue::{
+    Cue, CueId, CueInfo, CueRule, Enter, EnterAt, ExitAt, Jump, JumpAt, JumpTo, Leave, Marker,
+    ParamCondition, StingerAt, StingerSettings,
+};
 pub use element::{Clip, ClipInfo, CmpOp, CrossfadeCurve, Element, ElementInfo, ElementType};
 pub use engine::AudioEngine;
 pub use export::{LoadedExport, load_export, session_from_export};
@@ -25,6 +29,7 @@ pub use graph::ElementActivity;
 pub use handle::{AudioEngineHandle, EngineMessage, PastedElement, UIEvent};
 pub use layer::{Layer, LayerId, LayerInfo, VolumeCurve};
 pub use session::{GlobalSettings, ParameterDef, ParameterInfo, Session, SessionId, SessionInfo};
+pub use voice::{MAIN_VOICE, VoiceId};
 
 /// Sample rate used when no audio output device is available.
 pub const DEFAULT_SAMPLE_RATE: u32 = 48_000;

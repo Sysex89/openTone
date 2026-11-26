@@ -10,13 +10,16 @@ use ringbuf::traits::{Consumer, Producer};
 use ringbuf::{HeapCons, HeapProd};
 
 use crate::assets::{AssetLoader, AudioData, LoadQueue};
-use crate::cue::{EnterAt, ExitAt, Jump, Marker};
+use crate::cue::{
+    CueRule, Enter, EnterAt, ExitAt, Jump, Leave, Marker, StingerAt, StingerSettings,
+};
 use crate::element::{Clip, CrossfadeCurve, Element, ElementType};
-use crate::engine::{Command, EngineEvent, EntryPlan, Garbage};
+use crate::engine::{Command, EngineEvent, Garbage};
 use crate::graph::ElementActivity;
 use crate::graph::{CueGraph, ParamSlot};
 use crate::layer::{Layer, VolumeCurve};
 use crate::session::parameter::effective_value;
+use crate::voice::{EntryPlan, ExitPlan, MAIN_VOICE, Plan, StingerPlan, VoiceId};
 use crate::{
     Bank, BankId, Cue, CueId, LoadPriority, ParameterDef, ParameterInfo, Session, SessionInfo,
 };
@@ -24,7 +27,7 @@ use crate::{
 /// Most graphs and preview sounds that may be queued for, held by, or waiting to come back
 /// from the audio thread at once. The garbage queue holds this many, so the audio thread can
 /// always return one without freeing it itself.
-pub(crate) const MAX_IN_FLIGHT: usize = 8;
+pub(crate) const MAX_IN_FLIGHT: usize = 48;
 
 /// Most edits that can be undone.
 const MAX_UNDO_STEPS: usize = 100;
@@ -112,21 +115,71 @@ pub enum EngineMessage {
         cue_id: CueId,
         jump_id: u64,
     },
-    /// Set when a change to another cue leaves this cue, and where a change to it enters.
-    SetCueTransition {
+    /// Set how a change to another cue leaves this cue.
+    SetCueLeave {
         bank_id: BankId,
         cue_id: CueId,
-        exit: ExitAt,
-        entry: EnterAt,
+        leave: Leave,
     },
-    /// Change to another cue as a game does: the playing cue carries on to its exit point
-    /// (see [`Cue::exit`]), fading out to silence there, and the new cue starts at its entry
-    /// (`entry`, or else the cue's own [`Cue::entry`]). With nothing playing it starts at
-    /// once. Not an edit. [`UIEvent::CueChanged`] reports the change.
+    /// Set how a change to this cue enters it.
+    SetCueEnter {
+        bank_id: BankId,
+        cue_id: CueId,
+        enter: Enter,
+    },
+    /// Set how this cue plays as a stinger.
+    SetCueStinger {
+        bank_id: BankId,
+        cue_id: CueId,
+        stinger: StingerSettings,
+    },
+    /// Add a rule for changes from this cue to cue `to` (using the cues' own settings until
+    /// set otherwise).
+    AddCueRule {
+        bank_id: BankId,
+        cue_id: CueId,
+        to: (BankId, CueId),
+    },
+    /// Replace this cue's rule at `index`.
+    SetCueRule {
+        bank_id: BankId,
+        cue_id: CueId,
+        index: usize,
+        rule: CueRule,
+    },
+    DeleteCueRule {
+        bank_id: BankId,
+        cue_id: CueId,
+        index: usize,
+    },
+    /// Change a voice's cue as a game does: the playing cue carries on to its exit point,
+    /// rings out for its tail and fades out; the new cue comes in for its pickup and enters
+    /// at its entry (`entry`, or else as the rule from the old cue or the new cue's own
+    /// [`Enter`] says). A rule for the pair may lead through a bridge. With the voice not
+    /// playing, the cue starts at once. Not an edit. [`UIEvent::CueChanged`] reports it.
     TransitionTo {
+        voice: VoiceId,
         bank_id: BankId,
         cue_id: CueId,
         entry: Option<EnterAt>,
+    },
+    /// Start voice `voice` (a new ID, from [`AudioEngineHandle::play_alongside`]) playing a
+    /// cue alongside the music, entering it as its [`Enter`] says. Not an edit.
+    PlayAlongside {
+        voice: VoiceId,
+        bank_id: BankId,
+        cue_id: CueId,
+    },
+    /// Play a cue once as a stinger, as voice `voice`, at the music's next moment for it (see
+    /// [`StingerSettings`]). Not an edit.
+    PlayStinger {
+        voice: VoiceId,
+        bank_id: BankId,
+        cue_id: CueId,
+    },
+    /// Fade a voice out, as its cue's [`Leave`] says, and end it. Not an edit.
+    StopVoice {
+        voice: VoiceId,
     },
     /// Make a layer's volume follow an engine parameter along a curve, or with `None` stop
     /// following one. The curve's gain applies on top of the layer's volume.
@@ -403,40 +456,56 @@ pub enum UIEvent {
         path: String,
         error: String,
     },
-    /// The playhead reached a marker of the playing cue.
+    /// A voice's playhead reached a marker of its cue.
     MarkerReached {
+        voice: VoiceId,
         bank_id: BankId,
         cue_id: CueId,
         marker_id: u64,
         name: String,
         position: u64,
     },
-    /// The playing cue's loop wrapped from its end to its start.
+    /// A voice's loop wrapped from its end to its start.
     Looped {
+        voice: VoiceId,
         bank_id: BankId,
         cue_id: CueId,
         from: u64,
         to: u64,
     },
-    /// A jump region of the playing cue jumped.
+    /// A jump region jumped.
     Jumped {
+        voice: VoiceId,
         bank_id: BankId,
         cue_id: CueId,
         jump_id: u64,
         from: u64,
         to: u64,
     },
-    /// The playhead passed the end of the playing cue's last element.
+    /// A voice's playhead passed the end of its cue's last element.
     CueEnded {
+        voice: VoiceId,
         bank_id: BankId,
         cue_id: CueId,
     },
-    /// A change of cue ([`EngineMessage::TransitionTo`]) happened: this cue plays now, from
-    /// `position`.
+    /// A change of cue ([`EngineMessage::TransitionTo`]) happened: the voice plays this cue
+    /// now, from `position`.
     CueChanged {
+        voice: VoiceId,
         bank_id: BankId,
         cue_id: CueId,
         position: u64,
+    },
+    /// A voice started playing (a bed, a stinger).
+    VoiceStarted {
+        voice: VoiceId,
+        bank_id: BankId,
+        cue_id: CueId,
+    },
+    /// A voice ended: stopped, its cue over, or a stinger refused (too soon after the last,
+    /// or no room).
+    VoiceEnded {
+        voice: VoiceId,
     },
 }
 
@@ -457,6 +526,14 @@ enum PendingLoad {
     Preview { id: u64 },
 }
 
+/// A change of cue going through a bridge: once the voice plays `bridge`, it changes on to
+/// `then`.
+#[derive(Clone, Copy)]
+struct Bridge {
+    bridge: (BankId, CueId),
+    then: (BankId, CueId),
+}
+
 /// The session as it was before an edit.
 struct Snapshot {
     session: Session,
@@ -470,7 +547,10 @@ enum UndoKey {
     LayerMix(BankId, CueId, u64),
     Marker(BankId, CueId, u64),
     Jump(BankId, CueId, u64),
-    CueTransition(BankId, CueId),
+    CueLeave(BankId, CueId),
+    CueEnter(BankId, CueId),
+    CueStinger(BankId, CueId),
+    CueRule(BankId, CueId, usize),
     LayerCurve(BankId, CueId, u64),
     MoveElement(BankId, CueId),
     MoveClip,
@@ -512,8 +592,14 @@ pub struct AudioEngineHandle {
     activity: HashMap<(BankId, CueId, u64), ElementActivity>,
     session: Session,
     active_cue: Option<(BankId, CueId)>,
-    /// The cue a change of cue is under way to, until the audio thread makes it.
+    /// The cue a change of the music's cue is under way to, until the audio thread makes it.
     pending_cue: Option<(BankId, CueId)>,
+    /// The voices playing besides the music, and their cues.
+    voices: BTreeMap<VoiceId, (BankId, CueId)>,
+    next_voice: VoiceId,
+    /// Changes of cue going through a bridge: once the voice plays the bridge, it changes on
+    /// to the cue after it.
+    after_bridge: HashMap<VoiceId, Bridge>,
     ui_events: VecDeque<UIEvent>,
     loads: LoadQueue,
     pending_loads: HashMap<u64, PendingLoad>,
@@ -566,6 +652,9 @@ impl AudioEngineHandle {
             session: default_session("Default Session".to_string(), sample_rate),
             active_cue: Some((0, 0)),
             pending_cue: None,
+            voices: BTreeMap::new(),
+            next_voice: MAIN_VOICE + 1,
+            after_bridge: HashMap::new(),
             ui_events: VecDeque::new(),
             loads: LoadQueue::new(AssetLoader::new(sample_rate)),
             pending_loads: HashMap::new(),
@@ -609,10 +698,34 @@ impl AudioEngineHandle {
                 self.outbox.push_back(Command::Stop);
             }
             EngineMessage::TransitionTo {
+                voice,
                 bank_id,
                 cue_id,
                 entry,
-            } => self.start_transition((bank_id, cue_id), entry),
+            } => {
+                self.after_bridge.remove(&voice);
+                self.start_transition(voice, (bank_id, cue_id), entry, None);
+            }
+            EngineMessage::PlayAlongside {
+                voice,
+                bank_id,
+                cue_id,
+            } => self.play_alongside_as(voice, (bank_id, cue_id)),
+            EngineMessage::PlayStinger {
+                voice,
+                bank_id,
+                cue_id,
+            } => self.play_stinger_as(voice, (bank_id, cue_id)),
+            EngineMessage::StopVoice { voice } => {
+                let fade = self
+                    .voice_cue(voice)
+                    .and_then(|key| self.session.get_bank(key.0)?.get_cue(key.1))
+                    .map(|cue| (cue.leave.fade_out_ms, cue.leave.fade_out_curve));
+                let (ms, curve) = fade.unwrap_or((None, CrossfadeCurve::Linear));
+                let fade = self.frames(ms.unwrap_or(self.session.global_settings.fade_ms));
+                self.outbox
+                    .push_back(Command::StopVoice { voice, fade, curve });
+            }
             EngineMessage::Seek(position) => self.outbox.push_back(Command::Seek(position)),
             EngineMessage::NextPass => self.outbox.push_back(Command::NextPass),
             EngineMessage::SetParameter {
@@ -1114,7 +1227,12 @@ impl AudioEngineHandle {
                         self.activity.insert(key, activity);
                     }
                 }
-                EngineEvent::Marker { cue, id, position } => {
+                EngineEvent::Marker {
+                    voice,
+                    cue,
+                    id,
+                    position,
+                } => {
                     let name = self
                         .session
                         .get_bank(cue.0)
@@ -1122,6 +1240,7 @@ impl AudioEngineHandle {
                         .and_then(|c| c.markers.iter().find(|m| m.id == id))
                         .map_or_else(String::new, |m| m.name.clone());
                     self.ui_events.push_back(UIEvent::MarkerReached {
+                        voice,
                         bank_id: cue.0,
                         cue_id: cue.1,
                         marker_id: id,
@@ -1129,40 +1248,81 @@ impl AudioEngineHandle {
                         position,
                     });
                 }
-                EngineEvent::Looped { cue, from, to } => {
-                    self.ui_events.push_back(UIEvent::Looped {
-                        bank_id: cue.0,
-                        cue_id: cue.1,
-                        from,
-                        to,
-                    })
-                }
-                EngineEvent::Jumped { cue, id, from, to } => {
-                    self.ui_events.push_back(UIEvent::Jumped {
-                        bank_id: cue.0,
-                        cue_id: cue.1,
-                        jump_id: id,
-                        from,
-                        to,
-                    })
-                }
-                EngineEvent::CueEnded { cue } => self.ui_events.push_back(UIEvent::CueEnded {
+                EngineEvent::Looped {
+                    voice,
+                    cue,
+                    from,
+                    to,
+                } => self.ui_events.push_back(UIEvent::Looped {
+                    voice,
                     bank_id: cue.0,
                     cue_id: cue.1,
+                    from,
+                    to,
                 }),
-                EngineEvent::CueChanged { cue, position } => {
-                    // The audio thread plays the new cue: edit it from now on.
-                    if self.pending_cue == Some(cue) {
-                        self.pending_cue = None;
+                EngineEvent::Jumped {
+                    voice,
+                    cue,
+                    id,
+                    from,
+                    to,
+                } => self.ui_events.push_back(UIEvent::Jumped {
+                    voice,
+                    bank_id: cue.0,
+                    cue_id: cue.1,
+                    jump_id: id,
+                    from,
+                    to,
+                }),
+                EngineEvent::CueEnded { voice, cue } => {
+                    self.ui_events.push_back(UIEvent::CueEnded {
+                        voice,
+                        bank_id: cue.0,
+                        cue_id: cue.1,
+                    })
+                }
+                EngineEvent::CueChanged {
+                    voice,
+                    cue,
+                    position,
+                } => {
+                    if voice == MAIN_VOICE {
+                        // The audio thread plays the new cue: edit it from now on.
+                        if self.pending_cue == Some(cue) {
+                            self.pending_cue = None;
+                        }
+                        self.active_cue = Some(cue);
+                        self.is_playing = true;
+                        self.session_updated();
+                    } else {
+                        self.voices.insert(voice, cue);
                     }
-                    self.active_cue = Some(cue);
-                    self.is_playing = true;
-                    self.session_updated();
                     self.ui_events.push_back(UIEvent::CueChanged {
+                        voice,
                         bank_id: cue.0,
                         cue_id: cue.1,
                         position,
                     });
+                    // Through a bridge: on to the cue after it, when the bridge ends.
+                    if let Some(&Bridge { bridge, then }) = self.after_bridge.get(&voice)
+                        && bridge == cue
+                    {
+                        self.after_bridge.remove(&voice);
+                        self.start_transition(voice, then, None, Some(ExitAt::CueEnd));
+                    }
+                }
+                EngineEvent::VoiceStarted { voice, cue } => {
+                    self.voices.insert(voice, cue);
+                    self.ui_events.push_back(UIEvent::VoiceStarted {
+                        voice,
+                        bank_id: cue.0,
+                        cue_id: cue.1,
+                    });
+                }
+                EngineEvent::VoiceEnded { voice } => {
+                    self.voices.remove(&voice);
+                    self.after_bridge.remove(&voice);
+                    self.ui_events.push_back(UIEvent::VoiceEnded { voice });
                 }
                 EngineEvent::PreviewEnded(id) => {
                     if self.previewing.as_ref().is_some_and(|p| p.0 == id) {
@@ -1426,15 +1586,68 @@ impl AudioEngineHandle {
                     cue.jumps.retain(|j| j.id != jump_id);
                 }
             }
-            EngineMessage::SetCueTransition {
+            EngineMessage::SetCueLeave {
                 bank_id,
                 cue_id,
-                exit,
-                entry,
+                leave,
             } => {
                 if let Some(cue) = cue_mut(&mut self.session, bank_id, cue_id) {
-                    cue.exit = exit;
-                    cue.entry = entry;
+                    cue.leave = leave;
+                }
+            }
+            EngineMessage::SetCueEnter {
+                bank_id,
+                cue_id,
+                enter,
+            } => {
+                if let Some(cue) = cue_mut(&mut self.session, bank_id, cue_id) {
+                    cue.enter = enter;
+                }
+            }
+            EngineMessage::SetCueStinger {
+                bank_id,
+                cue_id,
+                stinger,
+            } => {
+                if let Some(cue) = cue_mut(&mut self.session, bank_id, cue_id) {
+                    cue.stinger = stinger;
+                }
+            }
+            EngineMessage::AddCueRule {
+                bank_id,
+                cue_id,
+                to,
+            } => {
+                if let Some(cue) = cue_mut(&mut self.session, bank_id, cue_id) {
+                    cue.rules.push(CueRule {
+                        to,
+                        leave: None,
+                        enter: None,
+                        bridge: None,
+                    });
+                }
+            }
+            EngineMessage::SetCueRule {
+                bank_id,
+                cue_id,
+                index,
+                rule,
+            } => {
+                if let Some(slot) =
+                    cue_mut(&mut self.session, bank_id, cue_id).and_then(|c| c.rules.get_mut(index))
+                {
+                    *slot = rule;
+                }
+            }
+            EngineMessage::DeleteCueRule {
+                bank_id,
+                cue_id,
+                index,
+            } => {
+                if let Some(cue) = cue_mut(&mut self.session, bank_id, cue_id)
+                    && index < cue.rules.len()
+                {
+                    cue.rules.remove(index);
                 }
             }
             EngineMessage::SetLayerVolumeCurve {
@@ -1797,6 +2010,7 @@ impl AudioEngineHandle {
                 if let Some(bank) = self.session.get_bank_mut(bank_id) {
                     bank.remove_cue(cue_id);
                 }
+                self.forget_cues_in_rules(|key| key == (bank_id, cue_id));
                 if self.active_cue == Some((bank_id, cue_id)) {
                     self.active_cue = None;
                     self.is_playing = false;
@@ -1836,6 +2050,9 @@ impl AudioEngineHandle {
             | EngineMessage::SetParameter { .. }
             | EngineMessage::ResetParameter { .. }
             | EngineMessage::TransitionTo { .. }
+            | EngineMessage::PlayAlongside { .. }
+            | EngineMessage::PlayStinger { .. }
+            | EngineMessage::StopVoice { .. }
             | EngineMessage::Undo
             | EngineMessage::Redo => {}
         }
@@ -1846,6 +2063,11 @@ impl AudioEngineHandle {
     fn restart(&mut self) -> bool {
         self.is_playing = false;
         self.pending_cue = None;
+        self.after_bridge.clear();
+        // Beds and stingers of the old session end with it.
+        if !self.voices.is_empty() {
+            self.outbox.push_back(Command::Stop);
+        }
         self.missing_files.clear();
         self.pending_loads
             .retain(|_, load| matches!(load, PendingLoad::Preview { .. }));
@@ -1983,34 +2205,255 @@ impl AudioEngineHandle {
         }))
     }
 
-    /// Change to another cue as a game does; see [`EngineMessage::TransitionTo`].
+    /// Change the music's cue as a game does; see [`EngineMessage::TransitionTo`].
     pub fn transition_to(&mut self, bank_id: BankId, cue_id: CueId) {
+        self.transition_voice(MAIN_VOICE, bank_id, cue_id);
+    }
+
+    /// Change a voice's cue as a game does; see [`EngineMessage::TransitionTo`].
+    pub fn transition_voice(&mut self, voice: VoiceId, bank_id: BankId, cue_id: CueId) {
         self.send(EngineMessage::TransitionTo {
+            voice,
             bank_id,
             cue_id,
             entry: None,
         });
     }
 
-    /// Start a change to cue `key` (see [`EngineMessage::TransitionTo`]).
-    fn start_transition(&mut self, key: (BankId, CueId), entry: Option<EnterAt>) {
+    /// Start a cue playing alongside the music (an ambience bed, say); see
+    /// [`EngineMessage::PlayAlongside`]. Returns the new voice, for
+    /// [`Self::transition_voice`] and [`Self::stop_voice`].
+    pub fn play_alongside(&mut self, bank_id: BankId, cue_id: CueId) -> VoiceId {
+        let voice = self.new_voice_id();
+        self.send(EngineMessage::PlayAlongside {
+            voice,
+            bank_id,
+            cue_id,
+        });
+        voice
+    }
+
+    /// Play a cue once as a stinger over the music; see [`EngineMessage::PlayStinger`].
+    /// Returns its voice ([`UIEvent::VoiceEnded`] reports it refused, if it is).
+    pub fn play_stinger(&mut self, bank_id: BankId, cue_id: CueId) -> VoiceId {
+        let voice = self.new_voice_id();
+        self.send(EngineMessage::PlayStinger {
+            voice,
+            bank_id,
+            cue_id,
+        });
+        voice
+    }
+
+    /// Fade a voice out and end it; see [`EngineMessage::StopVoice`].
+    pub fn stop_voice(&mut self, voice: VoiceId) {
+        self.send(EngineMessage::StopVoice { voice });
+    }
+
+    /// The voices playing besides the music, with their cues, by ID.
+    pub fn voices(&self) -> &BTreeMap<VoiceId, (BankId, CueId)> {
+        &self.voices
+    }
+
+    fn new_voice_id(&mut self) -> VoiceId {
+        let id = self.next_voice;
+        self.next_voice += 1;
+        id
+    }
+
+    /// The cue a voice plays, as far as the handle knows.
+    fn voice_cue(&self, voice: VoiceId) -> Option<(BankId, CueId)> {
+        if voice == MAIN_VOICE {
+            self.active_cue
+        } else {
+            self.voices.get(&voice).copied()
+        }
+    }
+
+    /// `ms` milliseconds in frames at the engine rate.
+    fn frames(&self, ms: u32) -> u64 {
+        ms as u64 * self.sample_rate as u64 / 1000
+    }
+
+    /// Load the bank of cue `key` if it is unloaded.
+    fn ensure_loaded(&mut self, key: (BankId, CueId)) {
         if self.session.get_bank(key.0).is_some_and(|b| !b.is_loaded) {
             self.load_bank(key.0);
         }
-        let Some(cue) = self.session.get_bank(key.0).and_then(|b| b.get_cue(key.1)) else {
+    }
+
+    /// The positions of the markers of cue `key` (of name `named`, if given), sorted.
+    fn marker_points(&self, key: Option<(BankId, CueId)>, named: Option<&String>) -> Vec<u64> {
+        let mut points: Vec<u64> = key
+            .and_then(|k| self.session.get_bank(k.0)?.get_cue(k.1))
+            .map(|c| {
+                c.markers
+                    .iter()
+                    .filter(|m| named.is_none_or(|n| *n == m.name))
+                    .map(|m| m.position)
+                    .collect()
+            })
+            .unwrap_or_default();
+        points.sort_unstable();
+        points
+    }
+
+    /// Start a change of `voice` to cue `to`: by the rule from the voice's cue to `to` if
+    /// there is one, else the two cues' own settings; through the rule's bridge if it names
+    /// one. `exit` replaces the leaving cue's exit (a bridge plays to its end).
+    fn start_transition(
+        &mut self,
+        voice: VoiceId,
+        to: (BankId, CueId),
+        entry: Option<EnterAt>,
+        exit: Option<ExitAt>,
+    ) {
+        let from = self.voice_cue(voice);
+        let from_cue = from.and_then(|k| self.session.get_bank(k.0)?.get_cue(k.1));
+        let rule = from_cue
+            .and_then(|c| c.rules.iter().find(|r| r.to == to))
+            .cloned();
+        let mut leave = rule
+            .as_ref()
+            .and_then(|r| r.leave.clone())
+            .or_else(|| from_cue.map(|c| c.leave.clone()))
+            .unwrap_or_default();
+        if let Some(exit) = exit {
+            leave.exit = exit;
+        }
+        // Through a bridge: change to the bridge first, and on to `to` once it plays.
+        let bridge = rule.as_ref().and_then(|r| r.bridge).filter(|&b| b != to);
+        let target = bridge.unwrap_or(to);
+        if let Some(bridge) = bridge {
+            self.after_bridge.insert(voice, Bridge { bridge, then: to });
+        }
+        let rule_enter = rule
+            .as_ref()
+            .filter(|_| bridge.is_none())
+            .and_then(|r| r.enter.clone());
+        self.ensure_loaded(target);
+        let Some(target_cue) = self
+            .session
+            .get_bank(target.0)
+            .and_then(|b| b.get_cue(target.1))
+        else {
             return;
         };
-        let entry = entry.unwrap_or_else(|| cue.entry.clone());
-        let entry = match cue.entry_position(&entry) {
+        let mut enter = rule_enter.unwrap_or_else(|| target_cue.enter.clone());
+        if let Some(entry) = entry {
+            enter.entry = entry;
+        }
+        let entry = target_cue.entry_position(&enter.entry);
+        // The pickup: from its marker up to the entry (none if the marker is not before it).
+        let pickup = match (entry, &enter.pickup_from) {
+            (Some(at), Some(name)) => target_cue
+                .marker_position(name)
+                .map_or(0, |from| at.saturating_sub(from)),
+            _ => 0,
+        };
+        let exit = match &leave.exit {
+            ExitAt::Now => ExitPlan::Now,
+            ExitAt::NextMarker { named } => {
+                let points = self.marker_points(from, named.as_ref());
+                if points.is_empty() {
+                    ExitPlan::Now
+                } else {
+                    ExitPlan::At(points.into())
+                }
+            }
+            ExitAt::LoopEnd => ExitPlan::LoopEnd,
+            ExitAt::CueEnd => ExitPlan::CueEnd,
+        };
+        let entry = match entry {
             Some(position) => EntryPlan::Position(position),
             None => EntryPlan::SamePosition,
         };
+        let (fade_in, fade_out, tail) = (
+            self.frames(enter.fade_in_ms),
+            leave.fade_out_ms.map(|ms| self.frames(ms)),
+            self.frames(leave.tail_ms),
+        );
+        let Some(graph) = self.build_graph(target) else {
+            return;
+        };
+        let plan = Box::new(Plan {
+            graph: Some(graph),
+            exit,
+            entry,
+            pickup,
+            fade_in,
+            fade_in_curve: enter.fade_in_curve,
+            fade_out,
+            fade_out_curve: leave.fade_out_curve,
+            tail,
+            now: None,
+        });
+        self.outbox.push_back(Command::Transition { voice, plan });
+        if voice == MAIN_VOICE {
+            self.pending_cue = Some(to);
+            self.is_playing = true;
+        }
+    }
+
+    /// Start voice `voice` playing cue `key`, entering it as its own settings say.
+    fn play_alongside_as(&mut self, voice: VoiceId, key: (BankId, CueId)) {
+        self.ensure_loaded(key);
+        let Some(cue) = self.session.get_bank(key.0).and_then(|b| b.get_cue(key.1)) else {
+            return;
+        };
+        let position = cue.entry_position(&cue.enter.entry).unwrap_or(0);
+        let (fade_in, curve) = (self.frames(cue.enter.fade_in_ms), cue.enter.fade_in_curve);
         let Some(graph) = self.build_graph(key) else {
             return;
         };
-        self.outbox.push_back(Command::Transition { graph, entry });
-        self.pending_cue = Some(key);
-        self.is_playing = true;
+        self.outbox.push_back(Command::StartVoice {
+            voice,
+            graph,
+            position,
+            fade_in,
+            curve,
+        });
+    }
+
+    /// Play cue `key` once as a stinger, as voice `voice`, at the music's next marker its
+    /// settings ask for.
+    fn play_stinger_as(&mut self, voice: VoiceId, key: (BankId, CueId)) {
+        self.ensure_loaded(key);
+        let Some(cue) = self.session.get_bank(key.0).and_then(|b| b.get_cue(key.1)) else {
+            return;
+        };
+        let stinger = cue.stinger.clone();
+        let points: Box<[u64]> = match &stinger.at {
+            StingerAt::Now => Box::new([]),
+            StingerAt::NextMarker { named } => {
+                self.marker_points(self.active_cue, named.as_ref()).into()
+            }
+        };
+        let not_within = self.frames(stinger.not_within_ms);
+        let Some(graph) = self.build_graph(key) else {
+            return;
+        };
+        self.outbox
+            .push_back(Command::PlayStinger(Box::new(StingerPlan {
+                voice,
+                graph: Some(graph),
+                points,
+                not_within,
+            })));
+    }
+
+    /// Drop rules changing to cues that `gone` matches, and bridges through them.
+    fn forget_cues_in_rules(&mut self, gone: impl Fn((BankId, CueId)) -> bool) {
+        for bank in self.session.banks.values_mut() {
+            for cue in bank.cues.values_mut() {
+                cue.rules.retain(|r| !gone(r.to));
+                for rule in &mut cue.rules {
+                    if rule.bridge.is_some_and(&gone) {
+                        rule.bridge = None;
+                    }
+                }
+            }
+        }
     }
 
     /// The cue a change of cue is under way to, if one is waiting for its exit point.
@@ -2029,18 +2472,20 @@ impl AudioEngineHandle {
         }
         while let Some(command) = self.outbox.pop_front() {
             // Each graph and preview sound comes back once, through the garbage queue.
-            let comes_back = matches!(
-                command,
+            // A change of cue or a stinger comes back as two: its graph and the rest.
+            let comes_back = match command {
                 Command::SetGraph { .. }
-                    | Command::Transition { .. }
-                    | Command::StartPreview { .. }
-            );
-            if comes_back && self.in_flight >= MAX_IN_FLIGHT {
+                | Command::StartVoice { .. }
+                | Command::StartPreview { .. } => 1,
+                Command::Transition { .. } | Command::PlayStinger(_) => 2,
+                _ => 0,
+            };
+            if comes_back > 0 && self.in_flight + comes_back > MAX_IN_FLIGHT {
                 self.outbox.push_front(command);
                 break;
             }
             match self.commands.try_push(command) {
-                Ok(()) => self.in_flight += usize::from(comes_back),
+                Ok(()) => self.in_flight += comes_back,
                 Err(command) => {
                     self.outbox.push_front(command);
                     break;
@@ -2108,7 +2553,10 @@ fn undo_scope(message: &EngineMessage) -> UndoScope {
         | M::SaveProject { .. }
         | M::LoadBank(_)
         | M::UnloadBank(_)
-        | M::TransitionTo { .. } => {
+        | M::TransitionTo { .. }
+        | M::PlayAlongside { .. }
+        | M::PlayStinger { .. }
+        | M::StopVoice { .. } => {
             return UndoScope::None;
         }
         M::ReplaceSession { .. } | M::NewProject { .. } => return UndoScope::ClearsHistory,
@@ -2135,9 +2583,21 @@ fn undo_scope(message: &EngineMessage) -> UndoScope {
             cue_id,
             jump,
         } => Some(UndoKey::Jump(*bank_id, *cue_id, jump.id)),
-        M::SetCueTransition {
+        M::SetCueLeave {
             bank_id, cue_id, ..
-        } => Some(UndoKey::CueTransition(*bank_id, *cue_id)),
+        } => Some(UndoKey::CueLeave(*bank_id, *cue_id)),
+        M::SetCueEnter {
+            bank_id, cue_id, ..
+        } => Some(UndoKey::CueEnter(*bank_id, *cue_id)),
+        M::SetCueStinger {
+            bank_id, cue_id, ..
+        } => Some(UndoKey::CueStinger(*bank_id, *cue_id)),
+        M::SetCueRule {
+            bank_id,
+            cue_id,
+            index,
+            ..
+        } => Some(UndoKey::CueRule(*bank_id, *cue_id, *index)),
         M::MoveElementInCue {
             bank_id, cue_id, ..
         } => Some(UndoKey::MoveElement(*bank_id, *cue_id)),

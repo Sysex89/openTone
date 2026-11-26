@@ -2178,11 +2178,21 @@ fn marker(rig: &mut Rig, cue_id: u64, name: &str, position: u64) {
 }
 
 fn transition(rig: &mut Rig, cue_id: u64, exit: runtime::ExitAt, entry: runtime::EnterAt) {
-    rig.send(EngineMessage::SetCueTransition {
+    rig.send(EngineMessage::SetCueLeave {
         bank_id: 0,
         cue_id,
-        exit,
-        entry,
+        leave: runtime::Leave {
+            exit,
+            ..Default::default()
+        },
+    });
+    rig.send(EngineMessage::SetCueEnter {
+        bank_id: 0,
+        cue_id,
+        enter: runtime::Enter {
+            entry,
+            ..Default::default()
+        },
     });
 }
 
@@ -2241,6 +2251,7 @@ fn a_change_of_cue_waits_for_its_marker_and_fades_to_silence_there() {
             bank_id: 0,
             cue_id,
             position,
+            ..
         } => Some((*cue_id, *position)),
         _ => None,
     });
@@ -2524,7 +2535,8 @@ fn loops_and_the_end_of_the_cue_are_reported() {
         e,
         UIEvent::CueEnded {
             bank_id: 0,
-            cue_id: 0
+            cue_id: 0,
+            ..
         }
     )));
     rig.set_loop(0, 600);
@@ -2546,4 +2558,324 @@ fn loops_and_the_end_of_the_cue_are_reported() {
         })
         .count();
     assert_eq!(loops, 2);
+}
+
+// ---------- Several pieces at once ----------
+
+/// Add a cue to bank 0 holding `clip` in one element of `len` frames; returns its ID.
+fn add_cue(rig: &mut Rig, name: &str, clip: Clip, len: u64) -> u64 {
+    rig.send(EngineMessage::CreateCue {
+        bank_id: 0,
+        name: name.into(),
+    });
+    let cue_id = rig
+        .handle
+        .session()
+        .get_bank(0)
+        .unwrap()
+        .cues
+        .keys()
+        .max()
+        .copied()
+        .unwrap();
+    rig.send(EngineMessage::AddLayerToCue { bank_id: 0, cue_id });
+    rig.send(EngineMessage::AddElementToCue {
+        bank_id: 0,
+        cue_id,
+        layer_id: 0,
+        element_type: ElementType::Sequential,
+        name: "e".into(),
+        start_time_samples: 0,
+        duration_samples: len,
+    });
+    rig.send(EngineMessage::AddClip {
+        bank_id: 0,
+        cue_id,
+        element_id: 0,
+        clip,
+    });
+    rig.block();
+    cue_id
+}
+
+fn leave(rig: &mut Rig, cue_id: u64, leave: runtime::Leave) {
+    rig.send(EngineMessage::SetCueLeave {
+        bank_id: 0,
+        cue_id,
+        leave,
+    });
+}
+
+fn enter(rig: &mut Rig, cue_id: u64, enter: runtime::Enter) {
+    rig.send(EngineMessage::SetCueEnter {
+        bank_id: 0,
+        cue_id,
+        enter,
+    });
+}
+
+fn events_of<T>(rig: &Rig, pick: impl Fn(&UIEvent) -> Option<T>) -> Vec<T> {
+    rig.events.iter().filter_map(pick).collect()
+}
+
+#[test]
+fn a_tail_rings_on_past_the_exit_point_under_the_new_cue() {
+    let mut rig = two_cue_rig(0);
+    marker(&mut rig, 0, "exit", 2000);
+    // Rings on 20 ms (960 frames) past the exit, fading out over those 20 ms.
+    leave(
+        &mut rig,
+        0,
+        runtime::Leave {
+            exit: runtime::ExitAt::NextMarker { named: None },
+            fade_out_ms: Some(20),
+            tail_ms: 20,
+            ..Default::default()
+        },
+    );
+    rig.block();
+    rig.send(EngineMessage::Play);
+    rig.block();
+    rig.handle.transition_to(0, 1);
+    let out = play_frames(&mut rig, 3500 - 512);
+    let at = |frame: usize| out[frame - 512];
+    assert_eq!(at(1999), 0.5, "the old cue in full up to its exit point");
+    // From the exit point both sound: the new cue (frame 0 of its ramp) and the old fading.
+    assert!(at(2000) > 0.49 && at(2000) < 0.5, "{}", at(2000));
+    let tail_mid = at(2480) - 480e-6;
+    assert!(
+        (tail_mid - 0.25).abs() < 0.01,
+        "halfway through the tail: {tail_mid}"
+    );
+    assert_eq!(
+        frame_of(at(2960)),
+        960,
+        "the tail is over: the new cue alone"
+    );
+    assert_eq!(frame_of(at(3499)), 1499);
+}
+
+#[test]
+fn a_pickup_starts_the_new_cue_early_so_its_entry_lands_on_the_exit_point() {
+    let mut rig = two_cue_rig(0);
+    marker(&mut rig, 0, "exit", 2000);
+    marker(&mut rig, 1, "up", 300);
+    marker(&mut rig, 1, "in", 700);
+    transition(
+        &mut rig,
+        0,
+        runtime::ExitAt::NextMarker { named: None },
+        runtime::EnterAt::Start,
+    );
+    enter(
+        &mut rig,
+        1,
+        runtime::Enter {
+            entry: runtime::EnterAt::Marker("in".into()),
+            pickup_from: Some("up".into()),
+            ..Default::default()
+        },
+    );
+    rig.block();
+    rig.send(EngineMessage::Play);
+    rig.block();
+    rig.handle.transition_to(0, 1);
+    let out = play_frames(&mut rig, 2500 - 512);
+    let at = |frame: usize| out[frame - 512];
+    assert_eq!(at(1599), 0.5, "before the pickup, the old cue alone");
+    // The pickup (frames 300 to 700 of the new cue) plays over the end of the old one.
+    assert_eq!(frame_of(at(1600) - 0.5), 300);
+    assert_eq!(frame_of(at(1999) - 0.5), 699);
+    assert_eq!(
+        frame_of(at(2000)),
+        700,
+        "the entry on the exit point, the old cue gone"
+    );
+    let changed = events_of(&rig, |e| match e {
+        UIEvent::CueChanged {
+            voice: 0,
+            cue_id,
+            position,
+            ..
+        } => Some((*cue_id, *position)),
+        _ => None,
+    });
+    assert_eq!(changed, [(1, 700)]);
+}
+
+#[test]
+fn a_bed_plays_alongside_the_music_and_stops_on_its_own() {
+    let mut rig = two_cue_rig(0);
+    rig.send(EngineMessage::Play);
+    rig.block();
+    let bed = rig.handle.play_alongside(0, 1);
+    let out = left(&rig.block());
+    assert_eq!(
+        frame_of(out[100] - 0.5),
+        100,
+        "the music and the bed, summed"
+    );
+    assert_eq!(rig.handle.voices().get(&bed), Some(&(0, 1)));
+    rig.handle.stop_voice(bed);
+    rig.block();
+    assert!(
+        left(&rig.block()).iter().all(|&s| s == 0.5),
+        "the music alone"
+    );
+    assert!(rig.handle.voices().is_empty());
+    assert!(
+        rig.events
+            .iter()
+            .any(|e| matches!(e, UIEvent::VoiceEnded { voice } if *voice == bed))
+    );
+}
+
+#[test]
+fn stingers_wait_for_the_beat_and_keep_their_distance() {
+    let mut rig = two_cue_rig(0);
+    for position in [1000, 2000, 3000] {
+        marker(&mut rig, 0, "beat", position);
+    }
+    let stinger = add_cue(&mut rig, "Hit", dc_clip(1, 500, 0.25), 500);
+    rig.send(EngineMessage::SetCueStinger {
+        bank_id: 0,
+        cue_id: stinger,
+        stinger: runtime::StingerSettings {
+            at: runtime::StingerAt::NextMarker {
+                named: Some("beat".into()),
+            },
+            not_within_ms: 100,
+        },
+    });
+    rig.send(EngineMessage::Play);
+    rig.block(); // frames 0 to 512
+    let first = rig.handle.play_stinger(0, stinger);
+    let out = play_frames(&mut rig, 1600 - 512);
+    let at = |frame: usize| out[frame - 512];
+    assert_eq!(at(999), 0.5, "it waits for the beat");
+    assert_eq!(at(1000), 0.75, "on the beat, over the music");
+    assert_eq!(at(1499), 0.75);
+    assert_eq!(at(1500), 0.5, "played once");
+    // Asked for again within 100 ms of the first: refused.
+    let second = rig.handle.play_stinger(0, stinger);
+    play_frames(&mut rig, 1500);
+    let ended: Vec<u32> = events_of(&rig, |e| match e {
+        UIEvent::VoiceEnded { voice } => Some(*voice),
+        _ => None,
+    });
+    assert!(ended.contains(&first) && ended.contains(&second));
+    let started: Vec<u32> = events_of(&rig, |e| match e {
+        UIEvent::VoiceStarted { voice, .. } => Some(*voice),
+        _ => None,
+    });
+    assert_eq!(started, [first], "the second never started");
+}
+
+#[test]
+fn a_stinger_with_variations_varies() {
+    let mut rig = Rig::new().with_element(ElementType::Sequential, 0, 10 * SR as u64);
+    rig.add_clip(0, dc_clip(1, 10 * SR as usize, 0.5));
+    rig.send(EngineMessage::CreateCue {
+        bank_id: 0,
+        name: "Hit".into(),
+    });
+    rig.send(EngineMessage::AddLayerToCue {
+        bank_id: 0,
+        cue_id: 1,
+    });
+    rig.send(EngineMessage::AddElementToCue {
+        bank_id: 0,
+        cue_id: 1,
+        layer_id: 0,
+        element_type: ElementType::Random,
+        name: "e".into(),
+        start_time_samples: 0,
+        duration_samples: 100,
+    });
+    for level in [0.1, 0.2, 0.3] {
+        rig.send(EngineMessage::AddClip {
+            bank_id: 0,
+            cue_id: 1,
+            element_id: 0,
+            clip: dc_clip(1, 100, level),
+        });
+    }
+    rig.block();
+    rig.send(EngineMessage::Play);
+    let mut levels = Vec::new();
+    for _ in 0..12 {
+        rig.handle.play_stinger(0, 1);
+        let out = left(&rig.block());
+        levels.push(((out[50] - 0.5) * 10.0).round() as i32);
+        rig.block();
+    }
+    levels.sort();
+    levels.dedup();
+    assert!(levels.len() > 1, "always the same variation: {levels:?}");
+}
+
+#[test]
+fn a_bridge_plays_between_two_cues_and_a_pair_rule_overrides_the_exit() {
+    let mut rig = two_cue_rig(0);
+    let bridge = add_cue(&mut rig, "Bridge", dc_clip(1, 1000, 0.25), 1000);
+    marker(&mut rig, 0, "exit", 2000);
+    // Cue 0 leaves at once on its own, but changes to cue 1 at its marker, through the bridge.
+    rig.send(EngineMessage::AddCueRule {
+        bank_id: 0,
+        cue_id: 0,
+        to: (0, 1),
+    });
+    rig.send(EngineMessage::SetCueRule {
+        bank_id: 0,
+        cue_id: 0,
+        index: 0,
+        rule: runtime::CueRule {
+            to: (0, 1),
+            leave: Some(runtime::Leave {
+                exit: runtime::ExitAt::NextMarker { named: None },
+                fade_out_ms: Some(0),
+                ..Default::default()
+            }),
+            enter: None,
+            bridge: Some((0, bridge)),
+        },
+    });
+    rig.block();
+    rig.send(EngineMessage::Play);
+    rig.block();
+    rig.handle.transition_to(0, 1);
+    let out = play_frames(&mut rig, 4000 - 512);
+    let at = |frame: usize| out[frame - 512];
+    assert_eq!(at(1999), 0.5, "the rule's exit: the marker");
+    assert_eq!(at(2000), 0.25, "the bridge");
+    assert_eq!(at(2999), 0.25);
+    assert_eq!(
+        frame_of(at(3000)),
+        0,
+        "then the cue changed to, from its start"
+    );
+    let changed = events_of(&rig, |e| match e {
+        UIEvent::CueChanged { cue_id, .. } => Some(*cue_id),
+        _ => None,
+    });
+    assert_eq!(changed, [bridge, 1]);
+    assert_eq!(rig.handle.active_cue(), Some((0, 1)));
+}
+
+#[test]
+fn stopping_ends_every_voice() {
+    let mut rig = two_cue_rig(0);
+    rig.send(EngineMessage::Play);
+    rig.block();
+    let bed = rig.handle.play_alongside(0, 1);
+    rig.block();
+    rig.send(EngineMessage::Stop);
+    rig.block();
+    assert!(rig.handle.voices().is_empty());
+    assert!(
+        rig.events
+            .iter()
+            .any(|e| matches!(e, UIEvent::VoiceEnded { voice } if *voice == bed))
+    );
+    assert_eq!(peak(&rig.block()), 0.0);
 }

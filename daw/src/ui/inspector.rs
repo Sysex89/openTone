@@ -14,7 +14,10 @@ use runtime::{
     ClipInfo, ElementInfo, ElementType, EngineMessage, LayerInfo, ParameterDef, ParameterInfo,
     VolumeCurve,
 };
-use runtime::{CmpOp as ParamOp, EnterAt, ExitAt, Jump, JumpAt, JumpTo, Marker, ParamCondition};
+use runtime::{
+    CmpOp as ParamOp, Enter, EnterAt, ExitAt, Jump, JumpAt, JumpTo, Leave, Marker, ParamCondition,
+    StingerAt,
+};
 
 /// Lowest clip gain the gain control reaches, in decibels.
 pub const MIN_CLIP_GAIN_DB: f32 = -60.0;
@@ -84,7 +87,7 @@ impl Inspector {
                         );
                         if let Some(cue) = state.current_cue().cloned() {
                             ui.separator();
-                            cue_section(ui, engine, (bank_id, cue_id), &cue);
+                            cue_section(ui, engine, state, (bank_id, cue_id), &cue);
                         }
                     }
                     parameters_section(ui, engine, state);
@@ -321,20 +324,55 @@ fn jump_section(
     }
 }
 
-/// How a change of cue leaves this cue and enters it.
-fn cue_section(
-    ui: &mut egui::Ui,
-    engine: &mut AudioEngineHandle,
-    (bank_id, cue_id): (u64, u64),
-    cue: &runtime::CueInfo,
-) {
-    ui.strong(format!("Cue: {}", cue.name));
-    ui.small(
-        "When a game changes cue (transition_to), the cue playing carries on to its exit \
-         point, fading to silence there, and the new cue starts at its entry. Try it while \
-         playing: right-click a cue in the bank list.",
-    );
-    let (mut exit, mut entry) = (cue.exit.clone(), cue.entry.clone());
+/// A cue's name as the editor shows it among cues: with its bank if there are several.
+fn cue_label(state: &DawState, key: (u64, u64)) -> String {
+    let bank = state.banks.iter().find(|b| b.id == key.0);
+    let cue = bank.and_then(|b| b.cue_infos.iter().find(|c| c.id == key.1));
+    match (bank, cue) {
+        (Some(bank), Some(cue)) if state.banks.len() > 1 => format!("{} / {}", bank.name, cue.name),
+        (_, Some(cue)) => cue.name.clone(),
+        _ => "(gone)".to_string(),
+    }
+}
+
+/// Every cue of the session, as `(bank, cue)`.
+fn all_cues(state: &DawState) -> Vec<(u64, u64)> {
+    state
+        .banks
+        .iter()
+        .flat_map(|b| b.cue_infos.iter().map(move |c| (b.id, c.id)))
+        .collect()
+}
+
+/// A number of milliseconds, as a field.
+fn ms_field(ui: &mut egui::Ui, name: &str, ms: &mut u32, hover: &str) -> bool {
+    let label = ui.label(name);
+    ui.add(
+        egui::DragValue::new(ms)
+            .range(0..=60_000)
+            .speed(1.0)
+            .suffix(" ms"),
+    )
+    .labelled_by(label.id)
+    .on_hover_text(hover)
+    .changed()
+}
+
+/// A crossfade curve stored as the engine's, through `curve_combo`.
+fn engine_curve_combo(ui: &mut egui::Ui, label: &str, curve: &mut runtime::CrossfadeCurve) -> bool {
+    let mut name = match curve {
+        runtime::CrossfadeCurve::Linear => None,
+        runtime::CrossfadeCurve::EqualPower => Some("EqualPower".to_string()),
+    };
+    if !curve_combo(ui, label, &mut name, false) {
+        return false;
+    }
+    *curve = runtime::CrossfadeCurve::from_name(name.as_deref(), runtime::CrossfadeCurve::Linear);
+    true
+}
+
+/// How a change leaves a cue: when, the fade out and the tail.
+fn leave_editor(ui: &mut egui::Ui, leave: &mut Leave, session_fade_ms: u32) -> bool {
     let mut changed = false;
     let exit_text = |exit: &ExitAt| match exit {
         ExitAt::Now => "at once",
@@ -343,7 +381,7 @@ fn cue_section(
         ExitAt::CueEnd => "at the end of the cue",
     };
     egui::ComboBox::from_label("Leave")
-        .selected_text(exit_text(&exit))
+        .selected_text(exit_text(&leave.exit))
         .show_ui(ui, |ui| {
             for option in [
                 ExitAt::Now,
@@ -351,41 +389,298 @@ fn cue_section(
                 ExitAt::LoopEnd,
                 ExitAt::CueEnd,
             ] {
-                let selected = std::mem::discriminant(&option) == std::mem::discriminant(&exit);
+                let selected =
+                    std::mem::discriminant(&option) == std::mem::discriminant(&leave.exit);
                 if ui.selectable_label(selected, exit_text(&option)).clicked() && !selected {
-                    exit = option;
+                    leave.exit = option;
                     changed = true;
                 }
             }
         })
         .response
         .on_hover_text("When a change to another cue leaves this one");
-    if let ExitAt::NextMarker { named } = &mut exit {
+    if let ExitAt::NextMarker { named } = &mut leave.exit {
         ui.horizontal(|ui| changed |= marker_filter(ui, named, "named"));
     }
+    ui.horizontal(|ui| {
+        let mut own = leave.fade_out_ms.is_some();
+        if ui
+            .checkbox(&mut own, "Fade out over")
+            .on_hover_text(format!(
+                "Unticked: the session's fade time ({session_fade_ms} ms)"
+            ))
+            .changed()
+        {
+            leave.fade_out_ms = own.then_some(session_fade_ms);
+            changed = true;
+        }
+        if let Some(ms) = &mut leave.fade_out_ms {
+            changed |= ui
+                .add(egui::DragValue::new(ms).range(0..=60_000).suffix(" ms"))
+                .changed();
+        }
+    });
+    changed |= engine_curve_combo(ui, "Fade out curve", &mut leave.fade_out_curve);
+    ui.horizontal(|ui| {
+        changed |= ms_field(
+            ui,
+            "Tail",
+            &mut leave.tail_ms,
+            "How long the cue rings on past its exit point; the fade out ends there",
+        );
+    });
+    changed
+}
+
+/// How a change enters a cue: where, its pickup and its fade in.
+fn enter_editor(ui: &mut egui::Ui, enter: &mut Enter, markers: &[Marker]) -> bool {
+    let mut changed = false;
     let entry_text = |entry: &EnterAt| match entry {
         EnterAt::Start => "at the start".to_string(),
         EnterAt::Marker(name) => format!("at marker \"{name}\""),
         EnterAt::SamePosition => "where the other cue was".to_string(),
     };
     egui::ComboBox::from_label("Enter")
-        .selected_text(entry_text(&entry))
+        .selected_text(entry_text(&enter.entry))
         .show_ui(ui, |ui| {
             let mut options = vec![EnterAt::Start, EnterAt::SamePosition];
-            options.extend(marker_names(&cue.markers).into_iter().map(EnterAt::Marker));
+            options.extend(marker_names(markers).into_iter().map(EnterAt::Marker));
             for option in options {
                 let text = entry_text(&option);
-                changed |= ui.selectable_value(&mut entry, option, text).changed();
+                changed |= ui
+                    .selectable_value(&mut enter.entry, option, text)
+                    .changed();
             }
         })
         .response
         .on_hover_text("Where a change to this cue starts playing it");
-    if changed {
-        engine.send(EngineMessage::SetCueTransition {
+    let pickup_text = |pickup: &Option<String>| match pickup {
+        None => "none".to_string(),
+        Some(name) => format!("marker \"{name}\""),
+    };
+    egui::ComboBox::from_label("Pickup from")
+        .selected_text(pickup_text(&enter.pickup_from))
+        .show_ui(ui, |ui| {
+            changed |= ui
+                .selectable_value(&mut enter.pickup_from, None, "none")
+                .changed();
+            for name in marker_names(markers) {
+                let option = Some(name);
+                let text = pickup_text(&option);
+                changed |= ui
+                    .selectable_value(&mut enter.pickup_from, option, text)
+                    .changed();
+            }
+        })
+        .response
+        .on_hover_text(
+            "Where its pickup starts: from there to the entry plays ahead of the exit point, \
+             so that the entry lands on it",
+        );
+    ui.horizontal(|ui| {
+        changed |= ms_field(
+            ui,
+            "Fade in",
+            &mut enter.fade_in_ms,
+            "How long it takes to fade in",
+        );
+    });
+    changed |= engine_curve_combo(ui, "Fade in curve", &mut enter.fade_in_curve);
+    changed
+}
+
+/// How a change of cue leaves this cue and enters it, how it plays as a stinger, and rules
+/// for changes to particular cues.
+fn cue_section(
+    ui: &mut egui::Ui,
+    engine: &mut AudioEngineHandle,
+    state: &DawState,
+    (bank_id, cue_id): (u64, u64),
+    cue: &runtime::CueInfo,
+) {
+    ui.strong(format!("Cue: {}", cue.name));
+    ui.small(
+        "When a game changes cue (transition_to), the cue playing carries on to its exit \
+         point, rings out for its tail and fades out, while the new cue comes in for its \
+         pickup and enters on the exit point. Try it while playing: right-click a cue in the \
+         bank list.",
+    );
+    let session_fade = state
+        .session
+        .as_ref()
+        .map_or(100, |s| s.global_settings.fade_ms);
+
+    let mut leave = cue.leave.clone();
+    if leave_editor(ui, &mut leave, session_fade) {
+        engine.send(EngineMessage::SetCueLeave {
             bank_id,
             cue_id,
-            exit,
-            entry,
+            leave,
+        });
+    }
+    ui.separator();
+    let mut enter = cue.enter.clone();
+    if enter_editor(ui, &mut enter, &cue.markers) {
+        engine.send(EngineMessage::SetCueEnter {
+            bank_id,
+            cue_id,
+            enter,
+        });
+    }
+
+    ui.separator();
+    ui.strong("As a stinger");
+    let mut stinger = cue.stinger.clone();
+    let mut changed = false;
+    let on_marker = matches!(stinger.at, StingerAt::NextMarker { .. });
+    let mut choice = on_marker;
+    egui::ComboBox::from_label("Starts")
+        .selected_text(if choice {
+            "at the music's next marker"
+        } else {
+            "at once"
+        })
+        .show_ui(ui, |ui| {
+            ui.selectable_value(&mut choice, false, "at once");
+            ui.selectable_value(&mut choice, true, "at the music's next marker");
+        });
+    if choice != on_marker {
+        stinger.at = if choice {
+            StingerAt::NextMarker { named: None }
+        } else {
+            StingerAt::Now
+        };
+        changed = true;
+    }
+    if let StingerAt::NextMarker { named } = &mut stinger.at {
+        ui.horizontal(|ui| changed |= marker_filter(ui, named, "named"));
+    }
+    ui.horizontal(|ui| {
+        changed |= ms_field(
+            ui,
+            "Not again within",
+            &mut stinger.not_within_ms,
+            "A stinger of this cue asked for sooner after the last is not played",
+        );
+    });
+    if changed {
+        engine.send(EngineMessage::SetCueStinger {
+            bank_id,
+            cue_id,
+            stinger,
+        });
+    }
+
+    ui.separator();
+    ui.strong("Changes to particular cues");
+    let others: Vec<(u64, u64)> = all_cues(state)
+        .into_iter()
+        .filter(|&key| key != (bank_id, cue_id))
+        .collect();
+    let mut remove = None;
+    for (index, rule) in cue.rules.iter().enumerate() {
+        ui.push_id(("rule", index), |ui| {
+            let mut edited = rule.clone();
+            let mut changed = false;
+            ui.horizontal(|ui| {
+                egui::ComboBox::from_label("To")
+                    .selected_text(cue_label(state, edited.to))
+                    .show_ui(ui, |ui| {
+                        for &key in &others {
+                            changed |= ui
+                                .selectable_value(&mut edited.to, key, cue_label(state, key))
+                                .changed();
+                        }
+                    });
+                if ui
+                    .add(Icon::Close.button(ui, "Remove rule").small())
+                    .on_hover_text("Remove rule")
+                    .clicked()
+                {
+                    remove = Some(index);
+                }
+            });
+            let mut own_leave = edited.leave.is_some();
+            if ui.checkbox(&mut own_leave, "Own way of leaving").changed() {
+                edited.leave = own_leave.then(|| cue.leave.clone());
+                changed = true;
+            }
+            if let Some(leave) = &mut edited.leave {
+                ui.indent("leave", |ui| {
+                    changed |= leave_editor(ui, leave, session_fade)
+                });
+            }
+            let target = state
+                .banks
+                .iter()
+                .find(|b| b.id == edited.to.0)
+                .and_then(|b| b.cue_infos.iter().find(|c| c.id == edited.to.1));
+            let mut own_enter = edited.enter.is_some();
+            if ui.checkbox(&mut own_enter, "Own way of entering").changed() {
+                edited.enter =
+                    own_enter.then(|| target.map(|t| t.enter.clone()).unwrap_or_default());
+                changed = true;
+            }
+            if let Some(enter) = &mut edited.enter {
+                let markers = target.map(|t| t.markers.clone()).unwrap_or_default();
+                ui.indent("enter", |ui| changed |= enter_editor(ui, enter, &markers));
+            }
+            let mut bridged = edited.bridge.is_some();
+            if ui
+                .checkbox(&mut bridged, "Through a bridge")
+                .on_hover_text("A cue played in between, from its entry to its end")
+                .changed()
+            {
+                edited.bridge = if bridged {
+                    others.iter().copied().find(|&k| k != edited.to)
+                } else {
+                    None
+                };
+                changed = true;
+            }
+            if let Some(bridge) = &mut edited.bridge {
+                egui::ComboBox::from_label("Bridge")
+                    .selected_text(cue_label(state, *bridge))
+                    .show_ui(ui, |ui| {
+                        for &key in others.iter().filter(|&&k| k != edited.to) {
+                            changed |= ui
+                                .selectable_value(bridge, key, cue_label(state, key))
+                                .changed();
+                        }
+                    });
+            }
+            if changed {
+                engine.send(EngineMessage::SetCueRule {
+                    bank_id,
+                    cue_id,
+                    index,
+                    rule: edited,
+                });
+            }
+            ui.separator();
+        });
+    }
+    if let Some(index) = remove {
+        engine.send(EngineMessage::DeleteCueRule {
+            bank_id,
+            cue_id,
+            index,
+        });
+    }
+    let free = others
+        .iter()
+        .copied()
+        .find(|key| !cue.rules.iter().any(|r| r.to == *key));
+    if ui
+        .add_enabled(free.is_some(), egui::Button::new("Add a rule"))
+        .on_hover_text("Settings for changes from this cue to a particular cue")
+        .clicked()
+        && let Some(to) = free
+    {
+        engine.send(EngineMessage::AddCueRule {
+            bank_id,
+            cue_id,
+            to,
         });
     }
 }

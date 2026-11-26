@@ -11,7 +11,7 @@
 use std::sync::Arc;
 
 use crate::assets::AudioData;
-use crate::cue::{ExitAt, JumpAt, JumpTo};
+use crate::cue::{JumpAt, JumpTo};
 use crate::element::element::CmpOp;
 use crate::element::element::{CompiledConditional, CompiledPredicate, ConditionalStrategy};
 use crate::element::{CrossfadeCurve, Element, ElementType};
@@ -62,17 +62,6 @@ pub struct CueGraph {
     /// Where the cue's last element ends.
     pub(crate) cue_end: u64,
     jumps: Box<[JumpNode]>,
-    /// When a change to another cue leaves this one.
-    pub(crate) exit: GraphExit,
-}
-
-/// When a change to another cue leaves this one (see [`crate::ExitAt`]), compiled.
-pub(crate) enum GraphExit {
-    Now,
-    /// At the next of these positions (sorted) that the playhead reaches.
-    At(Box<[u64]>),
-    LoopEnd,
-    CueEnd,
 }
 
 /// A jump region, compiled.
@@ -337,26 +326,6 @@ impl CueGraph {
             layer_index: layer_index.into(),
             params: params.into(),
             latched: vec![0.0; latched].into(),
-            exit: match &cue.exit {
-                ExitAt::Now => GraphExit::Now,
-                ExitAt::NextMarker { named } => {
-                    let points: Box<[u64]> = markers
-                        .iter()
-                        .filter(|(_, id)| {
-                            let marker = cue.markers.iter().find(|m| m.id == *id);
-                            named.is_none() || marker.map(|m| &m.name) == named.as_ref()
-                        })
-                        .map(|(position, _)| *position)
-                        .collect();
-                    if points.is_empty() {
-                        GraphExit::Now
-                    } else {
-                        GraphExit::At(points)
-                    }
-                }
-                ExitAt::LoopEnd => GraphExit::LoopEnd,
-                ExitAt::CueEnd => GraphExit::CueEnd,
-            },
             markers: markers.into(),
             cue_end: cue.duration_samples(),
             jumps,
@@ -394,32 +363,6 @@ impl CueGraph {
             .min_by_key(|j| j.at)
     }
 
-    /// Where a change to another cue would leave this one, with the playhead at `playhead`:
-    /// the exit point, `now` (the position to leave at if it is to leave at once), or
-    /// `None` while it waits for the loop to come round to an exit point.
-    pub(crate) fn exit_point(&self, playhead: u64, now: u64) -> Option<u64> {
-        let reached = |point: u64| if point > playhead { point } else { now };
-        match &self.exit {
-            GraphExit::Now => Some(now),
-            GraphExit::At(points) => {
-                let limit = self.loop_range.map_or(u64::MAX, |r| r.1);
-                if let Some(&point) = points.iter().find(|&&p| p > playhead && p <= limit) {
-                    return Some(point);
-                }
-                // Inside a loop holding an exit point, the playhead comes round to it.
-                let in_loop = self.loop_range.is_some_and(|(start, end)| {
-                    playhead < end && points.iter().any(|&p| p > start && p <= end)
-                });
-                if in_loop { None } else { Some(now) }
-            }
-            GraphExit::LoopEnd => Some(reached(self.loop_range.map_or(self.cue_end, |r| r.1))),
-            GraphExit::CueEnd => Some(reached(match self.loop_range {
-                Some((_, end)) if end < self.cue_end => end,
-                _ => self.cue_end,
-            })),
-        }
-    }
-
     /// The jump to make with the playhead exactly at `playhead`, if a region whose condition
     /// holds may jump there.
     pub(crate) fn jump_at(&self, playhead: u64) -> Option<JumpAhead> {
@@ -448,6 +391,16 @@ impl CueGraph {
         let first = self.markers.partition_point(|m| m.0 < from);
         let last = self.markers.partition_point(|m| m.0 < to);
         &self.markers[first..last.max(first)]
+    }
+
+    /// Take the parameters' values (set and read now) from `other`, for those both read.
+    pub(crate) fn adopt_params(&mut self, other: &CueGraph) {
+        for slot in self.params.iter_mut() {
+            if let Some(was) = other.params.iter().find(|p| p.id == slot.id) {
+                slot.target = was.target;
+                slot.value = was.value;
+            }
+        }
     }
 
     /// Let `frames` frames pass for the parameters: each moves towards its target at its
@@ -1034,6 +987,9 @@ impl ElementState {
         if self.has_played {
             self.loop_count = self.loop_count.wrapping_add(1);
             self.advance(node);
+        } else if node.kind == ElementType::Random && node.clips.len > 0 {
+            // The first pass chooses at random too, so every play starts differently.
+            self.current_index = mix(self.rng, u32::MAX, 0) as usize % node.clips.len;
         }
         self.has_played = true;
         Pass::Started
@@ -1737,28 +1693,5 @@ mod tests {
         });
         assert_eq!(graph.next_jump(0), None);
         assert_eq!(graph.jump_at(1000), None);
-    }
-
-    #[test]
-    fn exit_points_follow_the_loop() {
-        let graph = timeline_graph(|cue| {
-            cue.exit = crate::ExitAt::NextMarker { named: None };
-            (cue.loop_enabled, cue.loop_start, cue.loop_end) = (true, 0, 300);
-        });
-        assert_eq!(graph.exit_point(50, 9), Some(100));
-        // Past "a", the next exit point (b) is beyond the loop: wait for the loop to come round.
-        assert_eq!(graph.exit_point(150, 9), None);
-        let named = timeline_graph(|cue| {
-            cue.exit = crate::ExitAt::NextMarker {
-                named: Some("b".into()),
-            };
-        });
-        assert_eq!(named.exit_point(50, 9), Some(400));
-        assert_eq!(named.exit_point(450, 9), Some(9), "none ahead: at once");
-        let loop_end = timeline_graph(|cue| {
-            cue.exit = crate::ExitAt::LoopEnd;
-            (cue.loop_enabled, cue.loop_start, cue.loop_end) = (true, 0, 300);
-        });
-        assert_eq!(loop_end.exit_point(50, 9), Some(300));
     }
 }

@@ -16,6 +16,7 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
                 "Delete the selected clip or elements",
             ),
             ("Ctrl+D", "Duplicate the selected elements"),
+            ("M", "Add a marker at the playhead"),
             ("Ctrl+C / Ctrl+X", "Copy / cut the selected elements"),
             (
                 "Ctrl+V",
@@ -59,6 +60,10 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
             ("Right-click", "Menu for what is under the pointer"),
             ("Click or drag on the ruler", "Move the playhead"),
             ("Shift+drag on the ruler", "Loop over the range dragged"),
+            (
+                "Drag a marker or a jump region on the ruler",
+                "Move it (a region's edges resize it)",
+            ),
             (
                 "Drag a loop end, or Alt+click the ruler",
                 "Move the loop's start or end",

@@ -246,6 +246,26 @@ impl BankBrowser {
 
                                         // Right-click context menu for cue
                                         cue_response.context_menu(|ui| {
+                                            // As a game changes cue: at the playing cue's
+                                            // exit point, into this cue's entry.
+                                            let playing = engine.is_playing()
+                                                && engine.active_cue() != Some((bank.id, cue.id));
+                                            if ui
+                                                .add_enabled(
+                                                    playing,
+                                                    egui::Button::new("Change to This Cue"),
+                                                )
+                                                .on_disabled_hover_text("While another cue plays")
+                                                .on_hover_text(
+                                                    "Change cue as a game does: the playing \
+                                                     cue leaves at its exit point, and this one \
+                                                     enters at its entry",
+                                                )
+                                                .clicked()
+                                            {
+                                                engine.transition_to(bank.id, cue.id);
+                                                ui.close();
+                                            }
                                             if ui
                                                 .add(
                                                     Icon::Rename.button_with_text(ui, "Rename Cue"),

@@ -17,8 +17,8 @@ pub mod session;
 
 pub use assets::{AssetLoader, AudioData};
 pub use bank::{Bank, BankId, BankInfo, LoadPriority};
-pub use cue::{Cue, CueId, CueInfo};
-pub use element::{Clip, ClipInfo, CrossfadeCurve, Element, ElementInfo, ElementType};
+pub use cue::{Cue, CueId, CueInfo, EnterAt, ExitAt, Jump, JumpAt, JumpTo, Marker, ParamCondition};
+pub use element::{Clip, ClipInfo, CmpOp, CrossfadeCurve, Element, ElementInfo, ElementType};
 pub use engine::AudioEngine;
 pub use export::{LoadedExport, load_export, session_from_export};
 pub use graph::ElementActivity;

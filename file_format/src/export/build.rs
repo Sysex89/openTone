@@ -6,7 +6,7 @@ use crate::{
         RuntimeParameter, RuntimePlaybackMode, RuntimeSession, RuntimeVolumeCurve,
     },
     keys::{AssetKey, ClipKey, CueKey, ElementKey, hash_str},
-    project::model::{ElementPlaybackMode, Project},
+    project::model::{CueJump, CueMarker, ElementPlaybackMode, Project},
     version::CURRENT_EXPORT_VERSION,
 };
 use anyhow::{Result, anyhow};
@@ -104,6 +104,25 @@ pub fn build_export(project: &Project, opts: &ExportOptions) -> Result<ExportArt
                 loop_enabled,
                 loop_start,
                 loop_end: sanitized_end,
+                markers: cue
+                    .markers
+                    .iter()
+                    .map(|m| CueMarker {
+                        position: rescale(m.position, rates),
+                        ..m.clone()
+                    })
+                    .collect(),
+                jumps: cue
+                    .jumps
+                    .iter()
+                    .map(|j| CueJump {
+                        start: rescale(j.start, rates),
+                        end: rescale(j.end, rates),
+                        ..j.clone()
+                    })
+                    .collect(),
+                exit: cue.exit.clone(),
+                entry: cue.entry.clone(),
             });
             cue_keys.push(cue_key);
         }

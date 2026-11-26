@@ -111,6 +111,24 @@ fn project(dir: &Path, rate: u32) -> Project {
                     loop_enabled: Some(true),
                     loop_start: Some(0),
                     loop_end: Some(2 * second),
+                    markers: vec![file_format::project::model::CueMarker {
+                        name: "exit".into(),
+                        position: second,
+                    }],
+                    jumps: vec![file_format::project::model::CueJump {
+                        start: second / 2,
+                        end: second,
+                        // Never holds (the parameter's range is 0 to 1).
+                        condition: Some(file_format::project::model::JumpCondition {
+                            key: "tension".into(),
+                            op: file_format::project::model::CmpOp::Gt,
+                            value: 2.0,
+                        }),
+                        at: file_format::project::model::JumpAt::End,
+                        to: file_format::project::model::JumpTo::Start,
+                    }],
+                    exit: file_format::project::model::ExitAt::NextMarker { named: None },
+                    entry: file_format::project::model::EnterAt::Marker("exit".into()),
                 }],
             }],
             parameters: vec![ProjectParameter {
@@ -178,6 +196,21 @@ fn an_export_loads_and_plays_after_being_moved() {
         })
         .collect();
     assert_eq!(names, [("Low", vec!["Late"]), ("Layer 1", vec!["Choice"])]);
+    // Markers, jump regions and change-of-cue settings come through.
+    assert_eq!(
+        theme
+            .markers
+            .iter()
+            .map(|m| (m.name.as_str(), m.position))
+            .collect::<Vec<_>>(),
+        [("exit", SR as u64)]
+    );
+    assert_eq!(
+        (theme.jumps[0].start, theme.jumps[0].end),
+        (SR as u64 / 2, SR as u64)
+    );
+    assert_eq!(theme.exit, runtime::ExitAt::NextMarker { named: None });
+    assert_eq!(theme.entry, runtime::EnterAt::Marker("exit".into()));
     assert_eq!(
         loaded.session.parameters.get("tension"),
         Some(&runtime::ParameterDef::new(0.2, 0.0, 1.0)),

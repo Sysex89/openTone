@@ -158,6 +158,16 @@ impl StatusPanel {
                         crate::handlers::commands::locate_missing(state, engine_handle, first);
                     }
                 }
+                if let Some((bank_id, cue_id)) = engine_handle.pending_cue() {
+                    let name = state
+                        .banks
+                        .iter()
+                        .find(|b| b.id == bank_id)
+                        .and_then(|b| b.cue_infos.iter().find(|c| c.id == cue_id))
+                        .map_or("another cue", |c| c.name.as_str());
+                    ui.separator();
+                    ui.label(format!("Changing to {name} at the exit point…"));
+                }
                 let loading = engine_handle.loads_in_progress();
                 if loading > 0 {
                     ui.separator();

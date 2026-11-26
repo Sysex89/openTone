@@ -19,6 +19,7 @@ pub mod ui {
     pub mod shortcuts;
     pub mod status_panel;
     pub mod timeline;
+    pub mod timeline_marks;
     pub mod timeline_navigation;
     pub mod track_headers;
     pub mod transport_controls;

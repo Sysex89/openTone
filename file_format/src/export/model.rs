@@ -5,6 +5,7 @@
 
 use crate::LoadPriority;
 use crate::keys::{AssetKey, ClipKey, CueKey, ElementKey};
+use crate::project::model::{CueJump, CueMarker, EnterAt, ExitAt};
 use crate::version::ExportFileVersion;
 use serde::{Deserialize, Serialize};
 
@@ -55,6 +56,10 @@ pub struct RuntimeCue {
     pub loop_enabled: bool,
     pub loop_start: u64,
     pub loop_end: u64,
+    pub markers: Vec<CueMarker>,
+    pub jumps: Vec<CueJump>,
+    pub exit: ExitAt,
+    pub entry: EnterAt,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

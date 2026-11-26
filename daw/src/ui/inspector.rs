@@ -1,5 +1,6 @@
 use crate::ui::curve_editor::curve_editor;
 use crate::ui::icons::Icon;
+use crate::ui::timeline_marks::op_text;
 use crate::{AudioEngineHandle, state::DawState, utils::name_field::name_field};
 use eframe::egui;
 use file_format::behavior::DEFAULT_SWITCH_FADE_MS;
@@ -13,6 +14,7 @@ use runtime::{
     ClipInfo, ElementInfo, ElementType, EngineMessage, LayerInfo, ParameterDef, ParameterInfo,
     VolumeCurve,
 };
+use runtime::{CmpOp as ParamOp, EnterAt, ExitAt, Jump, JumpAt, JumpTo, Marker, ParamCondition};
 
 /// Lowest clip gain the gain control reaches, in decibels.
 pub const MIN_CLIP_GAIN_DB: f32 = -60.0;
@@ -57,15 +59,334 @@ impl Inspector {
                         element_section(ui, engine, state, (bank_id, cue_id), element);
                     } else if let Some(layer) = &selected_layer {
                         track_section(ui, engine, state, (bank_id, cue_id), layer);
+                    } else if let Some(marker) = state.selection.selected_marker_id.and_then(|id| {
+                        state
+                            .current_cue()?
+                            .markers
+                            .iter()
+                            .find(|m| m.id == id)
+                            .cloned()
+                    }) {
+                        marker_section(ui, engine, state, (bank_id, cue_id), &marker);
+                    } else if let Some(jump) = state.selection.selected_jump_id.and_then(|id| {
+                        state
+                            .current_cue()?
+                            .jumps
+                            .iter()
+                            .find(|j| j.id == id)
+                            .cloned()
+                    }) {
+                        jump_section(ui, engine, state, (bank_id, cue_id), &jump);
                     } else {
                         ui.label(
                             "Select an element, a clip or a track (by its header) to edit its \
                              settings.",
                         );
+                        if let Some(cue) = state.current_cue().cloned() {
+                            ui.separator();
+                            cue_section(ui, engine, (bank_id, cue_id), &cue);
+                        }
                     }
                     parameters_section(ui, engine, state);
                 });
             });
+    }
+}
+
+/// A number of seconds, as a field; `samples` at `rate` in and out.
+fn seconds_field(ui: &mut egui::Ui, name: &str, samples: &mut u64, rate: u32) -> bool {
+    let rate = rate.max(1) as f64;
+    let mut seconds = *samples as f64 / rate;
+    let label = ui.label(name);
+    let changed = ui
+        .add(
+            egui::DragValue::new(&mut seconds)
+                .range(0.0..=f64::MAX)
+                .speed(0.01)
+                .max_decimals(3)
+                .suffix(" s"),
+        )
+        .labelled_by(label.id)
+        .changed();
+    if changed {
+        *samples = (seconds * rate).round() as u64;
+    }
+    changed
+}
+
+/// A marker: its name and position.
+fn marker_section(
+    ui: &mut egui::Ui,
+    engine: &mut AudioEngineHandle,
+    state: &DawState,
+    (bank_id, cue_id): (u64, u64),
+    marker: &Marker,
+) {
+    ui.strong(format!("Marker: {}", marker.name));
+    let send = |engine: &mut AudioEngineHandle, name: String, position: u64| {
+        engine.send(EngineMessage::SetMarker {
+            bank_id,
+            cue_id,
+            marker_id: marker.id,
+            name,
+            position,
+        });
+    };
+    ui.horizontal(|ui| {
+        let label = ui.label("Name");
+        let id = egui::Id::unique(("marker_name", bank_id, cue_id, marker.id));
+        let (field, renamed) = name_field(ui, id, &marker.name, 160.0);
+        field.labelled_by(label.id).on_hover_text(
+            "Several markers may share a name: a change of cue or a jump can wait for the \
+             next marker of a name",
+        );
+        if let Some(name) = renamed {
+            send(engine, name, marker.position);
+        }
+    });
+    ui.horizontal(|ui| {
+        let mut position = marker.position;
+        if seconds_field(ui, "Position", &mut position, state.sample_rate) {
+            send(engine, marker.name.clone(), position);
+        }
+    });
+}
+
+/// The distinct names of a cue's markers, in timeline order.
+fn marker_names(markers: &[Marker]) -> Vec<String> {
+    let mut sorted: Vec<&Marker> = markers.iter().collect();
+    sorted.sort_by_key(|m| m.position);
+    let mut names: Vec<String> = Vec::new();
+    for marker in sorted {
+        if !names.contains(&marker.name) {
+            names.push(marker.name.clone());
+        }
+    }
+    names
+}
+
+/// A name filter for "the next marker": empty for any marker.
+fn marker_filter(ui: &mut egui::Ui, named: &mut Option<String>, label: &str) -> bool {
+    let mut text = named.clone().unwrap_or_default();
+    let name = ui.label(label);
+    let changed = ui
+        .add(egui::TextEdit::singleline(&mut text).desired_width(90.0))
+        .labelled_by(name.id)
+        .on_hover_text("Only markers of this name; empty for any marker")
+        .changed();
+    if changed {
+        *named = (!text.is_empty()).then_some(text);
+    }
+    changed
+}
+
+/// A jump region: where it is, when it jumps, where to.
+fn jump_section(
+    ui: &mut egui::Ui,
+    engine: &mut AudioEngineHandle,
+    state: &DawState,
+    (bank_id, cue_id): (u64, u64),
+    jump: &Jump,
+) {
+    ui.strong("Jump region");
+    ui.small(
+        "While its condition holds, the playhead jumps when it reaches the region's end or \
+         the next marker inside it: to the region's start (a loop) or to a marker.",
+    );
+    let mut edited = jump.clone();
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        changed |= seconds_field(ui, "Start", &mut edited.start, state.sample_rate);
+        changed |= seconds_field(ui, "End", &mut edited.end, state.sample_rate);
+    });
+
+    let mut conditional = edited.condition.is_some();
+    egui::ComboBox::from_label("When")
+        .selected_text(if conditional {
+            "a parameter says"
+        } else {
+            "always"
+        })
+        .show_ui(ui, |ui| {
+            ui.selectable_value(&mut conditional, false, "always");
+            ui.selectable_value(&mut conditional, true, "a parameter says");
+        });
+    if conditional != edited.condition.is_some() {
+        edited.condition = conditional.then(|| ParamCondition {
+            key: state
+                .session
+                .as_ref()
+                .and_then(|s| s.parameters.first())
+                .map_or("intensity".to_string(), |p| p.name.clone()),
+            op: ParamOp::Lt,
+            value: 1.0,
+        });
+        changed = true;
+    }
+    if let Some(condition) = &mut edited.condition {
+        ui.horizontal(|ui| {
+            let label = ui.label("Parameter");
+            changed |= ui
+                .add(egui::TextEdit::singleline(&mut condition.key).desired_width(90.0))
+                .labelled_by(label.id)
+                .changed();
+            egui::ComboBox::from_id_salt("jump_op")
+                .width(40.0)
+                .selected_text(op_text(condition.op))
+                .show_ui(ui, |ui| {
+                    for op in [
+                        ParamOp::Lt,
+                        ParamOp::Le,
+                        ParamOp::Eq,
+                        ParamOp::Ge,
+                        ParamOp::Gt,
+                        ParamOp::Ne,
+                    ] {
+                        changed |= ui
+                            .selectable_value(&mut condition.op, op, op_text(op))
+                            .changed();
+                    }
+                });
+            let value = ui.label("value");
+            changed |= ui
+                .add(egui::DragValue::new(&mut condition.value).speed(0.01))
+                .labelled_by(value.id)
+                .changed();
+        });
+    }
+
+    let next_marker = matches!(edited.at, JumpAt::NextMarker { .. });
+    let mut choice = next_marker;
+    egui::ComboBox::from_label("Jump at")
+        .selected_text(if choice { "the next marker" } else { "its end" })
+        .show_ui(ui, |ui| {
+            ui.selectable_value(&mut choice, false, "its end");
+            ui.selectable_value(&mut choice, true, "the next marker");
+        });
+    if choice != next_marker {
+        edited.at = if choice {
+            JumpAt::NextMarker { named: None }
+        } else {
+            JumpAt::End
+        };
+        changed = true;
+    }
+    if let JumpAt::NextMarker { named } = &mut edited.at {
+        ui.horizontal(|ui| changed |= marker_filter(ui, named, "named"));
+    }
+
+    let markers = state
+        .current_cue()
+        .map(|c| c.markers.clone())
+        .unwrap_or_default();
+    let to_text = |to: &JumpTo| match to {
+        JumpTo::Start => "its start".to_string(),
+        JumpTo::Marker(name) => format!("marker \"{name}\""),
+    };
+    egui::ComboBox::from_label("To")
+        .selected_text(to_text(&edited.to))
+        .show_ui(ui, |ui| {
+            changed |= ui
+                .selectable_value(&mut edited.to, JumpTo::Start, "its start")
+                .changed();
+            for name in marker_names(&markers) {
+                let to = JumpTo::Marker(name);
+                let text = to_text(&to);
+                changed |= ui.selectable_value(&mut edited.to, to, text).changed();
+            }
+        });
+    if let JumpTo::Marker(name) = &edited.to
+        && !markers.iter().any(|m| &m.name == name)
+    {
+        ui.colored_label(
+            ui.visuals().warn_fg_color,
+            format!("No marker \"{name}\": it never jumps"),
+        );
+    }
+    let holds = edited
+        .condition
+        .as_ref()
+        .is_none_or(|c| c.holds(engine.parameter_now(&c.key)));
+    ui.small(if holds {
+        "With the parameters as they are, it jumps."
+    } else {
+        "With the parameters as they are, it does not jump."
+    });
+    if changed {
+        engine.send(EngineMessage::SetJump {
+            bank_id,
+            cue_id,
+            jump: edited,
+        });
+    }
+}
+
+/// How a change of cue leaves this cue and enters it.
+fn cue_section(
+    ui: &mut egui::Ui,
+    engine: &mut AudioEngineHandle,
+    (bank_id, cue_id): (u64, u64),
+    cue: &runtime::CueInfo,
+) {
+    ui.strong(format!("Cue: {}", cue.name));
+    ui.small(
+        "When a game changes cue (transition_to), the cue playing carries on to its exit \
+         point, fading to silence there, and the new cue starts at its entry. Try it while \
+         playing: right-click a cue in the bank list.",
+    );
+    let (mut exit, mut entry) = (cue.exit.clone(), cue.entry.clone());
+    let mut changed = false;
+    let exit_text = |exit: &ExitAt| match exit {
+        ExitAt::Now => "at once",
+        ExitAt::NextMarker { .. } => "at the next marker",
+        ExitAt::LoopEnd => "at the end of the loop",
+        ExitAt::CueEnd => "at the end of the cue",
+    };
+    egui::ComboBox::from_label("Leave")
+        .selected_text(exit_text(&exit))
+        .show_ui(ui, |ui| {
+            for option in [
+                ExitAt::Now,
+                ExitAt::NextMarker { named: None },
+                ExitAt::LoopEnd,
+                ExitAt::CueEnd,
+            ] {
+                let selected = std::mem::discriminant(&option) == std::mem::discriminant(&exit);
+                if ui.selectable_label(selected, exit_text(&option)).clicked() && !selected {
+                    exit = option;
+                    changed = true;
+                }
+            }
+        })
+        .response
+        .on_hover_text("When a change to another cue leaves this one");
+    if let ExitAt::NextMarker { named } = &mut exit {
+        ui.horizontal(|ui| changed |= marker_filter(ui, named, "named"));
+    }
+    let entry_text = |entry: &EnterAt| match entry {
+        EnterAt::Start => "at the start".to_string(),
+        EnterAt::Marker(name) => format!("at marker \"{name}\""),
+        EnterAt::SamePosition => "where the other cue was".to_string(),
+    };
+    egui::ComboBox::from_label("Enter")
+        .selected_text(entry_text(&entry))
+        .show_ui(ui, |ui| {
+            let mut options = vec![EnterAt::Start, EnterAt::SamePosition];
+            options.extend(marker_names(&cue.markers).into_iter().map(EnterAt::Marker));
+            for option in options {
+                let text = entry_text(&option);
+                changed |= ui.selectable_value(&mut entry, option, text).changed();
+            }
+        })
+        .response
+        .on_hover_text("Where a change to this cue starts playing it");
+    if changed {
+        engine.send(EngineMessage::SetCueTransition {
+            bank_id,
+            cue_id,
+            exit,
+            entry,
+        });
     }
 }
 

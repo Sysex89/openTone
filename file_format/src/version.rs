@@ -12,5 +12,8 @@ pub struct ExportFileVersion {
     pub minor: u16,
 }
 
-pub const CURRENT_PROJECT_VERSION: ProjectFileVersion = ProjectFileVersion { major: 1, minor: 9 };
-pub const CURRENT_EXPORT_VERSION: ExportFileVersion = ExportFileVersion { major: 6, minor: 0 };
+pub const CURRENT_PROJECT_VERSION: ProjectFileVersion = ProjectFileVersion {
+    major: 1,
+    minor: 10,
+};
+pub const CURRENT_EXPORT_VERSION: ExportFileVersion = ExportFileVersion { major: 7, minor: 0 };

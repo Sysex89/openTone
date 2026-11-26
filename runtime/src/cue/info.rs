@@ -1,5 +1,5 @@
 use crate::{
-    cue::{Cue, CueId},
+    cue::{Cue, CueId, EnterAt, ExitAt, Jump, Marker},
     layer::LayerInfo,
 };
 
@@ -13,6 +13,10 @@ pub struct CueInfo {
     pub loop_enabled: bool,
     pub loop_start: u64,
     pub loop_end: u64,
+    pub markers: Vec<Marker>,
+    pub jumps: Vec<Jump>,
+    pub exit: ExitAt,
+    pub entry: EnterAt,
 }
 
 impl From<&Cue> for CueInfo {
@@ -25,6 +29,10 @@ impl From<&Cue> for CueInfo {
             loop_enabled: cue.loop_enabled,
             loop_start: cue.loop_start,
             loop_end: cue.loop_end,
+            markers: cue.markers.clone(),
+            jumps: cue.jumps.clone(),
+            exit: cue.exit.clone(),
+            entry: cue.entry.clone(),
         }
     }
 }

@@ -187,6 +187,10 @@ fn handle_shortcuts(state: &mut DawState, engine: &mut AudioEngineHandle, ctx: &
     if pressed_once(Modifiers::COMMAND, Key::D) {
         commands::duplicate_selection(state, engine);
     }
+    if pressed_once(Modifiers::NONE, Key::M) {
+        let at = state.playhead_position;
+        commands::add_marker(state, engine, at);
+    }
     // On the desktop these keys arrive as clipboard events, not key presses.
     let (copy, cut, paste) = take_clipboard_events(ctx);
     if copy | pressed_once(Modifiers::COMMAND, Key::C)

@@ -10,8 +10,9 @@ use ringbuf::traits::{Consumer, Producer};
 use ringbuf::{HeapCons, HeapProd};
 
 use crate::assets::{AssetLoader, AudioData, LoadQueue};
+use crate::cue::{EnterAt, ExitAt, Jump, Marker};
 use crate::element::{Clip, CrossfadeCurve, Element, ElementType};
-use crate::engine::{Command, EngineEvent, Garbage};
+use crate::engine::{Command, EngineEvent, EntryPlan, Garbage};
 use crate::graph::ElementActivity;
 use crate::graph::{CueGraph, ParamSlot};
 use crate::layer::{Layer, VolumeCurve};
@@ -72,6 +73,60 @@ pub enum EngineMessage {
         pan: f32,
         mute: bool,
         solo: bool,
+    },
+    /// Add a marker to a cue.
+    AddMarker {
+        bank_id: BankId,
+        cue_id: CueId,
+        name: String,
+        position: u64,
+    },
+    /// Rename or move a marker.
+    SetMarker {
+        bank_id: BankId,
+        cue_id: CueId,
+        marker_id: u64,
+        name: String,
+        position: u64,
+    },
+    DeleteMarker {
+        bank_id: BankId,
+        cue_id: CueId,
+        marker_id: u64,
+    },
+    /// Add a jump region (looping always, until set otherwise) from `start` to `end`.
+    AddJump {
+        bank_id: BankId,
+        cue_id: CueId,
+        start: u64,
+        end: u64,
+    },
+    /// Change a jump region (the one with `jump.id`).
+    SetJump {
+        bank_id: BankId,
+        cue_id: CueId,
+        jump: Jump,
+    },
+    DeleteJump {
+        bank_id: BankId,
+        cue_id: CueId,
+        jump_id: u64,
+    },
+    /// Set when a change to another cue leaves this cue, and where a change to it enters.
+    SetCueTransition {
+        bank_id: BankId,
+        cue_id: CueId,
+        exit: ExitAt,
+        entry: EnterAt,
+    },
+    /// Change to another cue as a game does: the playing cue carries on to its exit point
+    /// (see [`Cue::exit`]), fading out to silence there, and the new cue starts at its entry
+    /// (`entry`, or else the cue's own [`Cue::entry`]). With nothing playing it starts at
+    /// once. Not an edit. [`UIEvent::CueChanged`] reports the change.
+    TransitionTo {
+        bank_id: BankId,
+        cue_id: CueId,
+        entry: Option<EnterAt>,
     },
     /// Make a layer's volume follow an engine parameter along a curve, or with `None` stop
     /// following one. The curve's gain applies on top of the layer's volume.
@@ -348,6 +403,41 @@ pub enum UIEvent {
         path: String,
         error: String,
     },
+    /// The playhead reached a marker of the playing cue.
+    MarkerReached {
+        bank_id: BankId,
+        cue_id: CueId,
+        marker_id: u64,
+        name: String,
+        position: u64,
+    },
+    /// The playing cue's loop wrapped from its end to its start.
+    Looped {
+        bank_id: BankId,
+        cue_id: CueId,
+        from: u64,
+        to: u64,
+    },
+    /// A jump region of the playing cue jumped.
+    Jumped {
+        bank_id: BankId,
+        cue_id: CueId,
+        jump_id: u64,
+        from: u64,
+        to: u64,
+    },
+    /// The playhead passed the end of the playing cue's last element.
+    CueEnded {
+        bank_id: BankId,
+        cue_id: CueId,
+    },
+    /// A change of cue ([`EngineMessage::TransitionTo`]) happened: this cue plays now, from
+    /// `position`.
+    CueChanged {
+        bank_id: BankId,
+        cue_id: CueId,
+        position: u64,
+    },
 }
 
 /// What a background load is for.
@@ -378,6 +468,9 @@ struct Snapshot {
 #[derive(Clone, Copy, PartialEq)]
 enum UndoKey {
     LayerMix(BankId, CueId, u64),
+    Marker(BankId, CueId, u64),
+    Jump(BankId, CueId, u64),
+    CueTransition(BankId, CueId),
     LayerCurve(BankId, CueId, u64),
     MoveElement(BankId, CueId),
     MoveClip,
@@ -419,6 +512,8 @@ pub struct AudioEngineHandle {
     activity: HashMap<(BankId, CueId, u64), ElementActivity>,
     session: Session,
     active_cue: Option<(BankId, CueId)>,
+    /// The cue a change of cue is under way to, until the audio thread makes it.
+    pending_cue: Option<(BankId, CueId)>,
     ui_events: VecDeque<UIEvent>,
     loads: LoadQueue,
     pending_loads: HashMap<u64, PendingLoad>,
@@ -470,6 +565,7 @@ impl AudioEngineHandle {
             missing_files: BTreeSet::new(),
             session: default_session("Default Session".to_string(), sample_rate),
             active_cue: Some((0, 0)),
+            pending_cue: None,
             ui_events: VecDeque::new(),
             loads: LoadQueue::new(AssetLoader::new(sample_rate)),
             pending_loads: HashMap::new(),
@@ -509,8 +605,14 @@ impl AudioEngineHandle {
             }
             EngineMessage::Stop => {
                 self.is_playing = false;
+                self.pending_cue = None;
                 self.outbox.push_back(Command::Stop);
             }
+            EngineMessage::TransitionTo {
+                bank_id,
+                cue_id,
+                entry,
+            } => self.start_transition((bank_id, cue_id), entry),
             EngineMessage::Seek(position) => self.outbox.push_back(Command::Seek(position)),
             EngineMessage::NextPass => self.outbox.push_back(Command::NextPass),
             EngineMessage::SetParameter {
@@ -1012,6 +1114,56 @@ impl AudioEngineHandle {
                         self.activity.insert(key, activity);
                     }
                 }
+                EngineEvent::Marker { cue, id, position } => {
+                    let name = self
+                        .session
+                        .get_bank(cue.0)
+                        .and_then(|b| b.get_cue(cue.1))
+                        .and_then(|c| c.markers.iter().find(|m| m.id == id))
+                        .map_or_else(String::new, |m| m.name.clone());
+                    self.ui_events.push_back(UIEvent::MarkerReached {
+                        bank_id: cue.0,
+                        cue_id: cue.1,
+                        marker_id: id,
+                        name,
+                        position,
+                    });
+                }
+                EngineEvent::Looped { cue, from, to } => {
+                    self.ui_events.push_back(UIEvent::Looped {
+                        bank_id: cue.0,
+                        cue_id: cue.1,
+                        from,
+                        to,
+                    })
+                }
+                EngineEvent::Jumped { cue, id, from, to } => {
+                    self.ui_events.push_back(UIEvent::Jumped {
+                        bank_id: cue.0,
+                        cue_id: cue.1,
+                        jump_id: id,
+                        from,
+                        to,
+                    })
+                }
+                EngineEvent::CueEnded { cue } => self.ui_events.push_back(UIEvent::CueEnded {
+                    bank_id: cue.0,
+                    cue_id: cue.1,
+                }),
+                EngineEvent::CueChanged { cue, position } => {
+                    // The audio thread plays the new cue: edit it from now on.
+                    if self.pending_cue == Some(cue) {
+                        self.pending_cue = None;
+                    }
+                    self.active_cue = Some(cue);
+                    self.is_playing = true;
+                    self.session_updated();
+                    self.ui_events.push_back(UIEvent::CueChanged {
+                        bank_id: cue.0,
+                        cue_id: cue.1,
+                        position,
+                    });
+                }
                 EngineEvent::PreviewEnded(id) => {
                     if self.previewing.as_ref().is_some_and(|p| p.0 == id) {
                         self.previewing = None;
@@ -1206,6 +1358,83 @@ impl AudioEngineHandle {
                     layer.pan = pan.clamp(-1.0, 1.0);
                     layer.mute = mute;
                     layer.solo = solo;
+                }
+            }
+            EngineMessage::AddMarker {
+                bank_id,
+                cue_id,
+                name,
+                position,
+            } => {
+                if let Some(cue) = cue_mut(&mut self.session, bank_id, cue_id) {
+                    let id = cue.next_marker_id();
+                    cue.markers.push(Marker { id, name, position });
+                }
+            }
+            EngineMessage::SetMarker {
+                bank_id,
+                cue_id,
+                marker_id,
+                name,
+                position,
+            } => {
+                if let Some(marker) = cue_mut(&mut self.session, bank_id, cue_id)
+                    .and_then(|c| c.markers.iter_mut().find(|m| m.id == marker_id))
+                {
+                    marker.name = name;
+                    marker.position = position;
+                }
+            }
+            EngineMessage::DeleteMarker {
+                bank_id,
+                cue_id,
+                marker_id,
+            } => {
+                if let Some(cue) = cue_mut(&mut self.session, bank_id, cue_id) {
+                    cue.markers.retain(|m| m.id != marker_id);
+                }
+            }
+            EngineMessage::AddJump {
+                bank_id,
+                cue_id,
+                start,
+                end,
+            } => {
+                if let Some(cue) = cue_mut(&mut self.session, bank_id, cue_id) {
+                    let id = cue.next_jump_id();
+                    cue.jumps.push(Jump::new(id, start, end));
+                }
+            }
+            EngineMessage::SetJump {
+                bank_id,
+                cue_id,
+                jump,
+            } => {
+                if let Some(slot) = cue_mut(&mut self.session, bank_id, cue_id)
+                    .and_then(|c| c.jumps.iter_mut().find(|j| j.id == jump.id))
+                {
+                    let (start, end) = (jump.start.min(jump.end), jump.start.max(jump.end));
+                    *slot = Jump { start, end, ..jump };
+                }
+            }
+            EngineMessage::DeleteJump {
+                bank_id,
+                cue_id,
+                jump_id,
+            } => {
+                if let Some(cue) = cue_mut(&mut self.session, bank_id, cue_id) {
+                    cue.jumps.retain(|j| j.id != jump_id);
+                }
+            }
+            EngineMessage::SetCueTransition {
+                bank_id,
+                cue_id,
+                exit,
+                entry,
+            } => {
+                if let Some(cue) = cue_mut(&mut self.session, bank_id, cue_id) {
+                    cue.exit = exit;
+                    cue.entry = entry;
                 }
             }
             EngineMessage::SetLayerVolumeCurve {
@@ -1539,6 +1768,7 @@ impl AudioEngineHandle {
                 if self.active_cue != Some((bank_id, cue_id)) {
                     self.active_cue = Some((bank_id, cue_id));
                     self.is_playing = false;
+                    self.pending_cue = None;
                     if self.session.get_bank(bank_id).is_some_and(|b| !b.is_loaded) {
                         self.load_bank(bank_id);
                     }
@@ -1605,6 +1835,7 @@ impl AudioEngineHandle {
             | EngineMessage::SetLoopRange { .. }
             | EngineMessage::SetParameter { .. }
             | EngineMessage::ResetParameter { .. }
+            | EngineMessage::TransitionTo { .. }
             | EngineMessage::Undo
             | EngineMessage::Redo => {}
         }
@@ -1614,6 +1845,7 @@ impl AudioEngineHandle {
     /// A new session: stop, and forget loads aimed at the old one.
     fn restart(&mut self) -> bool {
         self.is_playing = false;
+        self.pending_cue = None;
         self.missing_files.clear();
         self.pending_loads
             .retain(|_, load| matches!(load, PendingLoad::Preview { .. }));
@@ -1697,26 +1929,8 @@ impl AudioEngineHandle {
             .seed
             .wrapping_mul(6_364_136_223_846_793_005)
             .wrapping_add(1_442_695_040_888_963_407);
-        let seed = self.seed;
-        let params = &mut self.params;
-        let definitions = &self.session.parameters;
-        let active = self
-            .active_cue
-            .and_then(|key| Some((key, self.session.get_bank(key.0)?.get_cue(key.1)?)));
-        let command = match active {
-            Some((key, cue)) => Command::SetGraph {
-                graph: CueGraph::build(key, cue, seed, &mut |name| {
-                    let next_id = params.len() as u32;
-                    let (id, set) = *params.entry(name.to_string()).or_insert((next_id, None));
-                    let definition = definitions.get(name);
-                    let slot = ParamSlot::new(id, effective_value(definition, set));
-                    match definition {
-                        Some(def) => slot.with_speed(def.rise, def.fall),
-                        None => slot,
-                    }
-                }),
-                reset,
-            },
+        let command = match self.active_cue.and_then(|key| self.build_graph(key)) {
+            Some(graph) => Command::SetGraph { graph, reset },
             None => Command::ClearGraph,
         };
         let queued = self
@@ -1747,6 +1961,63 @@ impl AudioEngineHandle {
         }
     }
 
+    /// Compile cue `key` for the audio thread, if it exists. Each graph gets its own seed (an
+    /// LCG step), so a cue never repeats its choices.
+    fn build_graph(&mut self, key: (BankId, CueId)) -> Option<Box<CueGraph>> {
+        self.seed = self
+            .seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        let cue = self.session.get_bank(key.0)?.get_cue(key.1)?;
+        let params = &mut self.params;
+        let definitions = &self.session.parameters;
+        Some(CueGraph::build(key, cue, self.seed, &mut |name| {
+            let next_id = params.len() as u32;
+            let (id, set) = *params.entry(name.to_string()).or_insert((next_id, None));
+            let definition = definitions.get(name);
+            let slot = ParamSlot::new(id, effective_value(definition, set));
+            match definition {
+                Some(def) => slot.with_speed(def.rise, def.fall),
+                None => slot,
+            }
+        }))
+    }
+
+    /// Change to another cue as a game does; see [`EngineMessage::TransitionTo`].
+    pub fn transition_to(&mut self, bank_id: BankId, cue_id: CueId) {
+        self.send(EngineMessage::TransitionTo {
+            bank_id,
+            cue_id,
+            entry: None,
+        });
+    }
+
+    /// Start a change to cue `key` (see [`EngineMessage::TransitionTo`]).
+    fn start_transition(&mut self, key: (BankId, CueId), entry: Option<EnterAt>) {
+        if self.session.get_bank(key.0).is_some_and(|b| !b.is_loaded) {
+            self.load_bank(key.0);
+        }
+        let Some(cue) = self.session.get_bank(key.0).and_then(|b| b.get_cue(key.1)) else {
+            return;
+        };
+        let entry = entry.unwrap_or_else(|| cue.entry.clone());
+        let entry = match cue.entry_position(&entry) {
+            Some(position) => EntryPlan::Position(position),
+            None => EntryPlan::SamePosition,
+        };
+        let Some(graph) = self.build_graph(key) else {
+            return;
+        };
+        self.outbox.push_back(Command::Transition { graph, entry });
+        self.pending_cue = Some(key);
+        self.is_playing = true;
+    }
+
+    /// The cue a change of cue is under way to, if one is waiting for its exit point.
+    pub fn pending_cue(&self) -> Option<(BankId, CueId)> {
+        self.pending_cue
+    }
+
     /// Free retired graphs and pass queued commands to the audio thread, in order. A graph
     /// waits while too many are in flight.
     fn flush(&mut self) {
@@ -1760,7 +2031,9 @@ impl AudioEngineHandle {
             // Each graph and preview sound comes back once, through the garbage queue.
             let comes_back = matches!(
                 command,
-                Command::SetGraph { .. } | Command::StartPreview { .. }
+                Command::SetGraph { .. }
+                    | Command::Transition { .. }
+                    | Command::StartPreview { .. }
             );
             if comes_back && self.in_flight >= MAX_IN_FLIGHT {
                 self.outbox.push_front(command);
@@ -1831,7 +2104,11 @@ enum UndoScope {
 fn undo_scope(message: &EngineMessage) -> UndoScope {
     use EngineMessage as M;
     let key = match message {
-        M::SelectCue { .. } | M::SaveProject { .. } | M::LoadBank(_) | M::UnloadBank(_) => {
+        M::SelectCue { .. }
+        | M::SaveProject { .. }
+        | M::LoadBank(_)
+        | M::UnloadBank(_)
+        | M::TransitionTo { .. } => {
             return UndoScope::None;
         }
         M::ReplaceSession { .. } | M::NewProject { .. } => return UndoScope::ClearsHistory,
@@ -1847,6 +2124,20 @@ fn undo_scope(message: &EngineMessage) -> UndoScope {
             layer_id,
             ..
         } => Some(UndoKey::LayerCurve(*bank_id, *cue_id, *layer_id)),
+        M::SetMarker {
+            bank_id,
+            cue_id,
+            marker_id,
+            ..
+        } => Some(UndoKey::Marker(*bank_id, *cue_id, *marker_id)),
+        M::SetJump {
+            bank_id,
+            cue_id,
+            jump,
+        } => Some(UndoKey::Jump(*bank_id, *cue_id, jump.id)),
+        M::SetCueTransition {
+            bank_id, cue_id, ..
+        } => Some(UndoKey::CueTransition(*bank_id, *cue_id)),
         M::MoveElementInCue {
             bank_id, cue_id, ..
         } => Some(UndoKey::MoveElement(*bank_id, *cue_id)),

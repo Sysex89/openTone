@@ -120,6 +120,13 @@ pub fn session_from_export(
             cue.loop_enabled = export_cue.loop_enabled;
             cue.loop_start = scale(export_cue.loop_start);
             cue.loop_end = scale(export_cue.loop_end);
+            cue.set_timeline_from_file(
+                &export_cue.markers,
+                &export_cue.jumps,
+                &export_cue.exit,
+                &export_cue.entry,
+                scale,
+            );
             for (layer_index, export_layer) in export_cue.layers.iter().enumerate() {
                 let layer_id = cue.next_layer_id();
                 let layer_name = export_layer

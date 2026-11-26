@@ -4,7 +4,8 @@ use crate::{
     state::{DawState, GainDragState, MenuTarget},
     ui::inspector::MIN_CLIP_GAIN_DB,
     ui::{
-        context_menu::ContextMenu, icons::Icon, timeline_navigation, track_headers::TrackHeaders,
+        context_menu::ContextMenu, icons::Icon, timeline_marks, timeline_navigation,
+        track_headers::TrackHeaders,
     },
     utils::colors::*,
     utils::coordinates::*,
@@ -124,6 +125,7 @@ impl Timeline {
         } else {
             Self::draw_tracks_and_clips(state, ui, timeline_rect);
         }
+        timeline_marks::draw_marker_lines(state, ui, timeline_rect);
 
         // Handle drag and drop
         Self::handle_drag_and_drop(state, engine_handle, ui, timeline_rect);
@@ -245,6 +247,8 @@ impl Timeline {
             egui::Stroke::new(1.0_f32, state.theme.track_separator),
             egui::StrokeKind::Middle,
         );
+        // Markers and jump regions along its top, over the ruler's own clicks.
+        timeline_marks::show(state, engine_handle, ui, timeline_rect);
     }
 
     fn draw_snap_grid(state: &DawState, ui: &mut egui::Ui, timeline_rect: egui::Rect) {
@@ -955,7 +959,7 @@ impl Timeline {
         ui.painter().text(
             egui::pos2(
                 (clamped_start + clamped_end) / 2.0,
-                timeline_rect.top() + 2.0,
+                timeline_rect.top() + timeline_marks::STRIP_HEIGHT + 2.0,
             ),
             egui::Align2::CENTER_TOP,
             label,

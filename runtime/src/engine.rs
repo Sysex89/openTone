@@ -31,6 +31,12 @@ pub(crate) enum Command {
         graph: Box<CueGraph>,
         reset: bool,
     },
+    /// Change to this graph's cue when the playing cue reaches its exit point (at once if
+    /// nothing plays), entering it at `entry`.
+    Transition {
+        graph: Box<CueGraph>,
+        entry: EntryPlan,
+    },
     /// No cue is active.
     ClearGraph,
     Play,
@@ -62,6 +68,29 @@ pub(crate) enum Command {
         fade_ms: u32,
     },
 }
+
+/// Where a change of cue enters the new cue.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum EntryPlan {
+    Position(u64),
+    /// Where the cue being left had got to.
+    SamePosition,
+}
+
+/// A change of cue waiting for the playing cue's exit point.
+struct Pending {
+    graph: Box<CueGraph>,
+    entry: EntryPlan,
+    /// Where it leaves if it is to leave at once: a fade time after it was asked for (or the
+    /// equivalent after the playhead jumps). Set at the first look.
+    now: Option<u64>,
+    /// Gain of the cue being left, falling to 0 at the exit point.
+    gain: f32,
+}
+
+/// Most events at one position (jumps, loop wraps) handled before at least a frame plays, so
+/// regions that keep jumping into each other cannot hang the audio thread.
+const MAX_EVENTS_IN_PLACE: u32 = 8;
 
 /// What the audio thread is done with, sent back to be freed by the handle.
 pub(crate) enum Garbage {
@@ -97,6 +126,34 @@ pub(crate) enum EngineEvent {
     },
     /// Sent once, from `run`, if no audio output could be opened.
     OutputUnavailable(String),
+    /// The playhead reached a marker.
+    Marker {
+        cue: (BankId, CueId),
+        id: u64,
+        position: u64,
+    },
+    /// The loop wrapped from its end to its start.
+    Looped {
+        cue: (BankId, CueId),
+        from: u64,
+        to: u64,
+    },
+    /// A jump region jumped.
+    Jumped {
+        cue: (BankId, CueId),
+        id: u64,
+        from: u64,
+        to: u64,
+    },
+    /// The playhead passed the end of the cue's last element.
+    CueEnded {
+        cue: (BankId, CueId),
+    },
+    /// A change of cue happened: this cue plays now.
+    CueChanged {
+        cue: (BankId, CueId),
+        position: u64,
+    },
 }
 
 /// The engine as it runs on the audio thread.
@@ -126,6 +183,10 @@ pub struct AudioEngine {
     /// A command that would cut the cue off (Stop, Pause, ClearGraph, or a graph that
     /// restarts the transport), held while the cue fades out. Later commands wait behind it.
     after_fade: Option<Command>,
+    /// A change of cue waiting for the playing cue's exit point.
+    pending: Option<Pending>,
+    /// Where a jump last landed the playhead, so it does not jump again before moving on.
+    landed: Option<u64>,
 }
 
 impl AudioEngine {
@@ -153,6 +214,8 @@ impl AudioEngine {
             fade_frames: 0,
             fade_gain: 1.0,
             after_fade: None,
+            pending: None,
+            landed: None,
         }
     }
 
@@ -323,7 +386,14 @@ impl AudioEngine {
         match command {
             Command::SetGraph { mut graph, reset } => {
                 let same_cue = self.graph.as_ref().is_some_and(|g| g.key == graph.key);
+                if !reset && !same_cue && self.graph.is_some() {
+                    // An edit of the cue played before a change of cue, sent before the
+                    // handle heard of the change: it no longer applies.
+                    self.retire(graph);
+                    return false;
+                }
                 if reset || !same_cue {
+                    self.drop_pending();
                     self.forget_activity();
                     self.settle_params();
                     self.playing = false;
@@ -340,7 +410,31 @@ impl AudioEngine {
                     self.retire(old);
                 }
             }
+            Command::Transition { graph, entry } => {
+                if self.playing && self.graph.is_some() {
+                    // Wait for the exit point; a newer change replaces an older one.
+                    self.drop_pending();
+                    self.pending = Some(Pending {
+                        graph,
+                        entry,
+                        now: None,
+                        gain: 1.0,
+                    });
+                } else {
+                    // Nothing playing: start the cue at its entry.
+                    self.drop_pending();
+                    let position = match entry {
+                        EntryPlan::Position(position) => position,
+                        EntryPlan::SamePosition => self.playhead,
+                    };
+                    self.switch_to(graph, position);
+                    self.playing = true;
+                    self.fade_gain = 1.0;
+                    moved = true;
+                }
+            }
             Command::ClearGraph => {
+                self.drop_pending();
                 self.forget_activity();
                 self.settle_params();
                 self.playing = false;
@@ -372,6 +466,7 @@ impl AudioEngine {
             }
             Command::Pause => self.playing = false,
             Command::Stop => {
+                self.drop_pending();
                 self.forget_activity();
                 self.settle_params();
                 self.playing = false;
@@ -382,7 +477,7 @@ impl AudioEngine {
                 moved = true;
             }
             Command::Seek(position) => {
-                self.playhead = position;
+                self.jumped(position);
                 if let Some(graph) = &mut self.graph {
                     let key = graph.key;
                     let events = &mut self.events;
@@ -532,6 +627,115 @@ impl AudioEngine {
         }
     }
 
+    /// Give up a change of cue that is waiting, if any.
+    fn drop_pending(&mut self) {
+        if let Some(pending) = self.pending.take() {
+            self.retire(pending.graph);
+        }
+    }
+
+    /// Play `graph` from `position`, in place of the current cue.
+    fn switch_to(&mut self, mut graph: Box<CueGraph>, position: u64) {
+        self.forget_activity();
+        self.settle_params();
+        graph.reset();
+        let cue = graph.key;
+        if let Some(old) = self.graph.replace(graph) {
+            self.retire(old);
+        }
+        self.playhead = position;
+        self.landed = Some(position);
+        report(&mut self.events, EngineEvent::CueChanged { cue, position });
+    }
+
+    /// The playhead jumps to `to` (a seek, a jump, the loop wrapping). A change of cue due at
+    /// once stays as far away as it was.
+    fn jumped(&mut self, to: u64) {
+        if let Some(pending) = &mut self.pending
+            && let Some(now) = &mut pending.now
+        {
+            *now = to + now.saturating_sub(self.playhead);
+        }
+        self.playhead = to;
+        self.landed = None;
+    }
+
+    /// Act on what happens with the playhead exactly where it is: a change of cue reaching
+    /// its exit point, a jump, the loop wrapping (in that order of precedence). Returns
+    /// whether the playhead moved.
+    fn act_at_playhead(&mut self) -> bool {
+        let Some(graph) = &self.graph else {
+            return false;
+        };
+        let (playhead, key) = (self.playhead, graph.key);
+        if let Some(pending) = &mut self.pending {
+            let now = *pending
+                .now
+                .get_or_insert(playhead + self.fade_frames as u64);
+            if graph
+                .exit_point(playhead, now)
+                .is_some_and(|p| p <= playhead)
+            {
+                self.report_markers_at(playhead);
+                let pending = self.pending.take().expect("pending");
+                let position = match pending.entry {
+                    EntryPlan::Position(position) => position,
+                    EntryPlan::SamePosition => playhead,
+                };
+                self.switch_to(pending.graph, position);
+                return true;
+            }
+        }
+        if self.landed != Some(playhead)
+            && let Some(jump) = graph.jump_at(playhead)
+        {
+            self.report_markers_at(playhead);
+            self.jumped(jump.to);
+            self.landed = Some(jump.to);
+            if let Some(graph) = &mut self.graph {
+                graph.wrap(jump.to);
+            }
+            let event = EngineEvent::Jumped {
+                cue: key,
+                id: jump.id,
+                from: playhead,
+                to: jump.to,
+            };
+            report(&mut self.events, event);
+            return true;
+        }
+        if let Some((start, end)) = graph.loop_range
+            && playhead >= end
+        {
+            self.jumped(start);
+            if let Some(graph) = &mut self.graph {
+                graph.wrap(start);
+            }
+            let event = EngineEvent::Looped {
+                cue: key,
+                from: end,
+                to: start,
+            };
+            report(&mut self.events, event);
+            return true;
+        }
+        false
+    }
+
+    /// Report the markers exactly at `position`, which the playhead reached but leaves at once.
+    fn report_markers_at(&mut self, position: u64) {
+        if let Some(graph) = &self.graph {
+            for &(position, id) in graph.markers_in(position, position + 1) {
+                let event = EngineEvent::Marker {
+                    cue: graph.key,
+                    id,
+                    position,
+                };
+                report(&mut self.events, event);
+            }
+        }
+    }
+
     /// Bring the current graph's gliding parameters to their values set, and report them.
     fn settle_params(&mut self) {
         if let Some(graph) = &mut self.graph {
@@ -561,44 +765,88 @@ impl AudioEngine {
         }
     }
 
-    /// Render the cue into the (cleared) mix, advancing the playhead. The loop wraps on the
-    /// exact frame of the loop end, even mid-block. Returns whether the playhead moved.
+    /// Render the cue into the (cleared) mix, advancing the playhead. The loop wraps, regions
+    /// jump and a waiting change of cue happens on the exact frame, even mid-block. Returns
+    /// whether the playhead moved.
     fn render_cue(&mut self, frames: usize) -> bool {
-        let mix = &mut self.mix[..frames * 2];
         let Some(graph) = self.graph.as_mut().filter(|_| self.playing) else {
             return false;
         };
-        let key = graph.key;
+        // Parameters move once a block, before anything reads them.
         let events = &mut self.events;
+        graph.glide(frames, self.sample_rate, &mut |id, value, moving| {
+            report_param(events, id, value, moving)
+        });
         let mut done = 0;
-        while done < frames {
-            let mut n = frames - done;
-            if let Some((loop_start, loop_end)) = graph.loop_range {
-                if self.playhead >= loop_end {
-                    // At (or past, after a seek) the loop end: back to the loop start.
-                    self.playhead = loop_start;
-                    graph.wrap(loop_start);
-                }
-                n = n.min((loop_end - self.playhead) as usize);
+        let mut in_place = 0;
+        loop {
+            if in_place < MAX_EVENTS_IN_PLACE && self.act_at_playhead() {
+                in_place += 1;
+                continue;
             }
-            graph.glide(n, self.sample_rate, &mut |id, value, moving| {
-                report_param(events, id, value, moving)
+            if done == frames {
+                break;
+            }
+            let Some(graph) = self.graph.as_mut() else {
+                break;
+            };
+            // Render up to whatever happens next.
+            let start = self.playhead;
+            let mut stop = start + (frames - done) as u64;
+            if let Some((_, end)) = graph.loop_range
+                && start < end
+            {
+                stop = stop.min(end);
+            }
+            let exit = self.pending.as_ref().and_then(|pending| {
+                let now = pending.now.unwrap_or(start + self.fade_frames as u64);
+                graph.exit_point(start, now).filter(|&p| p > start)
             });
+            if let Some(point) = exit {
+                stop = stop.min(point);
+            }
+            if let Some(jump) = graph.next_jump(start) {
+                stop = stop.min(jump.at);
+            }
+            let n = (stop - start) as usize;
+            let key = graph.key;
+            let events = &mut self.events;
+            let mix = &mut self.mix[done * 2..(done + n) * 2];
             graph.render(
-                self.playhead,
-                &mut mix[done * 2..(done + n) * 2],
+                start,
+                mix,
                 &mut self.bus,
                 self.sample_rate,
                 &mut |element, activity| report_activity(events, key, element, activity),
             );
-            self.playhead += n as u64;
+            // Fade out to silence at the exit point of a change of cue.
+            if let (Some(point), Some(pending)) = (exit, &mut self.pending) {
+                let fade = self.fade_frames as u64;
+                for (i, frame) in mix.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+                    let left = point - (start + i as u64);
+                    if left <= fade {
+                        pending.gain -= pending.gain / left as f32;
+                    }
+                    frame[0] *= pending.gain;
+                    frame[1] *= pending.gain;
+                }
+            }
+            for &(position, id) in graph.markers_in(start, stop) {
+                report(
+                    events,
+                    EngineEvent::Marker {
+                        cue: key,
+                        id,
+                        position,
+                    },
+                );
+            }
+            if start < graph.cue_end && graph.cue_end <= stop {
+                report(events, EngineEvent::CueEnded { cue: key });
+            }
+            self.playhead = stop;
             done += n;
-        }
-        if let Some((loop_start, loop_end)) = graph.loop_range
-            && self.playhead >= loop_end
-        {
-            self.playhead = loop_start;
-            graph.wrap(loop_start);
+            in_place = 0;
         }
         true
     }
@@ -629,6 +877,11 @@ where
         |err| eprintln!("an error occurred on stream: {}", err),
         None,
     )
+}
+
+/// Tell the handle something happened. A full queue drops the report.
+fn report(events: &mut HeapProd<EngineEvent>, event: EngineEvent) {
+    let _ = events.try_push(event);
 }
 
 /// Tell the handle where a gliding parameter has got to. A full queue drops the report; the

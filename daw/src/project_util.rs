@@ -97,6 +97,10 @@ pub fn build_project_from_state(state: &DawState) -> Option<Project> {
                 loop_enabled: Some(c.loop_enabled),
                 loop_start: Some(c.loop_start),
                 loop_end: Some(c.loop_end),
+                markers: c.markers.iter().map(runtime::Marker::to_file).collect(),
+                jumps: c.jumps.iter().map(runtime::Jump::to_file).collect(),
+                exit: (&c.exit).into(),
+                entry: (&c.entry).into(),
             });
         }
         banks.push(ProjectBank {
@@ -292,6 +296,7 @@ pub fn build_session_from_project(
             cue.loop_enabled = pcue.loop_enabled.unwrap_or(false);
             cue.loop_start = scale(pcue.loop_start.unwrap_or(0));
             cue.loop_end = scale(pcue.loop_end.unwrap_or(0));
+            cue.set_timeline_from_file(&pcue.markers, &pcue.jumps, &pcue.exit, &pcue.entry, scale);
             for (layer_index, player) in pcue.layers.iter().enumerate() {
                 let layer_id = cue.next_layer_id();
                 let name = player
@@ -495,6 +500,21 @@ mod tests {
                             loop_enabled: Some(true),
                             loop_start: Some(1000),
                             loop_end: Some(96_000),
+                            markers: vec![CueMarker {
+                                name: "exit".into(),
+                                position: 24_000,
+                            }],
+                            jumps: vec![CueJump {
+                                start: 0,
+                                end: 24_000,
+                                condition: None,
+                                at: JumpAt::NextMarker { named: None },
+                                to: JumpTo::Marker("exit".into()),
+                            }],
+                            exit: ExitAt::NextMarker {
+                                named: Some("exit".into()),
+                            },
+                            entry: EnterAt::Marker("exit".into()),
                         }],
                     },
                     ProjectBank {
@@ -506,6 +526,10 @@ mod tests {
                             loop_enabled: Some(false),
                             loop_start: Some(0),
                             loop_end: Some(0),
+                            markers: Vec::new(),
+                            jumps: Vec::new(),
+                            exit: Default::default(),
+                            entry: Default::default(),
                         }],
                     },
                 ],

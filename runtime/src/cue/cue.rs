@@ -1,3 +1,4 @@
+use crate::cue::timeline::{EnterAt, ExitAt, Jump, Marker};
 use crate::layer::Layer;
 
 /// Unique identifier for a cue
@@ -15,11 +16,21 @@ pub struct Cue {
     pub loop_enabled: bool,
     pub loop_start: u64,
     pub loop_end: u64,
+    /// Named points on the timeline, in no particular order.
+    pub markers: Vec<Marker>,
+    /// Regions that loop or jump while a condition holds.
+    pub jumps: Vec<Jump>,
+    /// When a change to another cue leaves this one.
+    pub exit: ExitAt,
+    /// Where a change to this cue enters it.
+    pub entry: EnterAt,
 
     // Counters for generating IDs
     layer_id_counter: u64,
     element_id_counter: u64,
     clip_id_counter: u64,
+    marker_id_counter: u64,
+    jump_id_counter: u64,
 }
 
 impl Cue {
@@ -33,9 +44,48 @@ impl Cue {
             loop_enabled: false,
             loop_start: 0,
             loop_end: 0,
+            markers: Vec::new(),
+            jumps: Vec::new(),
+            exit: ExitAt::default(),
+            entry: EnterAt::default(),
             layer_id_counter: 0,
             element_id_counter: 0,
             clip_id_counter: 0,
+            marker_id_counter: 0,
+            jump_id_counter: 0,
+        }
+    }
+
+    /// Generate a new marker ID
+    pub fn next_marker_id(&mut self) -> u64 {
+        let id = self.marker_id_counter;
+        self.marker_id_counter += 1;
+        id
+    }
+
+    /// Generate a new jump region ID
+    pub fn next_jump_id(&mut self) -> u64 {
+        let id = self.jump_id_counter;
+        self.jump_id_counter += 1;
+        id
+    }
+
+    /// Position of the earliest marker named `name`, if any.
+    pub fn marker_position(&self, name: &str) -> Option<u64> {
+        self.markers
+            .iter()
+            .filter(|m| m.name == name)
+            .map(|m| m.position)
+            .min()
+    }
+
+    /// Where a change to this cue enters it, by `entry`: `None` for where the cue being left
+    /// had got to.
+    pub fn entry_position(&self, entry: &EnterAt) -> Option<u64> {
+        match entry {
+            EnterAt::Start => Some(0),
+            EnterAt::Marker(name) => Some(self.marker_position(name).unwrap_or(0)),
+            EnterAt::SamePosition => None,
         }
     }
 

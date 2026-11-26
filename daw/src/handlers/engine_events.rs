@@ -1,4 +1,5 @@
 use crate::ui::status_panel::finish_project_load;
+use crate::ui::timeline_marks::MarkKind;
 use crate::{
     AudioEngineHandle,
     state::{DawState, PendingDrop, PendingDropStage},
@@ -17,6 +18,7 @@ pub fn handle_engine_events(state: &mut DawState, engine_handle: &mut AudioEngin
             UIEvent::SessionUpdated(session_info) => {
                 state.update_session(session_info);
                 session_changed = true;
+                select_new_mark(state);
             }
             UIEvent::OutputUnavailable(reason) => {
                 state.audio_output_error = Some(reason);
@@ -27,6 +29,22 @@ pub fn handle_engine_events(state: &mut DawState, engine_handle: &mut AudioEngin
             UIEvent::ClipLoadFailed { path, error } => {
                 state.status_message = Some(format!("Could not load {path}: {error}"));
             }
+            UIEvent::CueChanged {
+                bank_id,
+                cue_id,
+                position,
+            } => {
+                // A change of cue happened: show the cue now playing.
+                state.current_bank_id = Some(bank_id);
+                state.current_cue_id = Some(cue_id);
+                state.clear_selection();
+                state.sync_loop_from_current_cue();
+                state.playhead_position = position;
+            }
+            UIEvent::MarkerReached { .. }
+            | UIEvent::Looped { .. }
+            | UIEvent::Jumped { .. }
+            | UIEvent::CueEnded { .. } => {}
         }
     }
     if session_changed {
@@ -95,4 +113,20 @@ pub fn send_add_element(engine_handle: &mut AudioEngineHandle, drop: &PendingDro
         start_time_samples: drop.start_samples,
         duration_samples: drop.duration_samples,
     });
+}
+
+/// Select the marker or jump region just added: the newest (IDs only grow).
+fn select_new_mark(state: &mut DawState) {
+    let Some(kind) = state.selection.select_new_mark.take() else {
+        return;
+    };
+    let newest = state.current_cue().and_then(|cue| match kind {
+        MarkKind::Marker => cue.markers.iter().map(|m| m.id).max(),
+        MarkKind::Jump => cue.jumps.iter().map(|j| j.id).max(),
+    });
+    match (kind, newest) {
+        (MarkKind::Marker, Some(id)) => state.select_marker(id),
+        (MarkKind::Jump, Some(id)) => state.select_jump(id),
+        _ => {}
+    }
 }

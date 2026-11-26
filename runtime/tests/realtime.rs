@@ -386,6 +386,68 @@ fn the_audio_thread_never_allocates() {
         rig.render(3, 512);
     }
 
+    // Markers, a jump region that loops while a parameter holds, and changes of cue that
+    // wait for a marker, back and forth.
+    for (name, position) in [("bar", 900), ("bar", 1800), ("exit", 2600)] {
+        rig.send(EngineMessage::AddMarker {
+            bank_id: 0,
+            cue_id: 0,
+            name: name.into(),
+            position,
+        });
+    }
+    rig.send(EngineMessage::AddJump {
+        bank_id: 0,
+        cue_id: 0,
+        start: 500,
+        end: 2000,
+    });
+    rig.render(3, 512);
+    let mut jump = rig
+        .handle
+        .session()
+        .get_bank(0)
+        .unwrap()
+        .get_cue(0)
+        .unwrap()
+        .jumps[0]
+        .clone();
+    jump.condition = Some(runtime::ParamCondition {
+        key: "tension".into(),
+        op: runtime::CmpOp::Lt,
+        value: 0.5,
+    });
+    jump.at = runtime::JumpAt::NextMarker {
+        named: Some("bar".into()),
+    };
+    rig.send(EngineMessage::SetJump {
+        bank_id: 0,
+        cue_id: 0,
+        jump,
+    });
+    rig.send(EngineMessage::SetCueTransition {
+        bank_id: 0,
+        cue_id: 0,
+        exit: runtime::ExitAt::NextMarker {
+            named: Some("exit".into()),
+        },
+        entry: runtime::EnterAt::SamePosition,
+    });
+    rig.send(EngineMessage::CreateCue {
+        bank_id: 0,
+        name: "Other".into(),
+    });
+    rig.handle.set_parameter_now("tension", 0.0);
+    rig.render(10, 512);
+    rig.handle.set_parameter_now("tension", 0.9);
+    rig.handle.transition_to(0, 1);
+    rig.render(20, 256);
+    rig.handle.transition_to(0, 0);
+    rig.render(5, 512);
+    rig.handle.transition_to(0, 1);
+    rig.handle.transition_to(0, 0);
+    rig.render(10, 512);
+
     // A burst of edits between two blocks (more graphs than may be in flight).
     for i in 0..50 {
         rig.send(EngineMessage::MoveElementInCue {

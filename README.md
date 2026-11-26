@@ -65,6 +65,20 @@ Parameters move the music in two ways:
 - **Tracks** can have their volume follow a parameter along a curve (layers that fade in as
   intensity rises), on top of the track's own volume.
 
+To change cue as the composer set it up, call `engine.transition_to(bank_id, cue_id)` (IDs
+from `export.cue`). The playing cue carries on to its exit point (at once, at its next
+marker or next marker of a name, at the end of its loop, or at its end), fading out to
+silence exactly there, and the new cue starts at its entry (its start, a marker, or where
+the old cue had got to). With nothing playing, the cue starts at its entry at once.
+
+Within a cue, jump regions move the playhead while a parameter condition holds: when it
+reaches the region's end or the next marker inside it, it jumps to the region's start (a
+loop that lets go when the condition does) or to a marker.
+
+`poll_events` reports where the music is, each with its exact timeline position:
+`UIEvent::MarkerReached` (with the marker's name), `Looped`, `Jumped`, `CueEnded` and
+`CueChanged`. They arrive after the audio block they happen in.
+
 The master volume and the fade time come with the export too (the fade time is how long
 playback takes to fade out when it stops, pauses or switches cue, and to fade in when it
 resumes partway through a cue).

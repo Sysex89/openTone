@@ -2132,3 +2132,418 @@ fn switching_cue_fades_the_old_one_out() {
     );
     assert_eq!(rig.last_session().unwrap().global_settings.fade_ms, 10);
 }
+
+// ---------- Markers, changes of cue and jumps ----------
+
+/// Cue 0 holds a constant 0.5 (element 0, 10 s); cue 1 (in bank 0 too) holds a ramp, so its
+/// frames show where it entered. The transport fade is `fade_ms`.
+fn two_cue_rig(fade_ms: u32) -> Rig {
+    let mut rig = Rig::new().with_element(ElementType::Sequential, 0, 10 * SR as u64);
+    rig.add_clip(0, dc_clip(1, 10 * SR as usize, 0.5));
+    rig.send(EngineMessage::CreateCue {
+        bank_id: 0,
+        name: "Second".into(),
+    });
+    rig.send(EngineMessage::AddLayerToCue {
+        bank_id: 0,
+        cue_id: 1,
+    });
+    rig.send(EngineMessage::AddElementToCue {
+        bank_id: 0,
+        cue_id: 1,
+        layer_id: 0,
+        element_type: ElementType::Sequential,
+        name: "e".into(),
+        start_time_samples: 0,
+        duration_samples: 10 * SR as u64,
+    });
+    rig.send(EngineMessage::AddClip {
+        bank_id: 0,
+        cue_id: 1,
+        element_id: 0,
+        clip: ramp_clip(10 * SR as usize),
+    });
+    rig.send(EngineMessage::SetFadeTime { ms: fade_ms });
+    rig.block();
+    rig
+}
+
+fn marker(rig: &mut Rig, cue_id: u64, name: &str, position: u64) {
+    rig.send(EngineMessage::AddMarker {
+        bank_id: 0,
+        cue_id,
+        name: name.into(),
+        position,
+    });
+}
+
+fn transition(rig: &mut Rig, cue_id: u64, exit: runtime::ExitAt, entry: runtime::EnterAt) {
+    rig.send(EngineMessage::SetCueTransition {
+        bank_id: 0,
+        cue_id,
+        exit,
+        entry,
+    });
+}
+
+/// Render `frames` frames in blocks; returns the left channel.
+fn play_frames(rig: &mut Rig, frames: usize) -> Vec<f32> {
+    let mut out = Vec::new();
+    while out.len() < frames {
+        out.extend(left(&rig.block()));
+    }
+    out.truncate(frames);
+    out
+}
+
+#[test]
+fn a_change_of_cue_waits_for_its_marker_and_fades_to_silence_there() {
+    let mut rig = two_cue_rig(10); // 480 frames
+    marker(&mut rig, 0, "other", 1500);
+    marker(&mut rig, 0, "exit", 2000);
+    marker(&mut rig, 1, "in", 300);
+    transition(
+        &mut rig,
+        0,
+        runtime::ExitAt::NextMarker {
+            named: Some("exit".into()),
+        },
+        runtime::EnterAt::Start,
+    );
+    transition(
+        &mut rig,
+        1,
+        runtime::ExitAt::Now,
+        runtime::EnterAt::Marker("in".into()),
+    );
+    rig.send(EngineMessage::Play);
+    rig.block(); // frames 0 to 512
+    rig.events.clear();
+    rig.handle.transition_to(0, 1);
+    assert_eq!(rig.handle.pending_cue(), Some((0, 1)));
+    let out = play_frames(&mut rig, 3000 - 512);
+    let at = |frame: usize| out[frame - 512];
+    assert_eq!(
+        at(1519),
+        0.5,
+        "the other marker is passed by; the fade has not begun"
+    );
+    assert!(at(1520) < 0.5 && at(1760) > 0.2 && at(1760) < 0.3, "fading");
+    assert_eq!(at(1999), 0.0, "silent on the frame before the exit");
+    assert_eq!(
+        frame_of(at(2000)),
+        300,
+        "the new cue starts at its entry marker"
+    );
+    assert_eq!(frame_of(at(2999)), 1299);
+    let changed = rig.events.iter().find_map(|e| match e {
+        UIEvent::CueChanged {
+            bank_id: 0,
+            cue_id,
+            position,
+        } => Some((*cue_id, *position)),
+        _ => None,
+    });
+    assert_eq!(changed, Some((1, 300)));
+    assert_eq!(rig.handle.pending_cue(), None);
+    assert_eq!(rig.handle.active_cue(), Some((0, 1)));
+    let reached: Vec<_> = rig
+        .events
+        .iter()
+        .filter_map(|e| match e {
+            UIEvent::MarkerReached {
+                cue_id,
+                name,
+                position,
+                ..
+            } => Some((*cue_id, name.clone(), *position)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        reached,
+        [
+            (0, "other".to_string(), 1500),
+            (0, "exit".to_string(), 2000),
+            (1, "in".to_string(), 300)
+        ]
+    );
+}
+
+#[test]
+fn a_late_request_fades_over_the_time_left() {
+    let mut rig = two_cue_rig(100); // 4800 frames
+    marker(&mut rig, 0, "exit", 2000);
+    transition(
+        &mut rig,
+        0,
+        runtime::ExitAt::NextMarker { named: None },
+        runtime::EnterAt::Start,
+    );
+    rig.send(EngineMessage::Play);
+    rig.block();
+    rig.handle.transition_to(0, 1);
+    let out = play_frames(&mut rig, 2000 - 512);
+    // From full at the request, down to silence at the marker, in even steps.
+    assert!(out[0] < 0.5 && out[0] > 0.49);
+    let steps: Vec<f32> = out.windows(2).map(|w| w[0] - w[1]).collect();
+    assert!(steps.iter().all(|&s| (s - steps[0]).abs() < 1e-5), "even");
+    assert_eq!(*out.last().unwrap(), 0.0);
+}
+
+#[test]
+fn changing_now_keeps_the_fade_and_same_position_enters_where_it_was() {
+    let mut rig = two_cue_rig(10);
+    transition(
+        &mut rig,
+        1,
+        runtime::ExitAt::Now,
+        runtime::EnterAt::SamePosition,
+    );
+    rig.send(EngineMessage::Play);
+    rig.block();
+    rig.handle.transition_to(0, 1);
+    let out = play_frames(&mut rig, 1024);
+    assert_eq!(out[479], 0.0, "faded out over 10 ms");
+    assert_eq!(
+        frame_of(out[480]),
+        512 + 480,
+        "entered at the same position"
+    );
+}
+
+#[test]
+fn without_a_matching_marker_the_change_is_at_once_and_loop_end_waits_for_the_loop() {
+    let mut rig = two_cue_rig(0);
+    transition(
+        &mut rig,
+        0,
+        runtime::ExitAt::NextMarker {
+            named: Some("nowhere".into()),
+        },
+        runtime::EnterAt::Start,
+    );
+    rig.send(EngineMessage::Play);
+    rig.block();
+    rig.handle.transition_to(0, 1);
+    assert_eq!(frame_of(left(&rig.block())[0]), 0, "the new cue at once");
+
+    // Back to cue 0, which loops 0 to 3000 and leaves at the loop's end.
+    rig.send(EngineMessage::SelectCue {
+        bank_id: 0,
+        cue_id: 0,
+    });
+    rig.set_loop(0, 3000);
+    transition(
+        &mut rig,
+        0,
+        runtime::ExitAt::LoopEnd,
+        runtime::EnterAt::Start,
+    );
+    rig.send(EngineMessage::Play);
+    rig.block();
+    rig.handle.transition_to(0, 1);
+    let out = play_frames(&mut rig, 4000 - 512);
+    assert_eq!(out[2999 - 512], 0.5);
+    assert_eq!(frame_of(out[3000 - 512]), 0, "changed at the loop's end");
+}
+
+#[test]
+fn with_nothing_playing_a_change_starts_the_cue_at_its_entry() {
+    let mut rig = two_cue_rig(100);
+    marker(&mut rig, 1, "in", 700);
+    transition(
+        &mut rig,
+        1,
+        runtime::ExitAt::Now,
+        runtime::EnterAt::Marker("in".into()),
+    );
+    rig.handle.transition_to(0, 1);
+    assert_eq!(frame_of(left(&rig.block())[0]), 700);
+}
+
+#[test]
+fn stopping_cancels_a_waiting_change() {
+    let mut rig = two_cue_rig(0);
+    marker(&mut rig, 0, "exit", 5000);
+    transition(
+        &mut rig,
+        0,
+        runtime::ExitAt::NextMarker { named: None },
+        runtime::EnterAt::Start,
+    );
+    rig.send(EngineMessage::Play);
+    rig.block();
+    rig.handle.transition_to(0, 1);
+    rig.block();
+    rig.send(EngineMessage::Stop);
+    rig.send(EngineMessage::Play);
+    let out = play_frames(&mut rig, 6000);
+    assert!(
+        out.iter().all(|&s| s == 0.5),
+        "cue 0 plays on past its exit"
+    );
+    assert_eq!(rig.handle.pending_cue(), None);
+}
+
+#[test]
+fn an_edit_just_before_a_change_does_not_stop_playback() {
+    let mut rig = two_cue_rig(0);
+    rig.send(EngineMessage::Play);
+    rig.block();
+    rig.handle.transition_to(0, 1);
+    // The audio thread changes cue, but the handle has not heard yet when the next edit of
+    // the old cue goes out.
+    let mut buf = vec![0.0; BLOCK * 2];
+    rig.engine.process_block(&mut buf);
+    rig.handle.send(EngineMessage::RenameCue {
+        bank_id: 0,
+        cue_id: 0,
+        new_name: "Renamed".into(),
+    });
+    rig.engine.process_block(&mut buf);
+    assert_eq!(frame_of(left(&buf)[0]), BLOCK as i64, "cue 1 plays on");
+}
+
+#[test]
+fn a_jump_region_loops_while_its_condition_holds() {
+    let mut rig = Rig::new().with_element(ElementType::Sequential, 0, SR as u64);
+    rig.add_clip(0, ramp_clip(SR as usize));
+    rig.send(EngineMessage::AddJump {
+        bank_id: 0,
+        cue_id: 0,
+        start: 1000,
+        end: 2000,
+    });
+    let mut jump = rig
+        .handle
+        .session()
+        .get_bank(0)
+        .unwrap()
+        .get_cue(0)
+        .unwrap()
+        .jumps[0]
+        .clone();
+    jump.condition = Some(runtime::ParamCondition {
+        key: "progress".into(),
+        op: runtime::CmpOp::Lt,
+        value: 1.0,
+    });
+    rig.send(EngineMessage::SetJump {
+        bank_id: 0,
+        cue_id: 0,
+        jump,
+    });
+    rig.send(EngineMessage::Play);
+    let out = play_frames(&mut rig, 4000);
+    let frames: Vec<i64> = out.iter().map(|&s| frame_of(s)).collect();
+    let expected: Vec<i64> = (0..2000).chain(1000..2000).chain(1000..2000).collect();
+    assert_eq!(frames, expected);
+    let jumps = rig
+        .events
+        .iter()
+        .filter(|e| {
+            matches!(
+                e,
+                UIEvent::Jumped {
+                    from: 2000,
+                    to: 1000,
+                    ..
+                }
+            )
+        })
+        .count();
+    assert_eq!(
+        jumps, 3,
+        "after 2000, 3000 and 4000 frames (whole blocks are rendered)"
+    );
+
+    // Once the parameter rises, it plays on at the end of the region.
+    rig.handle.set_parameter("progress", 1.0);
+    let out = play_frames(&mut rig, 3000);
+    let past = out.iter().map(|&s| frame_of(s)).max().unwrap();
+    assert!(past > 2500, "played on past the region: {past}");
+}
+
+#[test]
+fn a_jump_region_jumps_to_a_marker_at_the_next_named_marker() {
+    let mut rig = Rig::new().with_element(ElementType::Sequential, 0, SR as u64);
+    rig.add_clip(0, ramp_clip(SR as usize));
+    for (name, position) in [("bar", 500), ("beat", 700), ("bar", 1000), ("coda", 5000)] {
+        marker(&mut rig, 0, name, position);
+    }
+    rig.send(EngineMessage::AddJump {
+        bank_id: 0,
+        cue_id: 0,
+        start: 0,
+        end: 3000,
+    });
+    let mut jump = rig
+        .handle
+        .session()
+        .get_bank(0)
+        .unwrap()
+        .get_cue(0)
+        .unwrap()
+        .jumps[0]
+        .clone();
+    jump.condition = Some(runtime::ParamCondition {
+        key: "go".into(),
+        op: runtime::CmpOp::Eq,
+        value: 1.0,
+    });
+    jump.at = runtime::JumpAt::NextMarker {
+        named: Some("bar".into()),
+    };
+    jump.to = runtime::JumpTo::Marker("coda".into());
+    rig.send(EngineMessage::SetJump {
+        bank_id: 0,
+        cue_id: 0,
+        jump,
+    });
+    rig.block(); // the edits reach the audio thread (graphs queue behind each other)
+    rig.send(EngineMessage::Play);
+    rig.block(); // to 512: the bar at 500 has passed
+    rig.handle.set_parameter("go", 1.0);
+    let out = play_frames(&mut rig, 1000);
+    assert_eq!(
+        frame_of(out[999 - 512]),
+        999,
+        "the beat at 700 does not count"
+    );
+    assert_eq!(frame_of(out[1000 - 512]), 5000, "jumped at the next bar");
+}
+
+#[test]
+fn loops_and_the_end_of_the_cue_are_reported() {
+    let mut rig = Rig::new().with_element(ElementType::Sequential, 0, 1000);
+    rig.add_clip(0, dc_clip(1, 1000, 0.5));
+    rig.send(EngineMessage::Play);
+    play_frames(&mut rig, 1500);
+    assert!(rig.events.iter().any(|e| matches!(
+        e,
+        UIEvent::CueEnded {
+            bank_id: 0,
+            cue_id: 0
+        }
+    )));
+    rig.set_loop(0, 600);
+    rig.send(EngineMessage::Seek(0));
+    rig.events.clear();
+    play_frames(&mut rig, 1300);
+    let loops = rig
+        .events
+        .iter()
+        .filter(|e| {
+            matches!(
+                e,
+                UIEvent::Looped {
+                    from: 600,
+                    to: 0,
+                    ..
+                }
+            )
+        })
+        .count();
+    assert_eq!(loops, 2);
+}

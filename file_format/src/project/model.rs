@@ -82,6 +82,81 @@ pub struct ProjectCue {
     pub loop_enabled: Option<bool>,
     pub loop_start: Option<u64>,
     pub loop_end: Option<u64>,
+    /// Named points on the timeline (added in project format 1.10, as are the fields below).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub markers: Vec<CueMarker>,
+    /// Regions that loop or jump while a condition holds.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub jumps: Vec<CueJump>,
+    /// When a change to another cue leaves this one.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub exit: ExitAt,
+    /// Where a change to this cue enters it.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub entry: EnterAt,
+}
+
+fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
+}
+
+/// A named point on a cue's timeline. These types are shared by the project file and the
+/// runtime export, so they hold no serde attributes that a non-self-describing encoding
+/// cannot read.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CueMarker {
+    pub name: String,
+    pub position: u64,
+}
+
+/// A region in which the playhead jumps while a condition holds.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CueJump {
+    pub start: u64,
+    pub end: u64,
+    /// `None`: always.
+    pub condition: Option<JumpCondition>,
+    pub at: JumpAt,
+    pub to: JumpTo,
+}
+
+/// An engine parameter compared with a value.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct JumpCondition {
+    pub key: String,
+    pub op: CmpOp,
+    pub value: f32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum JumpAt {
+    End,
+    NextMarker { named: Option<String> },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum JumpTo {
+    Start,
+    Marker(String),
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub enum ExitAt {
+    #[default]
+    Now,
+    NextMarker {
+        named: Option<String>,
+    },
+    LoopEnd,
+    CueEnd,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub enum EnterAt {
+    #[default]
+    Start,
+    Marker(String),
+    SamePosition,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -272,7 +347,7 @@ pub enum ConditionPredicate {
     ExternalParamCmp { key: String, op: CmpOp, value: f32 },
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CmpOp {
     Lt,
     Le,

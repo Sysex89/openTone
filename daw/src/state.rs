@@ -141,6 +141,11 @@ pub struct SelectionState {
     pub selected_asset_id: Option<String>,
     /// A track picked by its header, for its settings in the inspector.
     pub selected_layer_id: Option<u64>,
+    /// A marker or jump region of the current cue, picked on the ruler.
+    pub selected_marker_id: Option<u64>,
+    pub selected_jump_id: Option<u64>,
+    /// Select the marker or jump region added next, once the engine reports it.
+    pub select_new_mark: Option<crate::ui::timeline_marks::MarkKind>,
 }
 
 /// User interaction state
@@ -154,6 +159,8 @@ pub struct InteractionState {
     pub gain_drag: Option<GainDragState>,
     /// A clip's edge (trim) or fade handle being dragged.
     pub clip_edit: Option<crate::handlers::clip_edit::ClipEditDrag>,
+    /// A marker or jump region being dragged on the ruler.
+    pub mark_drag: Option<crate::ui::timeline_marks::MarkDrag>,
 }
 
 /// Alt+drag on a clip, setting its gain.
@@ -220,6 +227,14 @@ pub enum MenuTarget {
     Ruler {
         time: u64,
     },
+    /// A marker on the ruler.
+    Marker {
+        marker_id: u64,
+    },
+    /// A jump region on the ruler.
+    Jump {
+        jump_id: u64,
+    },
 }
 
 impl DawState {
@@ -254,6 +269,9 @@ impl DawState {
                 selected_element_ids: HashSet::new(),
                 selected_asset_id: None,
                 selected_layer_id: None,
+                selected_marker_id: None,
+                selected_jump_id: None,
+                select_new_mark: None,
             },
             interaction: InteractionState {
                 dragging_clip: None,
@@ -262,6 +280,7 @@ impl DawState {
                 context_menu: None,
                 gain_drag: None,
                 clip_edit: None,
+                mark_drag: None,
             },
             config: DawConfig::default(),
             theme: Theme::default(),
@@ -404,6 +423,20 @@ impl DawState {
         self.selection.selected_element_id = None;
         self.selection.selected_asset_id = None;
         self.selection.selected_layer_id = None;
+        self.selection.selected_marker_id = None;
+        self.selection.selected_jump_id = None;
+    }
+
+    /// Select a marker of the current cue and clear other selections.
+    pub fn select_marker(&mut self, marker_id: u64) {
+        self.clear_selection();
+        self.selection.selected_marker_id = Some(marker_id);
+    }
+
+    /// Select a jump region of the current cue and clear other selections.
+    pub fn select_jump(&mut self, jump_id: u64) {
+        self.clear_selection();
+        self.selection.selected_jump_id = Some(jump_id);
     }
 
     /// Select a clip and clear other selections
@@ -413,6 +446,8 @@ impl DawState {
         self.selection.selected_element_id = None;
         self.selection.selected_asset_id = None;
         self.selection.selected_layer_id = None;
+        self.selection.selected_marker_id = None;
+        self.selection.selected_jump_id = None;
     }
 
     /// Make an element the primary selection and clear clip, asset and track selection.
@@ -422,6 +457,8 @@ impl DawState {
         self.selection.selected_clip_id = None;
         self.selection.selected_asset_id = None;
         self.selection.selected_layer_id = None;
+        self.selection.selected_marker_id = None;
+        self.selection.selected_jump_id = None;
     }
 
     /// Select a track (for its settings in the inspector) and clear other selections.

@@ -132,6 +132,25 @@ fn sample_project() -> Project {
                     loop_enabled: Some(true),
                     loop_start: Some(100),
                     loop_end: Some(900),
+                    markers: vec![file_format::project::model::CueMarker {
+                        name: "exit".into(),
+                        position: 600,
+                    }],
+                    jumps: vec![file_format::project::model::CueJump {
+                        start: 200,
+                        end: 800,
+                        condition: Some(file_format::project::model::JumpCondition {
+                            key: "tension".into(),
+                            op: file_format::project::model::CmpOp::Lt,
+                            value: 0.5,
+                        }),
+                        at: file_format::project::model::JumpAt::NextMarker {
+                            named: Some("exit".into()),
+                        },
+                        to: file_format::project::model::JumpTo::Start,
+                    }],
+                    exit: file_format::project::model::ExitAt::LoopEnd,
+                    entry: file_format::project::model::EnterAt::SamePosition,
                 }],
             }],
             parameters: vec![ProjectParameter {
@@ -183,6 +202,16 @@ fn legacy_string_behaviors_are_migrated() {
     // Settings added since read as the behavior the file was made with.
     assert_eq!(project.session.master_volume, 1.0);
     assert_eq!(project.session.fade_ms, 100);
+    let cue = &project.session.banks[0].cues[0];
+    assert!(cue.markers.is_empty() && cue.jumps.is_empty());
+    assert_eq!(
+        (&cue.exit, &cue.entry),
+        (
+            &file_format::project::model::ExitAt::Now,
+            &file_format::project::model::EnterAt::Start
+        ),
+        "cues of older files change at once and enter at the start"
+    );
     assert_eq!(
         project.session.banks[0].load_priority,
         file_format::LoadPriority::Essential

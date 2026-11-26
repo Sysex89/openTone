@@ -237,6 +237,24 @@ pub fn paste(
 /// Delete the selected clip, or else the selected elements. The deletions are sent in one
 /// frame, so they undo as one step.
 pub fn delete_selection(state: &mut DawState, engine: &mut AudioEngineHandle) {
+    if let (Some(bank_id), Some(cue_id)) = (state.current_bank_id, state.current_cue_id) {
+        if let Some(marker_id) = state.selection.selected_marker_id.take() {
+            engine.send(EngineMessage::DeleteMarker {
+                bank_id,
+                cue_id,
+                marker_id,
+            });
+            return;
+        }
+        if let Some(jump_id) = state.selection.selected_jump_id.take() {
+            engine.send(EngineMessage::DeleteJump {
+                bank_id,
+                cue_id,
+                jump_id,
+            });
+            return;
+        }
+    }
     if let Some(clip_id) = state.selection.selected_clip_id {
         engine.send(EngineMessage::DeleteClip(clip_id));
         state.selection.selected_clip_id = None;
@@ -549,6 +567,49 @@ pub fn locate_missing(state: &mut DawState, engine: &mut AudioEngineHandle, from
     if let Some(found) = dialog.pick_file() {
         relink(state, engine, from, &found);
     }
+}
+
+/// Add a marker at `time` (snapped to the grid), named after the markers already there, and
+/// select it once the engine has it.
+pub fn add_marker(state: &mut DawState, engine: &mut AudioEngineHandle, time: u64) {
+    let (Some(bank_id), Some(cue_id)) = (state.current_bank_id, state.current_cue_id) else {
+        return;
+    };
+    let count = state.current_cue().map_or(0, |c| c.markers.len());
+    let position = snap_samples(time as i64, state.snap_interval_samples, state.snap_enabled);
+    engine.send(EngineMessage::AddMarker {
+        bank_id,
+        cue_id,
+        name: format!("Marker {}", count + 1),
+        position: position as u64,
+    });
+    state.selection.select_new_mark = Some(crate::ui::timeline_marks::MarkKind::Marker);
+}
+
+/// Length of a new jump region outside the loop range, in seconds.
+const NEW_JUMP_SECONDS: u64 = 2;
+
+/// Add a jump region at `time`: the loop range if `time` is inside it, else two seconds from
+/// `time` (snapped to the grid). It is selected once the engine has it.
+pub fn add_jump(state: &mut DawState, engine: &mut AudioEngineHandle, time: u64) {
+    let (Some(bank_id), Some(cue_id)) = (state.current_bank_id, state.current_cue_id) else {
+        return;
+    };
+    let in_loop = state.loop_enabled && state.loop_start <= time && time < state.loop_end;
+    let (start, end) = if in_loop {
+        (state.loop_start, state.loop_end)
+    } else {
+        let start =
+            snap_samples(time as i64, state.snap_interval_samples, state.snap_enabled) as u64;
+        (start, start + NEW_JUMP_SECONDS * state.sample_rate as u64)
+    };
+    engine.send(EngineMessage::AddJump {
+        bank_id,
+        cue_id,
+        start,
+        end,
+    });
+    state.selection.select_new_mark = Some(crate::ui::timeline_marks::MarkKind::Jump);
 }
 
 #[cfg(test)]

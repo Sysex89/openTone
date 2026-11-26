@@ -3100,3 +3100,146 @@ fn normalised_waveforms_reach_full_height_whatever_the_level_but_silence_stays_f
         "{silenced:?}"
     );
 }
+
+// ---------- Markers, jump regions and changes of cue ----------
+
+/// A point on the ruler's tick area (below its strip of markers and jump regions).
+fn ruler_pos(harness: &Harness<'_, App>, seconds: f32) -> egui::Pos2 {
+    let state = &harness.state().state;
+    let rect = state.viewport.timeline_rect;
+    let offset = state.viewport.view_offset_samples as f32 / SR as f32;
+    egui::pos2(
+        rect.min.x + (seconds - offset) * state.viewport.zoom,
+        rect.min.y + state.config.ruler_height - 5.0,
+    )
+}
+
+fn cue_of(harness: &Harness<'_, App>, cue_id: u64) -> runtime::Cue {
+    let bank = harness.state().engine.session().get_bank(0).unwrap();
+    bank.get_cue(cue_id).unwrap().clone()
+}
+
+/// Open the combo box labelled `combo` and pick `option`.
+fn choose(harness: &mut Harness<'_, App>, combo: &str, option: &str) {
+    harness
+        .get_by_role_and_label(egui::accesskit::Role::ComboBox, combo)
+        .click();
+    harness.run_steps(3);
+    click(harness, option);
+}
+
+#[test]
+fn markers_and_jump_regions_are_added_on_the_ruler_and_edited_in_the_inspector() {
+    let mut harness = drag_app(&[]);
+    let at = ruler_pos(&harness, 0.5);
+    right_click(&mut harness, at);
+    click(&mut harness, "Add Marker Here");
+    harness.run_steps(2);
+    harness.get_by_label("Marker: Marker 1");
+    let marker = cue_of(&harness, 0).markers[0].clone();
+    assert_eq!((marker.name.as_str(), marker.position), ("Marker 1", S / 2));
+
+    let name = harness.get_by_role_and_label(egui::accesskit::Role::TextInput, "Name");
+    name.focus();
+    harness.run_steps(2);
+    press(&mut harness, Modifiers::COMMAND, Key::A);
+    harness
+        .get_by_role_and_label(egui::accesskit::Role::TextInput, "Name")
+        .type_text("exit");
+    press(&mut harness, Modifiers::NONE, Key::Enter);
+    type_number(&mut harness, "Position", "0.75");
+    let marker = cue_of(&harness, 0).markers[0].clone();
+    assert_eq!((marker.name.as_str(), marker.position), ("exit", 3 * S / 4));
+
+    // A region two seconds long from where the menu was opened, selected.
+    let at = ruler_pos(&harness, 1.0);
+    right_click(&mut harness, at);
+    click(&mut harness, "Add Jump Region Here");
+    harness.run_steps(2);
+    harness.get_by_label("Jump region");
+    choose(&mut harness, "When", "a parameter says");
+    choose(&mut harness, "Jump at", "the next marker");
+    choose(&mut harness, "To", "marker \"exit\"");
+    let jump = cue_of(&harness, 0).jumps[0].clone();
+    assert_eq!((jump.start, jump.end), (S, 3 * S));
+    assert_eq!(
+        jump.condition.as_ref().map(|c| (c.key.as_str(), c.op)),
+        Some(("intensity", runtime::CmpOp::Lt))
+    );
+    assert_eq!(jump.at, runtime::JumpAt::NextMarker { named: None });
+    assert_eq!(jump.to, runtime::JumpTo::Marker("exit".into()));
+
+    // Delete removes the selected region; undo brings it back.
+    press(&mut harness, Modifiers::NONE, Key::Delete);
+    assert!(cue_of(&harness, 0).jumps.is_empty());
+    press(&mut harness, Modifiers::COMMAND, Key::Z);
+    assert_eq!(cue_of(&harness, 0).jumps.len(), 1);
+
+    // M adds a marker at the playhead.
+    harness.state_mut().state.playhead_position = S / 4;
+    press(&mut harness, Modifiers::NONE, Key::M);
+    let positions: Vec<u64> = cue_of(&harness, 0)
+        .markers
+        .iter()
+        .map(|m| m.position)
+        .collect();
+    assert_eq!(positions, [3 * S / 4, S / 4]);
+}
+
+#[test]
+fn a_cue_change_is_set_up_in_the_inspector_and_tried_from_the_bank_list() {
+    let mut harness = harness(app());
+    harness.state_mut().engine.send(EngineMessage::CreateCue {
+        bank_id: 0,
+        name: "Battle".into(),
+    });
+    harness.run_steps(2);
+    harness.get_by_label("Cue: Default Cue");
+    choose(&mut harness, "Leave", "at the next marker");
+    choose(&mut harness, "Enter", "where the other cue was");
+    let cue = cue_of(&harness, 0);
+    assert_eq!(cue.exit, runtime::ExitAt::NextMarker { named: None });
+    assert_eq!(cue.entry, runtime::EnterAt::SamePosition);
+    choose(&mut harness, "Leave", "at once");
+
+    // While playing, the other cue's menu changes to it; the editor follows the change.
+    harness.state_mut().engine.send(EngineMessage::Play);
+    harness.run_steps(2);
+    harness.get_by_label("Battle").click_secondary();
+    harness.run_steps(3);
+    click(&mut harness, "Change to This Cue");
+    assert_eq!(harness.state().engine.pending_cue(), Some((0, 1)));
+    // The editor polls the engine between blocks, as it does live.
+    let mut buf = vec![0.0f32; 512 * 2];
+    for _ in 0..20 {
+        harness.state_mut().audio.process_block(&mut buf);
+        harness.run_steps(1);
+    }
+    assert_eq!(harness.state().engine.active_cue(), Some((0, 1)));
+    assert_eq!(harness.state().state.current_cue_id, Some(1));
+}
+
+#[test]
+fn a_marker_is_dragged_along_the_ruler_in_one_undo_step() {
+    let mut harness = drag_app(&[]);
+    harness.state_mut().engine.send(EngineMessage::AddMarker {
+        bank_id: 0,
+        cue_id: 0,
+        name: "exit".into(),
+        position: S / 2,
+    });
+    harness.run_steps(2);
+    // On its flag, in the strip along the top of the ruler.
+    let flag = {
+        let state = &harness.state().state;
+        let rect = state.viewport.timeline_rect;
+        egui::pos2(
+            rect.min.x + 0.5 * state.viewport.zoom + 2.0,
+            rect.min.y + 5.0,
+        )
+    };
+    drag(&mut harness, flag, 20.0, |_| {});
+    assert_eq!(cue_of(&harness, 0).markers[0].position, 7 * S / 10);
+    press(&mut harness, Modifiers::COMMAND, Key::Z);
+    assert_eq!(cue_of(&harness, 0).markers[0].position, S / 2);
+}

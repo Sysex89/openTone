@@ -31,7 +31,7 @@ impl Default for DawConfig {
         Self {
             track_height: 80.0,
             track_header_width: 220.0,
-            ruler_height: 25.0,
+            ruler_height: 45.0,
             default_zoom: 100.0,
             min_zoom: 10.0,
             max_zoom: 1000.0,
@@ -47,7 +47,7 @@ impl Default for DawConfig {
 }
 
 /// UI Colors and themes
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Theme {
     pub track_bg_primary: egui::Color32,
     pub track_bg_secondary: egui::Color32,
@@ -82,6 +82,13 @@ pub struct Theme {
     pub cue_indicator_text: egui::Color32,
     pub empty_cue_bg: egui::Color32,
     pub empty_cue_text: egui::Color32,
+    /// Markers on the ruler, and their lines down through the lanes.
+    pub marker: egui::Color32,
+    pub marker_line: egui::Color32,
+    /// Jump regions on the ruler.
+    pub jump_region: egui::Color32,
+    /// What is selected on the ruler.
+    pub mark_selected: egui::Color32,
 }
 
 impl Default for Theme {
@@ -123,6 +130,10 @@ impl Theme {
             cue_indicator_text: egui::Color32::from_rgb(50, 50, 50),
             empty_cue_bg: egui::Color32::from_rgb(170, 170, 170),
             empty_cue_text: egui::Color32::from_rgb(70, 70, 70),
+            marker: egui::Color32::from_rgb(150, 60, 0),
+            marker_line: egui::Color32::from_rgba_unmultiplied(150, 60, 0, 70),
+            jump_region: egui::Color32::from_rgb(0, 110, 90),
+            mark_selected: egui::Color32::from_rgb(0, 0, 160),
         }
     }
 }

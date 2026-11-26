@@ -2,6 +2,7 @@
 //! track, an element, a clip, or the time ruler.
 
 use crate::handlers::commands::{self, LoopEnd};
+use crate::ui::icons::Icon;
 use crate::utils::coordinates::snap_samples;
 use crate::{
     AudioEngineHandle, ElementType,
@@ -44,6 +45,26 @@ impl ContextMenu {
                         }
                         MenuTarget::Clip { clip_id } => clip_menu(state, engine, ui, clip_id),
                         MenuTarget::Ruler { time } => ruler_menu(state, engine, ui, time),
+                        MenuTarget::Marker { marker_id } => {
+                            mark_menu(state, engine, ui, "Delete Marker", |bank_id, cue_id| {
+                                EngineMessage::DeleteMarker {
+                                    bank_id,
+                                    cue_id,
+                                    marker_id,
+                                }
+                            })
+                        }
+                        MenuTarget::Jump { jump_id } => mark_menu(
+                            state,
+                            engine,
+                            ui,
+                            "Delete Jump Region",
+                            |bank_id, cue_id| EngineMessage::DeleteJump {
+                                bank_id,
+                                cue_id,
+                                jump_id,
+                            },
+                        ),
                     };
                 });
             });
@@ -332,6 +353,33 @@ fn ruler_menu(
     }
     if ui.button("Set Loop End Here").clicked() {
         commands::set_loop_end(state, engine, LoopEnd::End, time);
+        return true;
+    }
+    ui.separator();
+    if ui.button("Add Marker Here").clicked() {
+        commands::add_marker(state, engine, time);
+        return true;
+    }
+    if ui.button("Add Jump Region Here").clicked() {
+        commands::add_jump(state, engine, time);
+        return true;
+    }
+    false
+}
+
+/// A marker or jump region: one entry, removing it.
+fn mark_menu(
+    state: &mut DawState,
+    engine: &mut AudioEngineHandle,
+    ui: &mut egui::Ui,
+    label: &str,
+    delete: impl FnOnce(u64, u64) -> EngineMessage,
+) -> bool {
+    if ui.add(Icon::Delete.button_with_text(ui, label)).clicked() {
+        if let (Some(bank_id), Some(cue_id)) = (state.current_bank_id, state.current_cue_id) {
+            engine.send(delete(bank_id, cue_id));
+        }
+        state.clear_selection();
         return true;
     }
     false

@@ -3,7 +3,9 @@ use crate::{
     handlers::{commands, drag_drop::DragDropHandler, selection::SelectionHandler},
     state::{DawState, GainDragState, MenuTarget},
     ui::inspector::MIN_CLIP_GAIN_DB,
-    ui::{context_menu::ContextMenu, icons::Icon, timeline_navigation},
+    ui::{
+        context_menu::ContextMenu, icons::Icon, timeline_navigation, track_headers::TrackHeaders,
+    },
     utils::colors::*,
     utils::coordinates::*,
     utils::time_format::*,
@@ -35,16 +37,36 @@ impl Timeline {
         let timeline_height =
             state.config.ruler_height + state.config.track_height * layer_count.max(1) as f32;
 
-        // The timeline's area is allocated once, inside the drop zone, so drawing, the
-        // wheel, panning and asset drops all use the same rectangle.
+        // The track headers on the left, the lanes (from the ruler down) on the right. A
+        // narrow panel keeps half its width for the lanes.
+        let area = ui.available_rect_before_wrap();
+        let header_width = state.config.track_header_width.min(area.width() / 2.0);
+        let column = egui::Rect::from_min_size(area.min, egui::vec2(header_width, timeline_height));
+        let lanes = egui::Rect::from_min_max(
+            egui::pos2(column.right(), area.top()),
+            egui::pos2(area.right(), area.top() + timeline_height),
+        );
+
+        // The lanes' area is allocated once, inside the drop zone, so drawing, the wheel,
+        // panning and asset drops all use the same rectangle.
         let timeline_frame = egui::Frame::default().inner_margin(0.0);
-        let (response, dropped_payload) =
-            ui.dnd_drop_zone::<Arc<String>, ()>(timeline_frame, |ui| {
-                let size = egui::Vec2::new(ui.available_width(), timeline_height);
-                let (timeline_rect, background) =
-                    ui.allocate_exact_size(size, egui::Sense::hover());
-                Self::draw_timeline_content(state, engine_handle, ui, timeline_rect, &background);
-            });
+        let (response, dropped_payload) = ui
+            .scope_builder(egui::UiBuilder::new().max_rect(lanes), |ui| {
+                ui.dnd_drop_zone::<Arc<String>, ()>(timeline_frame, |ui| {
+                    let size = egui::Vec2::new(ui.available_width(), timeline_height);
+                    let (timeline_rect, background) =
+                        ui.allocate_exact_size(size, egui::Sense::hover());
+                    Self::draw_timeline_content(
+                        state,
+                        engine_handle,
+                        ui,
+                        timeline_rect,
+                        &background,
+                    );
+                })
+            })
+            .inner;
+        TrackHeaders::show(state, engine_handle, ui, column);
 
         // Handle dropped assets
         if let Some(asset_id_arc) = dropped_payload

@@ -3,6 +3,8 @@
 pub struct DawConfig {
     // Timeline constants
     pub track_height: f32,
+    /// Width of the column of track headers left of the lanes.
+    pub track_header_width: f32,
     pub ruler_height: f32,
     pub default_zoom: f32,
     pub min_zoom: f32,
@@ -28,6 +30,7 @@ impl Default for DawConfig {
     fn default() -> Self {
         Self {
             track_height: 80.0,
+            track_header_width: 220.0,
             ruler_height: 25.0,
             default_zoom: 100.0,
             min_zoom: 10.0,

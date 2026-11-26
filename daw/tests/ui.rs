@@ -1142,9 +1142,6 @@ fn the_centre_panel_fits_between_the_side_panels_in_a_small_window() {
         "Next Pass",
         "Loop On",
         "Delete Clip",
-        "Pan",
-        "Move track down",
-        "Delete track",
     ] {
         let right = rightmost(label);
         assert!(
@@ -1157,6 +1154,27 @@ fn the_centre_panel_fits_between_the_side_panels_in_a_small_window() {
         timeline.max.x < inspector_left && timeline.width() > 100.0,
         "timeline {timeline:?}, inspector at {inspector_left}"
     );
+    // The track headers are compact here, and keep to their column, left of the lanes.
+    assert!(
+        harness.query_by_label("Delete track").is_none(),
+        "moving and deleting are left to the track menu"
+    );
+    let headers: Vec<_> = ["Master", "M", "S", "C"]
+        .into_iter()
+        .flat_map(|label| harness.get_all_by_label(label))
+        .chain(harness.get_all_by_value("Layer 0"))
+        .chain(harness.get_all_by_role(egui::accesskit::Role::SpinButton))
+        .filter(|node| node.rect().min.x < timeline.min.x)
+        .map(|node| node.rect())
+        .collect();
+    assert!(headers.len() >= 10, "{headers:?}");
+    for rect in headers {
+        assert!(
+            rect.max.x <= timeline.min.x,
+            "{rect:?} reaches past the lanes at {}",
+            timeline.min.x
+        );
+    }
 }
 
 // ---------- Right-click menus ----------
@@ -1252,8 +1270,8 @@ fn empty_track_space_gets_the_track_menu_even_with_an_element_selected() {
         46 * SR as u64 / 10..5 * SR as u64
     );
 
-    // Track entries are there too.
-    let pos = timeline_pos(&harness, 8.0, 70.0);
+    // Track entries are there too, in the empty space between the elements.
+    let pos = timeline_pos(&harness, 2.5, 70.0);
     right_click(&mut harness, pos);
     harness.get_by_label("Delete Track");
     press(&mut harness, Modifiers::NONE, Key::Escape);
@@ -2168,11 +2186,8 @@ fn master_volume_fade_and_load_priority_are_set_in_the_editor() {
     };
     assert_eq!(settings(&harness), (1.0, 100));
 
-    // The master fader comes before the tracks' volume sliders.
     harness
-        .get_all_by_role_and_label(Role::Slider, "Vol")
-        .next()
-        .unwrap()
+        .get_by_role_and_label(Role::Slider, "Master")
         .set_value_accesskit(0.5);
     harness.run_steps(3);
     assert_eq!(settings(&harness).0, 0.5);
@@ -2191,4 +2206,34 @@ fn master_volume_fade_and_load_priority_are_set_in_the_editor() {
     let bank = harness.state().engine.session().get_bank(0).unwrap();
     assert_eq!(bank.load_priority, runtime::LoadPriority::OnDemand);
     assert!(bank.is_loaded, "the editor keeps the bank loaded");
+}
+
+#[test]
+fn a_track_header_opens_the_track_menu() {
+    let mut harness = harness(app());
+    for _ in 0..2 {
+        harness
+            .state_mut()
+            .engine
+            .send(EngineMessage::AddLayerToCue {
+                bank_id: 0,
+                cue_id: 0,
+            });
+    }
+    harness.run_steps(3);
+    let tracks = |harness: &Harness<'_, App>| -> Vec<String> {
+        let bank = harness.state().engine.session().get_bank(0).unwrap();
+        let cue = bank.get_cue(0).unwrap();
+        cue.layers.iter().map(|l| l.name.clone()).collect()
+    };
+    // In the margin of the second track's header, clear of its controls.
+    let state = &harness.state().state;
+    let lanes = state.viewport.timeline_rect;
+    let pos = egui::pos2(
+        lanes.min.x - state.config.track_header_width + 2.0,
+        lanes.min.y + state.config.ruler_height + 1.5 * state.config.track_height,
+    );
+    right_click(&mut harness, pos);
+    click(&mut harness, "Move Track Up");
+    assert_eq!(tracks(&harness), ["Layer 1", "Layer 0", "Layer 2"]);
 }

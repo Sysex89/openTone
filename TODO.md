@@ -13,8 +13,6 @@ a behavior); an element holds *clips* (placed audio).
       windowing library (winit 0.30) does not report on any platform.
 - [ ] **Remove assets from the list**, and mark the ones no clip uses.
 - [ ] **Copy and paste elements across cues.** Duplicate works within a cue only.
-- [ ] **Track headers beside the lanes**, holding mute/solo/volume/pan and the track name.
-      The mix controls sit in a separate "Tracks" section above the timeline.
 - [ ] **Recent projects**, and reopening the last project at startup.
 
 ## Adaptive behaviors

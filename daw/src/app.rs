@@ -4,8 +4,8 @@ use crate::{
     state::DawState,
     ui::{
         asset_browser::AssetBrowser, bank_browser::BankBrowser, context_menu::ContextMenu,
-        inspector::Inspector, layer_mixer::LayerMixer, status_panel::StatusPanel,
-        timeline::Timeline, transport_controls::TransportControls, unsaved_prompt,
+        inspector::Inspector, status_panel::StatusPanel, timeline::Timeline,
+        transport_controls::TransportControls, unsaved_prompt,
     },
 };
 use eframe::egui;
@@ -78,7 +78,6 @@ pub fn draw_ui(state: &mut DawState, engine_handle: &mut AudioEngineHandle, ui: 
         // A row wider than the panel widens the `ui`; the timeline keeps to the panel.
         let panel_right = ui.max_rect().right();
         TransportControls::show(state, engine_handle, ui);
-        LayerMixer::show(state, engine_handle, ui);
         ui.separator();
 
         let mut timeline_area = ui.available_rect_before_wrap();

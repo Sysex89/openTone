@@ -15,11 +15,11 @@ pub mod ui {
     pub mod context_menu;
     pub mod icons;
     pub mod inspector;
-    pub mod layer_mixer;
     pub mod shortcuts;
     pub mod status_panel;
     pub mod timeline;
     pub mod timeline_navigation;
+    pub mod track_headers;
     pub mod transport_controls;
     pub mod unsaved_prompt;
 }

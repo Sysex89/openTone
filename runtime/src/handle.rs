@@ -11,13 +11,13 @@ use ringbuf::{HeapCons, HeapProd};
 
 use crate::assets::{AssetLoader, AudioData, LoadQueue};
 use crate::cue::{
-    CueRule, Enter, EnterAt, ExitAt, Jump, Leave, Marker, StingerAt, StingerSettings,
+    CueRule, Enter, EnterAt, ExitAt, Jump, Leave, Marker, StingerAt, StingerSettings, TempoMarker,
 };
 use crate::element::{Clip, CrossfadeCurve, Element, ElementType};
 use crate::engine::{Command, EngineEvent, Garbage};
 use crate::graph::ElementActivity;
 use crate::graph::{CueGraph, ParamSlot};
-use crate::layer::{Layer, VolumeCurve};
+use crate::layer::{Effect, Layer, VolumeCurve};
 use crate::session::parameter::effective_value;
 use crate::voice::{EntryPlan, ExitPlan, MAIN_VOICE, Plan, StingerPlan, VoiceId};
 use crate::{
@@ -78,6 +78,13 @@ pub enum EngineMessage {
         mute: bool,
         solo: bool,
     },
+    /// Replace a layer's effects (in the order the sound goes through them).
+    SetLayerEffects {
+        bank_id: BankId,
+        cue_id: CueId,
+        layer_id: u64,
+        effects: Vec<Effect>,
+    },
     /// Add a marker to a cue.
     AddMarker {
         bank_id: BankId,
@@ -97,6 +104,26 @@ pub enum EngineMessage {
         bank_id: BankId,
         cue_id: CueId,
         marker_id: u64,
+    },
+    /// Add a tempo marker: from `position` on, beats at `bpm` in bars of the metre.
+    AddTempoMarker {
+        bank_id: BankId,
+        cue_id: CueId,
+        position: u64,
+        bpm: f64,
+        beats_per_bar: u32,
+        beat_unit: u32,
+    },
+    /// Change a tempo marker (the one with `tempo.id`).
+    SetTempoMarker {
+        bank_id: BankId,
+        cue_id: CueId,
+        tempo: TempoMarker,
+    },
+    DeleteTempoMarker {
+        bank_id: BankId,
+        cue_id: CueId,
+        tempo_id: u64,
     },
     /// Add a jump region (looping always, until set otherwise) from `start` to `end`.
     AddJump {
@@ -288,6 +315,14 @@ pub enum EngineMessage {
         cue_id: CueId,
         element_id: u64,
         offset_samples: Option<u64>,
+        /// Make the copy a link of the original (see [`Element::link`]).
+        linked: bool,
+    },
+    /// Stop an element sharing its contents with its links.
+    UnlinkElement {
+        bank_id: BankId,
+        cue_id: CueId,
+        element_id: u64,
     },
     /// Add copies of elements (with their clips, sharing their audio) to a cue, each on the
     /// track at its index, adding tracks if the cue has too few. The copies get new IDs and
@@ -477,6 +512,9 @@ pub struct PastedElement {
     pub track: usize,
     pub start_time_samples: u64,
     pub element: Element,
+    /// The element it was copied from, to link to (see [`Element::link`]); `None` for a
+    /// plain copy.
+    pub link_to: Option<(BankId, CueId, u64)>,
 }
 
 /// Events for the UI, read with [`AudioEngineHandle::poll_events`].
@@ -544,6 +582,16 @@ pub enum UIEvent {
     VoiceEnded {
         voice: VoiceId,
     },
+    /// A voice's playhead reached a beat of its cue's tempo map (bars from 1 across the cue,
+    /// beats from 1 within the bar).
+    Beat {
+        voice: VoiceId,
+        bank_id: BankId,
+        cue_id: CueId,
+        bar: u32,
+        beat: u32,
+        position: u64,
+    },
     /// A state group was put in a state ([`EngineMessage::SetState`]).
     StateChanged {
         group: String,
@@ -589,11 +637,13 @@ enum UndoKey {
     LayerMix(BankId, CueId, u64),
     Marker(BankId, CueId, u64),
     Jump(BankId, CueId, u64),
+    Tempo(BankId, CueId, u64),
     CueLeave(BankId, CueId),
     CueEnter(BankId, CueId),
     CueStinger(BankId, CueId),
     CueRule(BankId, CueId, usize),
     LayerCurve(BankId, CueId, u64),
+    LayerEffects(BankId, CueId, u64),
     MoveElement(BankId, CueId),
     MoveClip,
     ClipGain(u64),
@@ -862,7 +912,13 @@ impl AudioEngineHandle {
                     UndoScope::ClearsHistory => self.clear_history(),
                     UndoScope::None => {}
                 }
+                // Elements whose contents the edit changes, for their links to follow.
+                let touched = self.touched_elements(&edit);
                 let reset = self.apply_edit(edit);
+                for element in touched {
+                    self.sync_links(element);
+                }
+                self.tidy_links();
                 self.publish(reset);
                 self.session_updated();
             }
@@ -932,10 +988,17 @@ impl AudioEngineHandle {
         let curves = layers
             .clone()
             .filter_map(|layer| Some(layer.volume_curve.as_ref()?.parameter.as_str()));
+        let effects = layers.clone().flat_map(|layer| {
+            layer
+                .effects
+                .iter()
+                .flat_map(|e| e.follow.iter().map(|f| f.parameter.as_str()))
+        });
         layers
             .flat_map(|layer| layer.elements.iter())
             .flat_map(|element| element.parameter_keys())
             .chain(curves)
+            .chain(effects)
             .collect()
     }
 
@@ -1413,6 +1476,20 @@ impl AudioEngineHandle {
                         cue_id: cue.1,
                     });
                 }
+                EngineEvent::Beat {
+                    voice,
+                    cue,
+                    bar,
+                    beat,
+                    position,
+                } => self.ui_events.push_back(UIEvent::Beat {
+                    voice,
+                    bank_id: cue.0,
+                    cue_id: cue.1,
+                    bar,
+                    beat,
+                    position,
+                }),
                 EngineEvent::VoicePlayhead { voice, position } => {
                     self.voice_playheads.insert(voice, position);
                 }
@@ -1495,6 +1572,7 @@ impl AudioEngineHandle {
                     self.record_undo(None);
                     let mut clip = Clip::new(data, element_offset_samples);
                     changed |= self.add_clip(bank_id, cue_id, element_id, &mut clip);
+                    self.sync_links((bank_id, cue_id, element_id));
                 }
                 PendingLoad::Preview { id } => match data {
                     Some(audio) if self.previewing.as_ref().is_some_and(|p| p.0 == id) => {
@@ -1625,6 +1703,18 @@ impl AudioEngineHandle {
                     layer.solo = solo;
                 }
             }
+            EngineMessage::SetLayerEffects {
+                bank_id,
+                cue_id,
+                layer_id,
+                effects,
+            } => {
+                if let Some(layer) = cue_mut(&mut self.session, bank_id, cue_id)
+                    .and_then(|c| c.get_layer_mut(layer_id))
+                {
+                    layer.effects = effects;
+                }
+            }
             EngineMessage::AddMarker {
                 bank_id,
                 cue_id,
@@ -1657,6 +1747,59 @@ impl AudioEngineHandle {
             } => {
                 if let Some(cue) = cue_mut(&mut self.session, bank_id, cue_id) {
                     cue.markers.retain(|m| m.id != marker_id);
+                }
+            }
+            EngineMessage::AddTempoMarker {
+                bank_id,
+                cue_id,
+                position,
+                bpm,
+                beats_per_bar,
+                beat_unit,
+            } => {
+                if let Some(cue) = cue_mut(&mut self.session, bank_id, cue_id) {
+                    let id = cue.next_tempo_id();
+                    cue.tempo.push(TempoMarker {
+                        id,
+                        position,
+                        bpm: if bpm.is_finite() && bpm > 0.0 {
+                            bpm
+                        } else {
+                            120.0
+                        },
+                        beats_per_bar: beats_per_bar.max(1),
+                        beat_unit: beat_unit.max(1),
+                    });
+                }
+            }
+            EngineMessage::SetTempoMarker {
+                bank_id,
+                cue_id,
+                tempo,
+            } => {
+                if let Some(slot) = cue_mut(&mut self.session, bank_id, cue_id)
+                    .and_then(|c| c.tempo.iter_mut().find(|t| t.id == tempo.id))
+                {
+                    let bpm = if tempo.bpm.is_finite() && tempo.bpm > 0.0 {
+                        tempo.bpm
+                    } else {
+                        slot.bpm
+                    };
+                    *slot = TempoMarker {
+                        bpm,
+                        beats_per_bar: tempo.beats_per_bar.max(1),
+                        beat_unit: tempo.beat_unit.max(1),
+                        ..tempo
+                    };
+                }
+            }
+            EngineMessage::DeleteTempoMarker {
+                bank_id,
+                cue_id,
+                tempo_id,
+            } => {
+                if let Some(cue) = cue_mut(&mut self.session, bank_id, cue_id) {
+                    cue.tempo.retain(|t| t.id != tempo_id);
                 }
             }
             EngineMessage::AddJump {
@@ -1954,12 +2097,26 @@ impl AudioEngineHandle {
                     }
                 }
             }
+            EngineMessage::UnlinkElement {
+                bank_id,
+                cue_id,
+                element_id,
+            } => {
+                if let Some(element) = cue_mut(&mut self.session, bank_id, cue_id)
+                    .and_then(|c| find_element_mut(c, element_id))
+                {
+                    element.link = None;
+                }
+                self.tidy_links();
+            }
             EngineMessage::DuplicateElementInCue {
                 bank_id,
                 cue_id,
                 element_id,
                 offset_samples,
+                linked,
             } => {
+                let link = linked.then(|| self.link_of((bank_id, cue_id, element_id)));
                 if let Some(cue) = cue_mut(&mut self.session, bank_id, cue_id)
                     && let Some(original) = cue
                         .layers
@@ -1976,6 +2133,10 @@ impl AudioEngineHandle {
                     copy.start_time_samples = original
                         .start_time_samples
                         .saturating_add(offset_samples.unwrap_or(original.duration_samples));
+                    copy.link = link.flatten();
+                    if copy.link.is_some() {
+                        copy.name = original.name.clone();
+                    }
                     if let Some(layer) = cue.get_layer_mut(original.layer_id) {
                         layer.elements.push(copy);
                     }
@@ -1986,6 +2147,13 @@ impl AudioEngineHandle {
                 cue_id,
                 elements,
             } => {
+                // Linked pastes share their originals' link (given one if they have none).
+                let links: Vec<Option<u64>> = elements
+                    .iter()
+                    .map(|p| p.link_to.and_then(|key| self.link_of(key)))
+                    .collect();
+                let sources: Vec<(BankId, CueId, u64)> =
+                    elements.iter().filter_map(|p| p.link_to).collect();
                 if let Some(cue) = cue_mut(&mut self.session, bank_id, cue_id) {
                     let tracks = elements.iter().map(|e| e.track + 1).max().unwrap_or(0);
                     while cue.layers.len() < tracks {
@@ -1993,7 +2161,7 @@ impl AudioEngineHandle {
                         let name = format!("Layer {}", cue.layers.len());
                         cue.layers.push(Layer::new(id, name));
                     }
-                    for pasted in elements {
+                    for (pasted, link) in elements.into_iter().zip(links) {
                         let id = cue.next_element_id();
                         let source = &pasted.element;
                         let mut copy =
@@ -2001,8 +2169,13 @@ impl AudioEngineHandle {
                         let layer = &mut cue.layers[pasted.track];
                         copy.layer_id = layer.id;
                         copy.start_time_samples = pasted.start_time_samples;
+                        copy.link = link;
                         layer.elements.push(copy);
                     }
+                }
+                // The links take their originals' contents as they are now.
+                for source in sources {
+                    self.sync_links(source);
                 }
             }
             EngineMessage::DefineParameter { name, definition } => match definition {
@@ -2656,6 +2829,176 @@ impl AudioEngineHandle {
         points
     }
 
+    /// The link of element `key`, giving it a new one if it has none (`None` if it does not
+    /// exist).
+    fn link_of(&mut self, key: (BankId, CueId, u64)) -> Option<u64> {
+        let next = self.session.next_link_id;
+        let element =
+            cue_mut(&mut self.session, key.0, key.1).and_then(|c| find_element_mut(c, key.2))?;
+        let link = *element.link.get_or_insert(next);
+        if link == next {
+            self.session.next_link_id += 1;
+        }
+        Some(link)
+    }
+
+    /// The elements (of the active cue for clip edits) whose contents `edit` changes.
+    fn touched_elements(&self, edit: &EngineMessage) -> Vec<(BankId, CueId, u64)> {
+        use EngineMessage as M;
+        let holding = |clip_id: u64| -> Option<(BankId, CueId, u64)> {
+            let (bank_id, cue_id) = self.active_cue?;
+            let cue = self.session.get_bank(bank_id)?.get_cue(cue_id)?;
+            cue.layers
+                .iter()
+                .flat_map(|l| l.elements.iter())
+                .find(|e| e.clips.iter().any(|c| c.id == clip_id))
+                .map(|e| (bank_id, cue_id, e.id))
+        };
+        match edit {
+            M::AddClip {
+                bank_id,
+                cue_id,
+                element_id,
+                ..
+            }
+            | M::SetElementTypeInCue {
+                bank_id,
+                cue_id,
+                element_id,
+                ..
+            }
+            | M::SetElementBehaviorParams {
+                bank_id,
+                cue_id,
+                element_id,
+                ..
+            }
+            | M::RenameElementInCue {
+                bank_id,
+                cue_id,
+                element_id,
+                ..
+            } => vec![(*bank_id, *cue_id, *element_id)],
+            M::SetClipGain { clip_id, .. }
+            | M::SetClipTrim { clip_id, .. }
+            | M::SetClipFades { clip_id, .. }
+            | M::DeleteClip(clip_id) => holding(*clip_id).into_iter().collect(),
+            M::MoveClip {
+                clip_id,
+                new_element_id,
+                ..
+            } => {
+                let mut touched: Vec<_> = holding(*clip_id).into_iter().collect();
+                if let Some((bank_id, cue_id)) = self.active_cue {
+                    touched.push((bank_id, cue_id, *new_element_id));
+                }
+                touched
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// Copy element `key`'s contents (name, type, behavior, clips) to its links.
+    fn sync_links(&mut self, key: (BankId, CueId, u64)) {
+        let Some(source) = self
+            .session
+            .get_bank(key.0)
+            .and_then(|b| b.get_cue(key.1))
+            .and_then(|c| find_element_in(c, key.2))
+            .filter(|e| e.link.is_some())
+            .cloned()
+        else {
+            return;
+        };
+        for bank in self.session.banks.values_mut() {
+            for cue in bank.cues.values_mut() {
+                let here = (bank.id, cue.id);
+                let targets: Vec<u64> = cue
+                    .layers
+                    .iter()
+                    .flat_map(|l| l.elements.iter())
+                    .filter(|e| e.link == source.link && (here, e.id) != ((key.0, key.1), key.2))
+                    .map(|e| e.id)
+                    .collect();
+                for target in targets {
+                    // New clip IDs for clips the target has fewer of.
+                    let have = find_element_in(cue, target).map_or(0, |e| e.clips.len());
+                    let fresh: Vec<u64> = (have..source.clips.len())
+                        .map(|_| cue.next_clip_id())
+                        .collect();
+                    let Some(element) = find_element_mut(cue, target) else {
+                        continue;
+                    };
+                    element.name = source.name.clone();
+                    element.element_type = source.element_type;
+                    element.set_behavior_params(source.behavior_params.clone());
+                    let mut fresh = fresh.into_iter();
+                    let clips: Vec<Clip> = source
+                        .clips
+                        .iter()
+                        .enumerate()
+                        .map(|(i, clip)| {
+                            let id = element
+                                .clips
+                                .get(i)
+                                .map(|c| c.id)
+                                .or_else(|| fresh.next())
+                                .unwrap_or(0);
+                            let mut copy = clip.clone();
+                            copy.id = id;
+                            copy.element_id = target;
+                            copy
+                        })
+                        .collect();
+                    element.clips = clips;
+                }
+            }
+        }
+    }
+
+    /// Drop the link of any element left with no other.
+    fn tidy_links(&mut self) {
+        let mut counts: HashMap<u64, usize> = HashMap::new();
+        let elements = self
+            .session
+            .banks
+            .values()
+            .flat_map(|b| b.cues.values())
+            .flat_map(|c| c.layers.iter())
+            .flat_map(|l| l.elements.iter());
+        for link in elements.filter_map(|e| e.link) {
+            *counts.entry(link).or_default() += 1;
+        }
+        if counts.values().all(|&n| n > 1) {
+            return;
+        }
+        for element in self
+            .session
+            .banks
+            .values_mut()
+            .flat_map(|b| b.cues.values_mut())
+            .flat_map(|c| c.layers.iter_mut())
+            .flat_map(|l| l.elements.iter_mut())
+        {
+            if element.link.is_some_and(|l| counts.get(&l) == Some(&1)) {
+                element.link = None;
+            }
+        }
+    }
+
+    /// The positions of the beats (or only the bar lines) of cue `key`'s tempo map.
+    fn beat_points(&self, key: Option<(BankId, CueId)>, bars: bool) -> Vec<u64> {
+        key.and_then(|k| self.session.get_bank(k.0)?.get_cue(k.1))
+            .map(|cue| {
+                cue.beats(cue.beat_horizon())
+                    .into_iter()
+                    .filter(|b| !bars || b.beat == 1)
+                    .map(|b| b.position)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     /// Start a change of `voice` to cue `to`: by the rule from the voice's cue to `to` if
     /// there is one, else the two cues' own settings; through the rule's bridge if it names
     /// one. `exit` replaces the leaving cue's exit (a bridge plays to its end).
@@ -2713,6 +3056,14 @@ impl AudioEngineHandle {
             ExitAt::Now => ExitPlan::Now,
             ExitAt::NextMarker { named } => {
                 let points = self.marker_points(from, named.as_ref());
+                if points.is_empty() {
+                    ExitPlan::Now
+                } else {
+                    ExitPlan::At(points.into())
+                }
+            }
+            ExitAt::NextBeat | ExitAt::NextBar => {
+                let points = self.beat_points(from, leave.exit == ExitAt::NextBar);
                 if points.is_empty() {
                     ExitPlan::Now
                 } else {
@@ -2786,6 +3137,9 @@ impl AudioEngineHandle {
             StingerAt::NextMarker { named } => {
                 self.marker_points(self.active_cue, named.as_ref()).into()
             }
+            StingerAt::NextBeat | StingerAt::NextBar => self
+                .beat_points(self.active_cue, stinger.at == StingerAt::NextBar)
+                .into(),
         };
         let not_within = self.frames(stinger.not_within_ms);
         let Some(graph) = self.build_graph(key) else {
@@ -2939,11 +3293,22 @@ fn undo_scope(message: &EngineMessage) -> UndoScope {
             marker_id,
             ..
         } => Some(UndoKey::Marker(*bank_id, *cue_id, *marker_id)),
+        M::SetLayerEffects {
+            bank_id,
+            cue_id,
+            layer_id,
+            ..
+        } => Some(UndoKey::LayerEffects(*bank_id, *cue_id, *layer_id)),
         M::SetJump {
             bank_id,
             cue_id,
             jump,
         } => Some(UndoKey::Jump(*bank_id, *cue_id, jump.id)),
+        M::SetTempoMarker {
+            bank_id,
+            cue_id,
+            tempo,
+        } => Some(UndoKey::Tempo(*bank_id, *cue_id, tempo.id)),
         M::SetCueLeave {
             bank_id, cue_id, ..
         } => Some(UndoKey::CueLeave(*bank_id, *cue_id)),
@@ -2991,6 +3356,13 @@ fn undo_scope(message: &EngineMessage) -> UndoScope {
         _ => None,
     };
     UndoScope::Step(key)
+}
+
+fn find_element_in(cue: &Cue, element_id: u64) -> Option<&Element> {
+    cue.layers
+        .iter()
+        .flat_map(|l| l.elements.iter())
+        .find(|e| e.id == element_id)
 }
 
 fn find_element_mut(cue: &mut Cue, element_id: u64) -> Option<&mut Element> {

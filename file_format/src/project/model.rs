@@ -166,6 +166,9 @@ pub struct ProjectCue {
     /// How changes to particular cues go.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rules: Vec<ProjectCueRule>,
+    /// The tempo map (added in project format 1.13).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tempo: Vec<CueTempo>,
 }
 
 impl ProjectCue {
@@ -228,6 +231,8 @@ pub enum StingerAt {
     NextMarker {
         named: Option<String>,
     },
+    NextBeat,
+    NextBar,
 }
 
 /// A cue named by its bank and its own name.
@@ -282,6 +287,17 @@ pub struct JumpCondition {
 pub enum JumpAt {
     End,
     NextMarker { named: Option<String> },
+    NextBeat,
+    NextBar,
+}
+
+/// A tempo marker: from its position on, beats at `bpm` in bars of the metre.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CueTempo {
+    pub position: u64,
+    pub bpm: f64,
+    pub beats_per_bar: u32,
+    pub beat_unit: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -297,6 +313,8 @@ pub enum ExitAt {
     NextMarker {
         named: Option<String>,
     },
+    NextBeat,
+    NextBar,
     LoopEnd,
     CueEnd,
 }
@@ -321,6 +339,68 @@ pub struct ProjectLayer {
     /// An engine parameter the volume follows (added in project format 1.9).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub volume_curve: Option<ProjectVolumeCurve>,
+    /// Effects, in the order the sound goes through them (added in project format 1.13).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub effects: Vec<TrackEffect>,
+}
+
+/// An effect on a track. Times are in milliseconds and frequencies in hertz, so nothing
+/// depends on the sample rate.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TrackEffect {
+    pub kind: EffectSpec,
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    pub enabled: bool,
+    /// Settings following engine parameters.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub follow: Vec<EffectFollow>,
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn is_true(b: &bool) -> bool {
+    *b
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type")]
+pub enum EffectSpec {
+    LowPass {
+        cutoff_hz: f32,
+        q: f32,
+    },
+    HighPass {
+        cutoff_hz: f32,
+        q: f32,
+    },
+    /// A low shelf at 200 Hz, a peak at `mid_hz` and a high shelf at 4 kHz.
+    Eq3 {
+        low_db: f32,
+        mid_db: f32,
+        mid_hz: f32,
+        high_db: f32,
+    },
+    Delay {
+        time_ms: f32,
+        feedback: f32,
+        mix: f32,
+    },
+    Reverb {
+        size: f32,
+        damping: f32,
+        mix: f32,
+    },
+}
+
+/// A setting of an effect following an engine parameter: points of (parameter value, setting
+/// value), joined linearly.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EffectFollow {
+    pub setting: String,
+    pub parameter: String,
+    pub points: Vec<(f32, f32)>,
 }
 
 /// How a track's volume follows an engine parameter: points of (parameter value, gain),
@@ -379,6 +459,29 @@ pub struct ProjectElement {
     pub start_time_samples: u64,
     pub duration_samples: u64,
     pub clips: Vec<ProjectClip>,
+    /// How a Random element chooses (added in project format 1.13; none: the defaults).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub random: Option<RandomSpec>,
+    /// Elements with the same link share their contents (added in project format 1.13).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<u64>,
+}
+
+/// How a Random element chooses its next clip. Unset fields take the defaults.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct RandomSpec {
+    /// Every clip plays once before any plays again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shuffle: bool,
+    /// Not one of the last this many played (1 to 8; default 1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avoid_last: Option<u8>,
+    /// How likely each clip is, in clip order (default 1 each).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub weights: Vec<f32>,
+    /// The history carries on across plays of the cue.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub remember: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

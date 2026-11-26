@@ -345,6 +345,21 @@ impl Voice {
                         },
                     );
                 }
+                // Beats of the music and beds (stingers keep quiet).
+                if self.role == Role::Cue {
+                    for &(position, bar, beat) in self.graph.beats_in(start, stop) {
+                        report(
+                            ctx.events,
+                            EngineEvent::Beat {
+                                voice: id,
+                                cue: key,
+                                bar,
+                                beat,
+                                position,
+                            },
+                        );
+                    }
+                }
                 if start < self.graph.cue_end && self.graph.cue_end <= stop {
                     report(
                         ctx.events,
@@ -617,7 +632,10 @@ pub(crate) fn exit_point(
     match exit {
         ExitPlan::Now => Some(now),
         ExitPlan::At(points) => {
-            if let Some(point) = next_point(points, graph, playhead) {
+            // A point the playhead is on counts as reached: looking only past it would pass
+            // over it to the next one.
+            let limit = graph.loop_range.map_or(u64::MAX, |r| r.1);
+            if let Some(&point) = points.iter().find(|&&p| p >= playhead && p <= limit) {
                 return Some(point);
             }
             // Inside a loop holding an exit point, the playhead comes round to it.

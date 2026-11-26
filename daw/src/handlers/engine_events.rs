@@ -49,6 +49,7 @@ pub fn handle_engine_events(state: &mut DawState, engine_handle: &mut AudioEngin
             | UIEvent::MarkerReached { .. }
             | UIEvent::Looped { .. }
             | UIEvent::Jumped { .. }
+            | UIEvent::Beat { .. }
             | UIEvent::CueEnded { .. } => {}
         }
     }
@@ -128,10 +129,12 @@ fn select_new_mark(state: &mut DawState) {
     let newest = state.current_cue().and_then(|cue| match kind {
         MarkKind::Marker => cue.markers.iter().map(|m| m.id).max(),
         MarkKind::Jump => cue.jumps.iter().map(|j| j.id).max(),
+        MarkKind::Tempo => cue.tempo.iter().map(|t| t.id).max(),
     });
     match (kind, newest) {
         (MarkKind::Marker, Some(id)) => state.select_marker(id),
         (MarkKind::Jump, Some(id)) => state.select_jump(id),
+        (MarkKind::Tempo, Some(id)) => state.select_tempo(id),
         _ => {}
     }
 }

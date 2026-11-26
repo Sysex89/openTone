@@ -1,5 +1,5 @@
 use crate::{
-    cue::{Cue, CueId, CueRule, Enter, Jump, Leave, Marker, StingerSettings},
+    cue::{Cue, CueId, CueRule, Enter, Jump, Leave, Marker, StingerSettings, TempoMarker},
     layer::LayerInfo,
 };
 
@@ -15,6 +15,7 @@ pub struct CueInfo {
     pub loop_end: u64,
     pub markers: Vec<Marker>,
     pub jumps: Vec<Jump>,
+    pub tempo: Vec<TempoMarker>,
     pub leave: Leave,
     pub enter: Enter,
     pub stinger: StingerSettings,
@@ -33,6 +34,7 @@ impl From<&Cue> for CueInfo {
             loop_end: cue.loop_end,
             markers: cue.markers.clone(),
             jumps: cue.jumps.clone(),
+            tempo: cue.tempo.clone(),
             leave: cue.leave.clone(),
             enter: cue.enter.clone(),
             stinger: cue.stinger.clone(),

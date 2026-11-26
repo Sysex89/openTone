@@ -3497,3 +3497,162 @@ fn the_editor_watches_a_running_game_over_its_live_link() {
     click(&mut harness, "Disconnect");
     assert!(harness.state().state.live.is_none());
 }
+
+// ---------- Refinements: links, tempo, effects, random choice ----------
+
+#[test]
+fn paste_linked_shares_contents_until_unlinked() {
+    let mut harness = harness(app());
+    harness.state_mut().state.select_element(0);
+    harness.run_steps(2);
+    press(&mut harness, Modifiers::COMMAND, Key::C);
+    press(&mut harness, Modifiers::COMMAND | Modifiers::SHIFT, Key::V);
+    let elements: Vec<Element> = cue_of(&harness, 0).layers[0].elements.clone();
+    assert_eq!(elements.len(), 3);
+    let pasted = elements.iter().find(|e| e.id == 2).unwrap();
+    assert_eq!(
+        pasted.start_time_samples,
+        2 * S,
+        "after the elements in the way"
+    );
+    assert!(pasted.link.is_some());
+    assert_eq!(pasted.link, element(&harness, 0).link);
+
+    // A clip added to the original appears in the link.
+    harness.state_mut().engine.send(EngineMessage::AddClip {
+        bank_id: 0,
+        cue_id: 0,
+        element_id: 0,
+        clip: clip("hat.wav"),
+    });
+    harness.run_steps(3);
+    assert_eq!(element(&harness, 2).clips.len(), 3);
+
+    // The inspector says so, and unlinks.
+    harness.state_mut().state.select_element(2);
+    harness.run_steps(3);
+    harness.get_by_label("Linked with 1 other element");
+    click(&mut harness, "Unlink");
+    assert_eq!(element(&harness, 2).link, None);
+    assert_eq!(element(&harness, 0).link, None, "the other is left alone");
+
+    // Ctrl+Shift+D duplicates as links.
+    harness.state_mut().state.clear_selection();
+    harness.state_mut().state.select_element(1);
+    harness.run_steps(2);
+    press(&mut harness, Modifiers::COMMAND | Modifiers::SHIFT, Key::D);
+    let copy = cue_of(&harness, 0).layers[0]
+        .elements
+        .iter()
+        .max_by_key(|e| e.id)
+        .cloned()
+        .unwrap();
+    assert!(copy.link.is_some() && copy.link == element(&harness, 1).link);
+}
+
+#[test]
+fn a_tempo_marker_is_added_on_the_ruler_and_gives_beats_and_bars() {
+    let mut harness = harness(app());
+    let at = ruler_pos(&harness, 1.0);
+    right_click(&mut harness, at);
+    click(&mut harness, "Add Tempo Marker Here");
+    harness.run_steps(2);
+    let tempo = cue_of(&harness, 0).tempo;
+    assert_eq!(tempo.len(), 1);
+    assert_eq!((tempo[0].position, tempo[0].bpm), (S, 120.0));
+    harness.get_by_label("Tempo marker: 120 4/4");
+
+    // The metre set in the inspector; snapping to bars follows it.
+    choose(&mut harness, "Metre", "8");
+    assert_eq!(cue_of(&harness, 0).tempo[0].beat_unit, 8);
+    harness.state_mut().state.snap_to = daw::state::SnapTo::Bar;
+    // 120 BPM in 4/8: bars every two seconds from 1 s.
+    let snapper = harness.state().state.snapper();
+    assert_eq!(snapper.snap((S * 22 / 10) as i64), 3 * S as i64);
+    assert_eq!(
+        snapper.snap((S / 2) as i64),
+        S as i64,
+        "before the marker: its bar"
+    );
+
+    // Changes of cue can wait for the next bar.
+    harness.state_mut().state.clear_selection();
+    harness.run_steps(3);
+    choose(&mut harness, "Leave", "on the next bar");
+    assert_eq!(cue_of(&harness, 0).leave.exit, runtime::ExitAt::NextBar);
+}
+
+#[test]
+fn an_effect_is_added_to_a_track_and_follows_a_parameter() {
+    let mut harness = harness(app());
+    harness.state_mut().state.select_layer(0);
+    harness.run_steps(3);
+    choose(&mut harness, "Add effect", "Low-pass");
+    let effects = |harness: &Harness<'_, App>| cue_of(harness, 0).layers[0].effects.clone();
+    assert_eq!(
+        effects(&harness),
+        [runtime::Effect::new(runtime::EffectKind::LowPass {
+            cutoff_hz: 2000.0,
+            q: 0.707
+        })]
+    );
+    harness.get_all_by_label("follows").next().unwrap().click();
+    harness.run_steps(3);
+    let follow = &effects(&harness)[0].follow;
+    assert_eq!(follow.len(), 1);
+    assert_eq!(
+        (follow[0].setting.as_str(), follow[0].parameter.as_str()),
+        ("cutoff_hz", "intensity")
+    );
+    assert_eq!(follow[0].points, [(0.0, 2000.0), (1.0, 2000.0)]);
+    let session = harness.state().state.session.clone().unwrap();
+    assert!(
+        session
+            .parameters
+            .iter()
+            .any(|p| p.name == "intensity" && p.is_read),
+        "the parameter counts as read"
+    );
+
+    // Switched off, then removed.
+    harness.get_all_by_label("Low-pass").next().unwrap().click();
+    harness.run_steps(3);
+    assert!(!effects(&harness)[0].enabled);
+    click(&mut harness, "Remove effect");
+    assert!(effects(&harness).is_empty());
+}
+
+#[test]
+fn random_choice_is_set_in_the_inspector() {
+    let mut harness = harness(app());
+    harness
+        .state_mut()
+        .engine
+        .send(EngineMessage::SetElementTypeInCue {
+            bank_id: 0,
+            cue_id: 0,
+            element_id: 0,
+            element_type: ElementType::Random,
+        });
+    harness.state_mut().state.select_element(0);
+    harness.run_steps(3);
+    click(&mut harness, "Shuffle");
+    click(&mut harness, "Remember across plays");
+    assert_eq!(
+        element(&harness, 0).behavior_params,
+        Some(json!({ "shuffle": true, "remember": true }))
+    );
+    let random = element(&harness, 0).random().clone();
+    assert!(random.shuffle && random.remember);
+    // A weight per clip, by its name.
+    harness
+        .get_by_role_and_label(egui::accesskit::Role::SpinButton, "snare.wav")
+        .focus();
+    harness.run_steps(2);
+    press(&mut harness, Modifiers::COMMAND, Key::A);
+    harness
+        .get_by_role_and_label(egui::accesskit::Role::SpinButton, "snare.wav")
+        .type_text("3");
+    press(&mut harness, Modifiers::NONE, Key::Enter);
+    assert_eq!(element(&harness, 0).random().weights, [1.0, 3.0]);
+}

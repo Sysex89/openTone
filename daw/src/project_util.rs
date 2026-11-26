@@ -2,7 +2,9 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use crate::state::DawState;
-use file_format::behavior::{behavior_from_params, behavior_params, rescale_params};
+use file_format::behavior::{
+    behavior_from_params, behavior_params, random_params, random_spec, rescale_params,
+};
 use file_format::project::model::*;
 use runtime::element::Element;
 use runtime::layer::Layer;
@@ -51,6 +53,17 @@ fn cue_ref(session: &runtime::SessionInfo, key: (BankId, CueId)) -> Option<CueRe
 pub fn build_project_from_state(state: &DawState) -> Option<Project> {
     let session_info = state.session.as_ref()?;
     let mut banks: Vec<ProjectBank> = Vec::new();
+    // Links renumbered from 0 in the order they are met, so files keep small IDs.
+    let mut links: Vec<u64> = Vec::new();
+    let mut link_number = |link: u64| -> u64 {
+        match links.iter().position(|&l| l == link) {
+            Some(i) => i as u64,
+            None => {
+                links.push(link);
+                links.len() as u64 - 1
+            }
+        }
+    };
     for b in &session_info.banks {
         let mut cues = Vec::new();
         for c in &b.cue_infos {
@@ -87,6 +100,10 @@ pub fn build_project_from_state(state: &DawState) -> Option<Project> {
                         start_time_samples: e.start_time_samples,
                         duration_samples: e.duration_samples,
                         clips,
+                        random: (e.element_type == ElementType::Random)
+                            .then(|| random_spec(e.behavior_params.as_ref()))
+                            .flatten(),
+                        link: e.link.map(&mut link_number),
                     });
                 }
                 layers.push(ProjectLayer {
@@ -99,6 +116,7 @@ pub fn build_project_from_state(state: &DawState) -> Option<Project> {
                     volume_curve: l.volume_curve.as_ref().map(|c| {
                         ProjectVolumeCurve::new(c.parameter.clone(), c.points().iter().copied())
                     }),
+                    effects: l.effects.iter().map(runtime::Effect::to_file).collect(),
                 });
             }
             cues.push(ProjectCue {
@@ -109,6 +127,7 @@ pub fn build_project_from_state(state: &DawState) -> Option<Project> {
                 loop_end: Some(c.loop_end),
                 markers: c.markers.iter().map(runtime::Marker::to_file).collect(),
                 jumps: c.jumps.iter().map(runtime::Jump::to_file).collect(),
+                tempo: c.tempo.iter().map(runtime::TempoMarker::to_file).collect(),
                 exit: Default::default(),
                 entry: Default::default(),
                 leave: (&c.leave).into(),
@@ -362,6 +381,7 @@ pub fn build_session_from_project(
                 &pcue.stinger,
                 scale,
             );
+            cue.set_tempo_from_file(&pcue.tempo, scale);
             for (layer_index, player) in pcue.layers.iter().enumerate() {
                 let layer_id = cue.next_layer_id();
                 let name = player
@@ -377,6 +397,11 @@ pub fn build_session_from_project(
                     .volume_curve
                     .as_ref()
                     .map(|c| runtime::VolumeCurve::new(c.parameter.clone(), c.points_db()));
+                layer.effects = player
+                    .effects
+                    .iter()
+                    .map(runtime::Effect::from_file)
+                    .collect();
                 for pel in &player.elements {
                     let element_id = cue.next_element_id();
                     let mut element = Element::new(
@@ -391,7 +416,14 @@ pub fn build_session_from_project(
                     if let Some(params) = &mut params {
                         rescale_params(params, project_rate, engine_rate);
                     }
+                    if matches!(pel.behavior, ElementPlaybackMode::Random) {
+                        params = pel.random.as_ref().and_then(random_params);
+                    }
                     element.set_behavior_params(params);
+                    element.link = pel.link;
+                    if let Some(link) = pel.link {
+                        session.next_link_id = session.next_link_id.max(link + 1);
+                    }
                     for pclip in &pel.clips {
                         let offset = scale(pclip.element_offset_samples);
                         // A file that cannot be read keeps its clip as a silent placeholder,
@@ -570,6 +602,8 @@ mod tests {
             .into_iter()
             .enumerate()
             .map(|(i, behavior)| ProjectElement {
+                random: None,
+                link: None,
                 name: format!("E{i}"),
                 behavior,
                 start_time_samples: i as u64 * 48_000,
@@ -603,8 +637,10 @@ mod tests {
                         name: "Music".into(),
                         load_priority: file_format::LoadPriority::Essential,
                         cues: vec![ProjectCue {
+                            tempo: Vec::new(),
                             name: "Intro".into(),
                             layers: vec![ProjectLayer {
+                                effects: Vec::new(),
                                 name: Some("Drums".into()),
                                 elements,
                                 volume: Some(0.5),
@@ -665,6 +701,7 @@ mod tests {
                         name: "SFX".into(),
                         load_priority: file_format::LoadPriority::Essential,
                         cues: vec![ProjectCue {
+                            tempo: Vec::new(),
                             name: "Hit".into(),
                             layers: vec![],
                             loop_enabled: Some(false),
@@ -843,8 +880,47 @@ mod tests {
             clip.fade_out_samples = 300;
             clip.fade_curve = Some(FadeCurve::EqualPower);
         }
+        // A tempo map, effects, Random settings and links.
+        let cue = &mut original.session.banks[0].cues[0];
+        cue.tempo = vec![CueTempo {
+            position: 4800,
+            bpm: 92.5,
+            beats_per_bar: 5,
+            beat_unit: 8,
+        }];
+        cue.layers[0].effects = vec![TrackEffect {
+            kind: EffectSpec::Eq3 {
+                low_db: 3.0,
+                mid_db: -2.5,
+                mid_hz: 1500.0,
+                high_db: 1.0,
+            },
+            enabled: false,
+            follow: vec![EffectFollow {
+                setting: "high_db".into(),
+                parameter: "tension".into(),
+                points: vec![(-1.0, -6.0), (1.0, 6.0)],
+            }],
+        }];
+        for (i, element) in cue.layers[0].elements.iter_mut().enumerate() {
+            if matches!(element.behavior, ElementPlaybackMode::Random) {
+                element.random = Some(RandomSpec {
+                    shuffle: true,
+                    avoid_last: Some(2),
+                    weights: vec![4.0],
+                    remember: true,
+                });
+            }
+            if i < 2 {
+                element.link = Some(0);
+            }
+        }
         let loaded =
             build_session_from_project(&original, ENGINE_RATE, None, clip_builder(ENGINE_RATE));
+        assert_eq!(
+            loaded.session.next_link_id, 1,
+            "new links do not reuse loaded ones"
+        );
         assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
         assert_eq!(
             loaded.active_cue,

@@ -148,7 +148,7 @@ fn update_window_title(state: &mut DawState, engine: &AudioEngineHandle, ctx: &e
 
 /// Keyboard shortcuts (Cmd for Ctrl on macOS): Ctrl+S save, Ctrl+Shift+S save as, Ctrl+Z
 /// undo, Ctrl+Shift+Z or Ctrl+Y redo, Space play/pause, Home or Enter return to start,
-/// Delete or Backspace delete the selection, Ctrl+D duplicate it.
+/// Delete or Backspace delete the selection, Ctrl+D duplicate it (Ctrl+Shift+D as links).
 ///
 /// Runs before any panel is drawn, so the keys it takes never reach a focused button (which
 /// would otherwise click on Space or Enter as well).
@@ -185,9 +185,14 @@ fn handle_shortcuts(state: &mut DawState, engine: &mut AudioEngineHandle, ctx: &
     if pressed_once(Modifiers::NONE, Key::Delete) | pressed_once(Modifiers::NONE, Key::Backspace) {
         commands::delete_selection(state, engine);
     }
-    if pressed_once(Modifiers::COMMAND, Key::D) {
-        commands::duplicate_selection(state, engine);
+    // With Shift, paste and duplicate make links. (A paste arriving as a clipboard event
+    // carries no modifiers of its own: Shift is read as held.)
+    let shift = ctx.input(|i| i.modifiers.shift);
+    let linked_duplicate = pressed_once(command_shift, Key::D);
+    if linked_duplicate | pressed_once(Modifiers::COMMAND, Key::D) {
+        commands::duplicate_selection(state, engine, linked_duplicate);
     }
+    let linked_paste = pressed_once(command_shift, Key::V);
     if pressed_once(Modifiers::NONE, Key::M) {
         let at = state.playhead_position;
         commands::add_marker(state, engine, at);
@@ -204,9 +209,9 @@ fn handle_shortcuts(state: &mut DawState, engine: &mut AudioEngineHandle, ctx: &
     {
         ctx.copy_text(line);
     }
-    if paste | pressed_once(Modifiers::COMMAND, Key::V) {
+    if linked_paste | paste | pressed_once(Modifiers::COMMAND, Key::V) {
         let at = state.playhead_position;
-        commands::paste(state, engine, None, at);
+        commands::paste(state, engine, None, at, linked_paste || shift);
     }
 }
 

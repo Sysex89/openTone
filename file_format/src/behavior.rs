@@ -5,8 +5,55 @@ use serde_json::{Map, Number, Value, json};
 
 use crate::project::model::{
     CmpOp, ConditionPredicate, ConditionRule, ConditionStrategy, ConditionalSpec, CrossfadeSpec,
-    ElementPlaybackMode, SwitchOn, SwitchSpec,
+    ElementPlaybackMode, RandomSpec, SwitchOn, SwitchSpec,
 };
+
+/// Parameter JSON for a Random element's settings, or `None` if they are all defaults.
+pub fn random_params(spec: &RandomSpec) -> Option<Value> {
+    let mut obj = Map::new();
+    if spec.shuffle {
+        obj.insert("shuffle".into(), Value::Bool(true));
+    }
+    if let Some(n) = spec.avoid_last.filter(|&n| n != 1) {
+        obj.insert("avoid_last".into(), Value::Number(n.into()));
+    }
+    if !spec.weights.is_empty() {
+        obj.insert(
+            "weights".into(),
+            Value::Array(
+                spec.weights
+                    .iter()
+                    .map(|&w| Number::from_f64(w as f64).map_or(Value::Null, Value::Number))
+                    .collect(),
+            ),
+        );
+    }
+    if spec.remember {
+        obj.insert("remember".into(), Value::Bool(true));
+    }
+    (!obj.is_empty()).then_some(Value::Object(obj))
+}
+
+/// A Random element's settings from its parameter JSON (inverse of [`random_params`]), or
+/// `None` if they are all defaults.
+pub fn random_spec(params: Option<&Value>) -> Option<RandomSpec> {
+    let p = params?;
+    let spec = RandomSpec {
+        shuffle: p.get("shuffle").and_then(Value::as_bool).unwrap_or(false),
+        avoid_last: p
+            .get("avoid_last")
+            .and_then(Value::as_u64)
+            .map(|n| n.clamp(1, 8) as u8)
+            .filter(|&n| n != 1),
+        weights: p
+            .get("weights")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().map(|w| w.as_f64().unwrap_or(1.0) as f32).collect())
+            .unwrap_or_default(),
+        remember: p.get("remember").and_then(Value::as_bool).unwrap_or(false),
+    };
+    (spec != RandomSpec::default()).then_some(spec)
+}
 
 /// Length of the crossfade when a Conditional element's rules choose another clip partway
 /// through a pass, in milliseconds, unless the element sets its own: short enough to keep a

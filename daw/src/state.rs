@@ -51,6 +51,8 @@ pub struct DawState {
     // Grid snapping
     pub snap_enabled: bool,
     pub snap_interval_samples: u64, // size of a grid cell in samples
+    /// What snapping snaps to: the grid, or the current cue's beats or bars.
+    pub snap_to: SnapTo,
 
     /// Asset drops waiting for the engine to create the layer/element they go into.
     pub pending_drops: Vec<PendingDrop>,
@@ -140,6 +142,59 @@ pub struct ViewportState {
     pub last_playhead: u64,
 }
 
+/// What snapping snaps to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SnapTo {
+    /// Even steps of `snap_interval_samples`.
+    Grid,
+    /// The current cue's beats, or its bar lines; the grid if it has no tempo.
+    Beat,
+    Bar,
+}
+
+/// Snapping as set when it was made, owned so it can be used while the state is borrowed.
+#[derive(Debug, Clone)]
+pub struct Snapper {
+    pub enabled: bool,
+    pub interval: u64,
+    /// Beats or bar lines, sorted; empty to use the grid.
+    pub points: Vec<u64>,
+}
+
+impl Snapper {
+    /// `pos` snapped (if snapping is on), never below 0.
+    pub fn snap(&self, pos: i64) -> i64 {
+        if self.enabled {
+            self.snap_always(pos)
+        } else {
+            pos.max(0)
+        }
+    }
+
+    /// `pos` snapped whether or not snapping is on (for Quantize).
+    pub fn snap_always(&self, pos: i64) -> i64 {
+        if self.points.is_empty() {
+            return crate::utils::coordinates::snap_samples(pos, self.interval, true);
+        }
+        let i = self.points.partition_point(|&p| (p as i64) < pos);
+        let before = i.checked_sub(1).map(|j| self.points[j] as i64);
+        let after = self.points.get(i).map(|&p| p as i64);
+        match (before, after) {
+            (Some(b), Some(a)) => {
+                if pos - b <= a - pos {
+                    b
+                } else {
+                    a
+                }
+            }
+            (Some(b), None) => b,
+            (None, Some(a)) => a,
+            (None, None) => pos,
+        }
+        .max(0)
+    }
+}
+
 /// Selection and focus state
 #[derive(Debug)]
 pub struct SelectionState {
@@ -152,6 +207,8 @@ pub struct SelectionState {
     /// A marker or jump region of the current cue, picked on the ruler.
     pub selected_marker_id: Option<u64>,
     pub selected_jump_id: Option<u64>,
+    /// A tempo marker of the current cue, picked on the ruler.
+    pub selected_tempo_id: Option<u64>,
     /// Select the marker or jump region added next, once the engine reports it.
     pub select_new_mark: Option<crate::ui::timeline_marks::MarkKind>,
 }
@@ -243,6 +300,10 @@ pub enum MenuTarget {
     Jump {
         jump_id: u64,
     },
+    /// A tempo marker on the ruler.
+    Tempo {
+        tempo_id: u64,
+    },
 }
 
 impl DawState {
@@ -278,6 +339,7 @@ impl DawState {
                 selected_asset_id: None,
                 selected_layer_id: None,
                 selected_marker_id: None,
+                selected_tempo_id: None,
                 selected_jump_id: None,
                 select_new_mark: None,
             },
@@ -295,6 +357,7 @@ impl DawState {
             bank_browser_state: BankBrowserState::default(),
             snap_enabled: true,
             snap_interval_samples: (sample_rate as f32 * 0.1) as u64, // default 100ms
+            snap_to: SnapTo::Grid,
             pending_drops: Vec::new(),
             status_message: None,
             status_shown: None,
@@ -382,6 +445,44 @@ impl DawState {
     }
 
     /// Get the current cue from the current bank
+    /// The beats of the current cue's tempo map, up to a little past its last element, its
+    /// loop and `at_least`.
+    pub fn current_beats(&self, at_least: u64) -> Vec<runtime::Beat> {
+        let Some(cue) = self.current_cue() else {
+            return Vec::new();
+        };
+        if cue.tempo.is_empty() {
+            return Vec::new();
+        }
+        let last = cue
+            .layers
+            .iter()
+            .flat_map(|l| l.elements.iter())
+            .map(|e| e.start_time_samples + e.duration_samples)
+            .max()
+            .unwrap_or(0);
+        let end = last.max(cue.loop_end).max(at_least) + 60 * self.sample_rate as u64;
+        runtime::beats(&cue.tempo, self.sample_rate, end)
+    }
+
+    /// How positions snap now (see [`Snapper`]).
+    pub fn snapper(&self) -> Snapper {
+        let points = match self.snap_to {
+            SnapTo::Grid => Vec::new(),
+            SnapTo::Beat | SnapTo::Bar => self
+                .current_beats(self.playhead_position)
+                .into_iter()
+                .filter(|b| self.snap_to == SnapTo::Beat || b.beat == 1)
+                .map(|b| b.position)
+                .collect(),
+        };
+        Snapper {
+            enabled: self.snap_enabled,
+            interval: self.snap_interval_samples,
+            points,
+        }
+    }
+
     pub fn current_cue(&self) -> Option<&CueInfo> {
         let bank = self.current_bank()?;
         let cue_id = self.current_cue_id?;
@@ -437,12 +538,19 @@ impl DawState {
         self.selection.selected_layer_id = None;
         self.selection.selected_marker_id = None;
         self.selection.selected_jump_id = None;
+        self.selection.selected_tempo_id = None;
     }
 
     /// Select a marker of the current cue and clear other selections.
     pub fn select_marker(&mut self, marker_id: u64) {
         self.clear_selection();
         self.selection.selected_marker_id = Some(marker_id);
+    }
+
+    /// Select a tempo marker of the current cue and clear other selections.
+    pub fn select_tempo(&mut self, tempo_id: u64) {
+        self.clear_selection();
+        self.selection.selected_tempo_id = Some(tempo_id);
     }
 
     /// Select a jump region of the current cue and clear other selections.
@@ -460,6 +568,7 @@ impl DawState {
         self.selection.selected_layer_id = None;
         self.selection.selected_marker_id = None;
         self.selection.selected_jump_id = None;
+        self.selection.selected_tempo_id = None;
     }
 
     /// Make an element the primary selection and clear clip, asset and track selection.
@@ -471,6 +580,7 @@ impl DawState {
         self.selection.selected_layer_id = None;
         self.selection.selected_marker_id = None;
         self.selection.selected_jump_id = None;
+        self.selection.selected_tempo_id = None;
     }
 
     /// Select a track (for its settings in the inspector) and clear other selections.

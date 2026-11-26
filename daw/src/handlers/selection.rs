@@ -23,6 +23,7 @@ impl SelectionHandler {
             state.selection.selected_layer_id = None;
             state.selection.selected_marker_id = None;
             state.selection.selected_jump_id = None;
+            state.selection.selected_tempo_id = None;
             if state.selection.selected_element_ids.contains(&element_id) {
                 state.selection.selected_element_ids.remove(&element_id);
                 // If removing the primary selection, clear it

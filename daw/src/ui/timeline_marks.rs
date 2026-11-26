@@ -1,13 +1,13 @@
-//! Markers and jump regions, on a strip along the top of the ruler: drawn, selected and
+//! Markers, tempo markers and jump regions, on a strip along the top of the ruler: drawn, selected and
 //! dragged there (edits go to the engine as the drag goes on, as one undo step), with each
 //! marker's line drawn down through the lanes.
 
 use eframe::egui;
-use runtime::{AudioEngineHandle, EngineMessage, Jump, JumpTo};
+use runtime::{AudioEngineHandle, EngineMessage, Jump, JumpTo, TempoMarker};
 
 use crate::state::{DawState, MenuTarget};
 use crate::ui::context_menu::ContextMenu;
-use crate::utils::coordinates::{pixels_to_samples, snap_samples};
+use crate::utils::coordinates::pixels_to_samples;
 
 /// Height of the strip at the top of the ruler: markers above, jump regions below.
 pub const STRIP_HEIGHT: f32 = 20.0;
@@ -21,6 +21,14 @@ const EDGE_GRAB: f32 = 5.0;
 pub enum MarkKind {
     Marker,
     Jump,
+    Tempo,
+}
+
+/// What a tempo marker shows: its tempo and metre.
+pub fn tempo_text(tempo: &TempoMarker) -> String {
+    let bpm = format!("{:.3}", tempo.bpm);
+    let bpm = bpm.trim_end_matches('0').trim_end_matches('.');
+    format!("{bpm} {}/{}", tempo.beats_per_bar, tempo.beat_unit)
 }
 
 /// A marker or jump region being dragged.
@@ -31,6 +39,12 @@ pub enum MarkDrag {
         name: String,
         /// Its position when the drag began.
         from: u64,
+        /// The position last sent, if any yet.
+        sent: Option<u64>,
+    },
+    Tempo {
+        /// The tempo marker when the drag began.
+        from: TempoMarker,
         /// The position last sent, if any yet.
         sent: Option<u64>,
     },
@@ -62,7 +76,7 @@ pub fn show(
     let Some(cue) = state.current_cue() else {
         return;
     };
-    let (markers, jumps) = (cue.markers.clone(), cue.jumps.clone());
+    let (markers, jumps, tempo) = (cue.markers.clone(), cue.jumps.clone(), cue.tempo.clone());
     let view = state.timeline_view(timeline_rect);
     let pixels_per_sample = view.zoom / view.sample_rate as f32;
     let x_of = |samples: u64| {
@@ -77,6 +91,7 @@ pub fn show(
     let selected = (
         state.selection.selected_marker_id,
         state.selection.selected_jump_id,
+        state.selection.selected_tempo_id,
     );
     let font = egui::FontId::proportional(10.0);
     let mut menu = None;
@@ -238,6 +253,65 @@ pub fn show(
             });
         }
     }
+    for marker in &tempo {
+        let x = x_of(marker.position);
+        if x < timeline_rect.min.x - 100.0 || x > timeline_rect.max.x {
+            continue;
+        }
+        let color = if selected.2 == Some(marker.id) {
+            theme.mark_selected
+        } else {
+            theme.ruler_text
+        };
+        let square = egui::Rect::from_min_size(
+            egui::pos2(x, top + 2.0),
+            egui::vec2(MARKER_ROW - 4.0, MARKER_ROW - 4.0),
+        );
+        painter.rect_filled(square, 1.0, color);
+        let text = tempo_text(marker);
+        let label = painter.text(
+            egui::pos2(square.right() + 2.0, top + MARKER_ROW / 2.0),
+            egui::Align2::LEFT_CENTER,
+            &text,
+            font.clone(),
+            color,
+        );
+        let rect = egui::Rect::from_min_max(
+            egui::pos2(x - 3.0, top),
+            egui::pos2(label.right(), top + MARKER_ROW),
+        );
+        let response = ui
+            .interact(
+                rect,
+                ui.scope_id().with(("tempo", marker.id)),
+                egui::Sense::click_and_drag(),
+            )
+            .on_hover_text(format!(
+                "Tempo marker: {text} from here on. Click to edit it in the inspector; drag to \
+                 move it"
+            ));
+        if response.clicked() {
+            state.select_tempo(marker.id);
+        }
+        if response.secondary_clicked()
+            && let Some(pos) = response.interact_pointer_pos()
+        {
+            state.select_tempo(marker.id);
+            menu = Some((
+                pos,
+                MenuTarget::Tempo {
+                    tempo_id: marker.id,
+                },
+            ));
+        }
+        if response.drag_started_by(egui::PointerButton::Primary) {
+            state.select_tempo(marker.id);
+            state.interaction.mark_drag = Some(MarkDrag::Tempo {
+                from: marker.clone(),
+                sent: None,
+            });
+        }
+    }
     if let Some((pos, target)) = menu {
         ContextMenu::open(state, pos, target);
     }
@@ -287,8 +361,8 @@ fn follow_drag(state: &mut DawState, engine: &mut AudioEngineHandle, ui: &egui::
         return;
     };
     let delta = pixels_to_samples(now.x - origin.x, state.viewport.zoom, state.sample_rate);
-    let (interval, snap_on) = (state.snap_interval_samples, state.snap_enabled);
-    let snap = |pos: i64| snap_samples(pos, interval, snap_on).max(0) as u64;
+    let snapper = state.snapper();
+    let snap = |pos: i64| snapper.snap(pos).max(0) as u64;
     let Some(drag) = &mut state.interaction.mark_drag else {
         return;
     };
@@ -313,6 +387,24 @@ fn follow_drag(state: &mut DawState, engine: &mut AudioEngineHandle, ui: &egui::
                 marker_id: *id,
                 name: name.clone(),
                 position,
+            }
+        }
+        MarkDrag::Tempo { from, sent } => {
+            let position = snap(from.position as i64 + delta);
+            if *sent == Some(position) || (sent.is_none() && position == from.position) {
+                return;
+            }
+            if sent.is_some() {
+                engine.continue_undo_step();
+            }
+            *sent = Some(position);
+            EngineMessage::SetTempoMarker {
+                bank_id,
+                cue_id,
+                tempo: TempoMarker {
+                    position,
+                    ..from.clone()
+                },
             }
         }
         MarkDrag::Jump { from, part, sent } => {

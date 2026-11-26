@@ -1,8 +1,7 @@
 //! Editor actions reached both from buttons and menus and from keyboard shortcuts.
 
-use crate::utils::coordinates::snap_samples;
 use crate::{AudioEngineHandle, ElementType, state::DawState};
-use runtime::EngineMessage;
+use runtime::{BankId, CueId, EngineMessage};
 
 /// Undo the last edit (`back`) or redo the last undone one. A clip brought back keeps its
 /// file in Assets, even if the file was removed from the list meanwhile.
@@ -55,6 +54,8 @@ pub struct CopiedElement {
     pub track_offset: usize,
     pub start_offset: u64,
     pub element: runtime::Element,
+    /// Where it was copied from, for a linked paste: (bank, cue, element).
+    pub source: (BankId, CueId, u64),
 }
 
 /// Copy the selected elements of the current cue. Returns a line for the system clipboard
@@ -78,6 +79,7 @@ pub fn copy_selection(state: &mut DawState, engine: &AudioEngineHandle) -> Optio
             track_offset: track - top,
             start_offset: e.start_time_samples - first,
             element: (*e).clone(),
+            source: (bank_id, cue_id, e.id),
         })
         .collect();
     let names: Vec<&str> = found.iter().map(|(_, e)| e.name.as_str()).collect();
@@ -132,12 +134,14 @@ pub fn paste_position(
 
 /// Paste the copied elements into the current cue, the topmost on track `track` (or the
 /// selected element's track, or the first) and the earliest at `time`, or later if
-/// elements already there are in the way. The pasted elements become the selection.
+/// elements already there are in the way. The pasted elements become the selection; if
+/// `linked`, they are links of the elements they were copied from (see `Element::link`).
 pub fn paste(
     state: &mut DawState,
     engine: &mut AudioEngineHandle,
     track: Option<usize>,
     time: u64,
+    linked: bool,
 ) {
     let (Some(bank_id), Some(cue_id)) = (state.current_bank_id, state.current_cue_id) else {
         return;
@@ -189,6 +193,7 @@ pub fn paste(
             track: first_track + c.track_offset,
             start_time_samples: at + c.start_offset,
             element: c.element.clone(),
+            link_to: linked.then_some(c.source),
         })
         .collect();
     engine.send(EngineMessage::PasteElements {
@@ -254,6 +259,14 @@ pub fn delete_selection(state: &mut DawState, engine: &mut AudioEngineHandle) {
             });
             return;
         }
+        if let Some(tempo_id) = state.selection.selected_tempo_id.take() {
+            engine.send(EngineMessage::DeleteTempoMarker {
+                bank_id,
+                cue_id,
+                tempo_id,
+            });
+            return;
+        }
     }
     if let Some(clip_id) = state.selection.selected_clip_id {
         engine.send(EngineMessage::DeleteClip(clip_id));
@@ -284,7 +297,8 @@ pub fn delete_selection(state: &mut DawState, engine: &mut AudioEngineHandle) {
 /// Copy each selected element, clips included, into its own layer (one undo step). The
 /// copies go right after the selection, as laid out in it: each one moves by the span from
 /// the earliest start to the latest end.
-pub fn duplicate_selection(state: &DawState, engine: &mut AudioEngineHandle) {
+/// If `linked`, the copies are links of their originals.
+pub fn duplicate_selection(state: &DawState, engine: &mut AudioEngineHandle, linked: bool) {
     let (Some(bank_id), Some(cue_id)) = (state.current_bank_id, state.current_cue_id) else {
         return;
     };
@@ -308,6 +322,7 @@ pub fn duplicate_selection(state: &DawState, engine: &mut AudioEngineHandle) {
             cue_id,
             element_id,
             offset_samples: Some(last.saturating_sub(first)),
+            linked,
         });
     }
 }
@@ -398,7 +413,7 @@ pub fn add_empty_element(
             .iter()
             .any(|e| (e.start_time_samples..e.start_time_samples + e.duration_samples).contains(&t))
     };
-    let snapped = snap_samples(time as i64, state.snap_interval_samples, state.snap_enabled) as u64;
+    let snapped = state.snapper().snap(time as i64) as u64;
     let start = if inside(snapped) { time } else { snapped };
     let one_second = state.sample_rate as u64;
     let next_start = layer
@@ -427,8 +442,7 @@ pub fn move_playhead(state: &mut DawState, engine: &mut AudioEngineHandle, time:
 
 /// Loop from `a` to `b` (in either order, snapped to the grid), turning the loop on.
 pub fn set_loop_range(state: &mut DawState, engine: &mut AudioEngineHandle, a: u64, b: u64) {
-    let snap =
-        |t: u64| snap_samples(t as i64, state.snap_interval_samples, state.snap_enabled) as u64;
+    let snap = |t: u64| state.snapper().snap(t as i64) as u64;
     let (start, end) = (snap(a.min(b)), snap(a.max(b)));
     apply_loop(state, engine, start, end);
 }
@@ -483,7 +497,7 @@ pub enum LoopEnd {
 /// Put one end of the loop at `time` (snapped) and turn the loop on. If the other end is on
 /// the wrong side, it moves to make a four-second loop.
 pub fn set_loop_end(state: &mut DawState, engine: &mut AudioEngineHandle, end: LoopEnd, time: u64) {
-    let time = snap_samples(time as i64, state.snap_interval_samples, state.snap_enabled) as u64;
+    let time = state.snapper().snap(time as i64) as u64;
     let four_seconds = 4 * state.sample_rate as u64;
     match end {
         LoopEnd::Start => {
@@ -576,7 +590,7 @@ pub fn add_marker(state: &mut DawState, engine: &mut AudioEngineHandle, time: u6
         return;
     };
     let count = state.current_cue().map_or(0, |c| c.markers.len());
-    let position = snap_samples(time as i64, state.snap_interval_samples, state.snap_enabled);
+    let position = state.snapper().snap(time as i64);
     engine.send(EngineMessage::AddMarker {
         bank_id,
         cue_id,
@@ -584,6 +598,33 @@ pub fn add_marker(state: &mut DawState, engine: &mut AudioEngineHandle, time: u6
         position: position as u64,
     });
     state.selection.select_new_mark = Some(crate::ui::timeline_marks::MarkKind::Marker);
+}
+
+/// Add a tempo marker at `time` (snapped), with the tempo and metre in force there (120
+/// BPM in 4/4 before any). It is selected once the engine has it.
+pub fn add_tempo_marker(state: &mut DawState, engine: &mut AudioEngineHandle, time: u64) {
+    let (Some(bank_id), Some(cue_id)) = (state.current_bank_id, state.current_cue_id) else {
+        return;
+    };
+    let position = state.snapper().snap(time as i64) as u64;
+    let before = state.current_cue().and_then(|c| {
+        c.tempo
+            .iter()
+            .filter(|t| t.position <= position)
+            .max_by_key(|t| t.position)
+            .cloned()
+    });
+    let (bpm, beats_per_bar, beat_unit) =
+        before.map_or((120.0, 4, 4), |t| (t.bpm, t.beats_per_bar, t.beat_unit));
+    engine.send(EngineMessage::AddTempoMarker {
+        bank_id,
+        cue_id,
+        position,
+        bpm,
+        beats_per_bar,
+        beat_unit,
+    });
+    state.selection.select_new_mark = Some(crate::ui::timeline_marks::MarkKind::Tempo);
 }
 
 /// Length of a new jump region outside the loop range, in seconds.
@@ -599,8 +640,7 @@ pub fn add_jump(state: &mut DawState, engine: &mut AudioEngineHandle, time: u64)
     let (start, end) = if in_loop {
         (state.loop_start, state.loop_end)
     } else {
-        let start =
-            snap_samples(time as i64, state.snap_interval_samples, state.snap_enabled) as u64;
+        let start = state.snapper().snap(time as i64) as u64;
         (start, start + NEW_JUMP_SECONDS * state.sample_rate as u64)
     };
     engine.send(EngineMessage::AddJump {

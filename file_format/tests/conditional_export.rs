@@ -15,9 +15,13 @@ fn export_conditional_element_json_structure() {
                 name: "Bank".into(),
                 load_priority: file_format::LoadPriority::Essential,
                 cues: vec![ProjectCue {
+                    tempo: Vec::new(),
                     name: "Cue".into(),
                     layers: vec![ProjectLayer {
+                        effects: Vec::new(),
                         elements: vec![ProjectElement {
+                            random: None,
+                            link: None,
                             name: "Cond".into(),
                             behavior: ElementPlaybackMode::Conditional(ConditionalSpec {
                                 strategy: ConditionStrategy::FirstMatch,

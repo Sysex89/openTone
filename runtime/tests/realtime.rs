@@ -252,6 +252,7 @@ fn the_audio_thread_never_allocates() {
         cue_id: 0,
         element_id: 2,
         offset_samples: None,
+        linked: false,
     });
     rig.render(5, 512);
     let first_clip = rig
@@ -548,6 +549,107 @@ fn the_audio_thread_never_allocates() {
     rig.handle.unduck();
     rig.render(10, 512);
     rig.handle.stop_voice(bed);
+    rig.render(5, 512);
+
+    // A tempo map: beats reported, a stinger on the next beat, a change of cue on the bar.
+    for cue_id in [0, 1] {
+        rig.send(EngineMessage::AddTempoMarker {
+            bank_id: 0,
+            cue_id,
+            position: 300,
+            bpm: 1437.5,
+            beats_per_bar: 7,
+            beat_unit: 8,
+        });
+    }
+    rig.send(EngineMessage::SetCueStinger {
+        bank_id: 0,
+        cue_id: 1,
+        stinger: runtime::StingerSettings {
+            at: runtime::StingerAt::NextBeat,
+            not_within_ms: 0,
+        },
+    });
+    rig.send(EngineMessage::SetCueLeave {
+        bank_id: 0,
+        cue_id: 0,
+        leave: runtime::Leave {
+            exit: runtime::ExitAt::NextBar,
+            ..Default::default()
+        },
+    });
+    rig.render(3, 512);
+    rig.handle.play_stinger(0, 1);
+    rig.render(10, 256);
+    rig.handle.transition_to(0, 1);
+    rig.render(20, 512);
+    rig.handle.transition_to(0, 0);
+    rig.render(20, 512);
+
+    // Effects of every kind on both tracks, each with a setting following a parameter that
+    // moves, then edited while they ring.
+    let effects: Vec<runtime::Effect> = runtime::EffectKind::all()
+        .into_iter()
+        .map(|kind| {
+            let mut effect = runtime::Effect::new(kind.clone());
+            effect.follow.push(runtime::Follow {
+                setting: kind.setting_names()[0].into(),
+                parameter: "tension".into(),
+                points: vec![(0.0, kind.values()[0]), (1.0, kind.values()[0] * 0.5)],
+            });
+            effect
+        })
+        .collect();
+    for layer_id in [0, 1] {
+        rig.send(EngineMessage::SetLayerEffects {
+            bank_id: 0,
+            cue_id: 0,
+            layer_id,
+            effects: effects.clone(),
+        });
+    }
+    rig.render(5, 512);
+    rig.handle.set_parameter("tension", 0.1);
+    rig.render(10, 256);
+    let mut edited = effects.clone();
+    edited[3].enabled = false;
+    edited.swap(0, 4);
+    rig.send(EngineMessage::SetLayerEffects {
+        bank_id: 0,
+        cue_id: 0,
+        layer_id: 0,
+        effects: edited,
+    });
+    rig.render(10, 512);
+
+    // A Random element shuffling, weighted and remembering across a stop.
+    rig.send(EngineMessage::SetElementBehaviorParams {
+        bank_id: 0,
+        cue_id: 0,
+        element_id: 2,
+        params: Some(json!({ "shuffle": true, "avoid_last": 2, "weights": [1.0, 3.0, 0.5], "remember": true })),
+    });
+    rig.render(10, 512);
+    rig.send(EngineMessage::Stop);
+    rig.send(EngineMessage::Play);
+    rig.render(10, 512);
+
+    // Linked elements edited while playing, then unlinked.
+    rig.send(EngineMessage::DuplicateElementInCue {
+        bank_id: 0,
+        cue_id: 0,
+        element_id: 2,
+        offset_samples: Some(3000),
+        linked: true,
+    });
+    rig.render(3, 512);
+    rig.clip(2, 0.3, 800, 0);
+    rig.render(3, 512);
+    rig.send(EngineMessage::UnlinkElement {
+        bank_id: 0,
+        cue_id: 0,
+        element_id: 2,
+    });
     rig.render(5, 512);
 
     // A burst of edits between two blocks (more graphs than may be in flight).

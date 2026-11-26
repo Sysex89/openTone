@@ -183,12 +183,12 @@ pub fn begin(state: &mut DawState, clip: &ClipInfo, element_start: u64, part: Cl
 /// Send the edit the drag has reached, if it changed. Every edit after the first joins the
 /// first's undo step, so the whole drag undoes at once.
 pub fn send(state: &mut DawState, engine: &mut AudioEngineHandle) {
-    let (interval, snap_on) = (state.snap_interval_samples, state.snap_enabled);
+    let snapper = state.snapper();
     let min_length = (MIN_CLIP_SECONDS * state.sample_rate as f64) as u64;
     let Some(drag) = &mut state.interaction.clip_edit else {
         return;
     };
-    let snap = |pos: i64| crate::utils::coordinates::snap_samples(pos, interval, snap_on);
+    let snap = |pos: i64| snapper.snap(pos);
     let edit = edit_for(drag.part, &drag.from, drag.delta, min_length, snap);
     let unchanged = match edit {
         ClipEdit::Trim {

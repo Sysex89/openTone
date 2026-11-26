@@ -6,8 +6,8 @@
 use crate::LoadPriority;
 use crate::keys::{AssetKey, ClipKey, CueKey, ElementKey};
 use crate::project::model::{
-    CueEnter, CueJump, CueLeave, CueMarker, CueStinger, DuckingSettings, ParameterLabels,
-    StateVoiceFile,
+    CueEnter, CueJump, CueLeave, CueMarker, CueStinger, CueTempo, DuckingSettings, ParameterLabels,
+    StateVoiceFile, TrackEffect,
 };
 use crate::version::ExportFileVersion;
 use serde::{Deserialize, Serialize};
@@ -77,6 +77,7 @@ pub struct RuntimeCue {
     pub enter: CueEnter,
     pub stinger: CueStinger,
     pub rules: Vec<RuntimeCueRule>,
+    pub tempo: Vec<CueTempo>,
 }
 
 /// How a change from a cue to a particular other cue goes; cues named by key.
@@ -100,6 +101,7 @@ pub struct RuntimeLayer {
     pub solo: bool,
     /// An engine parameter the volume follows, if any.
     pub volume_curve: Option<RuntimeVolumeCurve>,
+    pub effects: Vec<TrackEffect>,
 }
 
 /// How a track's volume follows an engine parameter.

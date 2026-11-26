@@ -3,6 +3,8 @@ use ringbuf::HeapRb;
 use ringbuf::traits::Split;
 
 pub mod assets;
+mod dsp;
+mod effect_node;
 pub mod engine;
 pub mod export;
 mod graph;
@@ -20,15 +22,15 @@ pub mod session;
 pub use assets::{AssetLoader, AudioData};
 pub use bank::{Bank, BankId, BankInfo, LoadPriority};
 pub use cue::{
-    Cue, CueId, CueInfo, CueRule, Enter, EnterAt, ExitAt, Jump, JumpAt, JumpTo, Leave, Marker,
-    ParamCondition, StingerAt, StingerSettings,
+    Beat, Cue, CueId, CueInfo, CueRule, Enter, EnterAt, ExitAt, Jump, JumpAt, JumpTo, Leave,
+    Marker, ParamCondition, StingerAt, StingerSettings, TempoMarker, beats,
 };
 pub use element::{Clip, ClipInfo, CmpOp, CrossfadeCurve, Element, ElementInfo, ElementType};
 pub use engine::AudioEngine;
 pub use export::{LoadedExport, load_export, session_from_export};
 pub use graph::ElementActivity;
 pub use handle::{AudioEngineHandle, EngineMessage, PastedElement, UIEvent};
-pub use layer::{Layer, LayerId, LayerInfo, VolumeCurve};
+pub use layer::{Effect, EffectKind, Follow, Layer, LayerId, LayerInfo, VolumeCurve};
 pub use session::{
     Ducking, GlobalSettings, NamedState, ParameterDef, ParameterInfo, Session, SessionId,
     SessionInfo, StateGroup, StateVoice,

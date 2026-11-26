@@ -4,19 +4,19 @@ use crate::ui::timeline_marks::op_text;
 use crate::{AudioEngineHandle, state::DawState, utils::name_field::name_field};
 use eframe::egui;
 use file_format::behavior::DEFAULT_SWITCH_FADE_MS;
-use file_format::behavior::{behavior_from_params, behavior_params};
+use file_format::behavior::{behavior_from_params, behavior_params, random_params, random_spec};
 use file_format::project::model::{
     CmpOp, ConditionPredicate, ConditionRule, ConditionStrategy, ConditionalSpec, CrossfadeSpec,
-    ElementPlaybackMode, SwitchOn, SwitchSpec,
+    ElementPlaybackMode, RandomSpec, SwitchOn, SwitchSpec,
 };
 use runtime::element::{CompiledConditional, FallbackStanding, RuleStanding};
 use runtime::{
-    ClipInfo, ElementInfo, ElementType, EngineMessage, LayerInfo, ParameterDef, ParameterInfo,
-    VolumeCurve,
+    ClipInfo, Effect, EffectKind, ElementInfo, ElementType, EngineMessage, Follow, LayerInfo,
+    ParameterDef, ParameterInfo, VolumeCurve,
 };
 use runtime::{
     CmpOp as ParamOp, Enter, EnterAt, ExitAt, Jump, JumpAt, JumpTo, Leave, Marker, ParamCondition,
-    StingerAt,
+    StingerAt, TempoMarker,
 };
 
 /// Lowest clip gain the gain control reaches, in decibels.
@@ -80,6 +80,15 @@ impl Inspector {
                             .cloned()
                     }) {
                         jump_section(ui, engine, state, (bank_id, cue_id), &jump);
+                    } else if let Some(tempo) = state.selection.selected_tempo_id.and_then(|id| {
+                        state
+                            .current_cue()?
+                            .tempo
+                            .iter()
+                            .find(|t| t.id == id)
+                            .cloned()
+                    }) {
+                        tempo_section(ui, engine, state, (bank_id, cue_id), &tempo);
                     } else {
                         ui.label(
                             "Select an element, a clip or a track (by its header) to edit its \
@@ -153,6 +162,80 @@ fn marker_section(
             send(engine, marker.name.clone(), position);
         }
     });
+}
+
+/// A tempo marker: where, the tempo and the metre.
+fn tempo_section(
+    ui: &mut egui::Ui,
+    engine: &mut AudioEngineHandle,
+    state: &DawState,
+    (bank_id, cue_id): (u64, u64),
+    tempo: &TempoMarker,
+) {
+    ui.strong(format!(
+        "Tempo marker: {}",
+        crate::ui::timeline_marks::tempo_text(tempo)
+    ));
+    ui.small(
+        "From here to the next tempo marker, beats fall evenly at this tempo, in bars of this \
+         metre. The marker starts a bar.",
+    );
+    let mut edited = tempo.clone();
+    let mut changed = false;
+    let mut continues = false;
+    ui.horizontal(|ui| {
+        changed |= seconds_field(ui, "Position", &mut edited.position, state.sample_rate);
+    });
+    ui.horizontal(|ui| {
+        let label = ui.label("Tempo");
+        let response = ui
+            .add(
+                egui::DragValue::new(&mut edited.bpm)
+                    .range(1.0..=999.0)
+                    .speed(0.1)
+                    .max_decimals(3)
+                    .suffix(" BPM"),
+            )
+            .labelled_by(label.id)
+            .on_hover_text("Beats a minute; any decimal tempo");
+        if response.changed() {
+            changed = true;
+            continues |= response.dragged() && !response.drag_started();
+        }
+    });
+    ui.horizontal(|ui| {
+        let metre = ui.label("Metre");
+        let label = metre.clone();
+        changed |= ui
+            .add(egui::DragValue::new(&mut edited.beats_per_bar).range(1..=64))
+            .labelled_by(label.id)
+            .on_hover_text("Beats in a bar")
+            .changed();
+        ui.label("/");
+        egui::ComboBox::from_id_salt(("beat_unit", tempo.id))
+            .selected_text(edited.beat_unit.to_string())
+            .width(40.0)
+            .show_ui(ui, |ui| {
+                for unit in [1, 2, 4, 8, 16, 32] {
+                    changed |= ui
+                        .selectable_value(&mut edited.beat_unit, unit, unit.to_string())
+                        .changed();
+                }
+            })
+            .response
+            .labelled_by(metre.id)
+            .on_hover_text("The note value of a beat: 4 for crotchets, 8 for quavers");
+    });
+    if changed {
+        if continues {
+            engine.continue_undo_step();
+        }
+        engine.send(EngineMessage::SetTempoMarker {
+            bank_id,
+            cue_id,
+            tempo: edited,
+        });
+    }
 }
 
 /// The distinct names of a cue's markers, in timeline order.
@@ -258,22 +341,29 @@ fn jump_section(
         });
     }
 
-    let next_marker = matches!(edited.at, JumpAt::NextMarker { .. });
-    let mut choice = next_marker;
+    let jump_text = |at: &JumpAt| match at {
+        JumpAt::End => "its end",
+        JumpAt::NextMarker { .. } => "the next marker",
+        JumpAt::NextBeat => "the next beat",
+        JumpAt::NextBar => "the next bar",
+    };
     egui::ComboBox::from_label("Jump at")
-        .selected_text(if choice { "the next marker" } else { "its end" })
+        .selected_text(jump_text(&edited.at))
         .show_ui(ui, |ui| {
-            ui.selectable_value(&mut choice, false, "its end");
-            ui.selectable_value(&mut choice, true, "the next marker");
+            for option in [
+                JumpAt::End,
+                JumpAt::NextMarker { named: None },
+                JumpAt::NextBeat,
+                JumpAt::NextBar,
+            ] {
+                let selected =
+                    std::mem::discriminant(&option) == std::mem::discriminant(&edited.at);
+                if ui.selectable_label(selected, jump_text(&option)).clicked() && !selected {
+                    edited.at = option;
+                    changed = true;
+                }
+            }
         });
-    if choice != next_marker {
-        edited.at = if choice {
-            JumpAt::NextMarker { named: None }
-        } else {
-            JumpAt::End
-        };
-        changed = true;
-    }
     if let JumpAt::NextMarker { named } = &mut edited.at {
         ui.horizontal(|ui| changed |= marker_filter(ui, named, "named"));
     }
@@ -377,6 +467,8 @@ fn leave_editor(ui: &mut egui::Ui, leave: &mut Leave, session_fade_ms: u32) -> b
     let exit_text = |exit: &ExitAt| match exit {
         ExitAt::Now => "at once",
         ExitAt::NextMarker { .. } => "at the next marker",
+        ExitAt::NextBeat => "on the next beat",
+        ExitAt::NextBar => "on the next bar",
         ExitAt::LoopEnd => "at the end of the loop",
         ExitAt::CueEnd => "at the end of the cue",
     };
@@ -386,6 +478,8 @@ fn leave_editor(ui: &mut egui::Ui, leave: &mut Leave, session_fade_ms: u32) -> b
             for option in [
                 ExitAt::Now,
                 ExitAt::NextMarker { named: None },
+                ExitAt::NextBeat,
+                ExitAt::NextBar,
                 ExitAt::LoopEnd,
                 ExitAt::CueEnd,
             ] {
@@ -532,26 +626,29 @@ fn cue_section(
     ui.strong("As a stinger");
     let mut stinger = cue.stinger.clone();
     let mut changed = false;
-    let on_marker = matches!(stinger.at, StingerAt::NextMarker { .. });
-    let mut choice = on_marker;
+    let start_text = |at: &StingerAt| match at {
+        StingerAt::Now => "at once",
+        StingerAt::NextMarker { .. } => "at the music's next marker",
+        StingerAt::NextBeat => "on the music's next beat",
+        StingerAt::NextBar => "on the music's next bar",
+    };
     egui::ComboBox::from_label("Starts")
-        .selected_text(if choice {
-            "at the music's next marker"
-        } else {
-            "at once"
-        })
+        .selected_text(start_text(&stinger.at))
         .show_ui(ui, |ui| {
-            ui.selectable_value(&mut choice, false, "at once");
-            ui.selectable_value(&mut choice, true, "at the music's next marker");
+            for option in [
+                StingerAt::Now,
+                StingerAt::NextMarker { named: None },
+                StingerAt::NextBeat,
+                StingerAt::NextBar,
+            ] {
+                let selected =
+                    std::mem::discriminant(&option) == std::mem::discriminant(&stinger.at);
+                if ui.selectable_label(selected, start_text(&option)).clicked() && !selected {
+                    stinger.at = option;
+                    changed = true;
+                }
+            }
         });
-    if choice != on_marker {
-        stinger.at = if choice {
-            StingerAt::NextMarker { named: None }
-        } else {
-            StingerAt::Now
-        };
-        changed = true;
-    }
     if let StingerAt::NextMarker { named } = &mut stinger.at {
         ui.horizontal(|ui| changed |= marker_filter(ui, named, "named"));
     }
@@ -690,10 +787,231 @@ fn track_section(
     ui: &mut egui::Ui,
     engine: &mut AudioEngineHandle,
     state: &DawState,
-    (bank_id, cue_id): (u64, u64),
+    key: (u64, u64),
     layer: &LayerInfo,
 ) {
     ui.strong(format!("Track: {}", layer.name));
+    track_volume(ui, engine, state, key, layer);
+    ui.separator();
+    effects_section(ui, engine, state, key, layer);
+}
+
+/// Display names and ranges of an effect's settings, in the order of
+/// [`EffectKind::setting_names`]: (label, unit, low, high, logarithmic).
+fn setting_ranges(kind: &EffectKind) -> &'static [(&'static str, &'static str, f32, f32, bool)] {
+    match kind {
+        EffectKind::LowPass { .. } | EffectKind::HighPass { .. } => &[
+            ("Cutoff", " Hz", 20.0, 20_000.0, true),
+            ("Resonance (Q)", "", 0.1, 20.0, true),
+        ],
+        EffectKind::Eq3 { .. } => &[
+            ("Low (200 Hz)", " dB", -24.0, 24.0, false),
+            ("Mid", " dB", -24.0, 24.0, false),
+            ("Mid frequency", " Hz", 20.0, 20_000.0, true),
+            ("High (4 kHz)", " dB", -24.0, 24.0, false),
+        ],
+        EffectKind::Delay { .. } => &[
+            ("Time", " ms", 1.0, 2000.0, false),
+            ("Feedback", "", 0.0, 0.95, false),
+            ("Mix", "", 0.0, 1.0, false),
+        ],
+        EffectKind::Reverb { .. } => &[
+            ("Size", "", 0.0, 1.0, false),
+            ("Damping", "", 0.0, 1.0, false),
+            ("Mix", "", 0.0, 1.0, false),
+        ],
+    }
+}
+
+/// The track's effects: add, remove, reorder, switch off, and each setting either fixed or
+/// following a parameter.
+fn effects_section(
+    ui: &mut egui::Ui,
+    engine: &mut AudioEngineHandle,
+    state: &DawState,
+    (bank_id, cue_id): (u64, u64),
+    layer: &LayerInfo,
+) {
+    ui.strong("Effects");
+    let mut effects = layer.effects.clone();
+    let mut changed = false;
+    // A drag on a field continues one undo step.
+    let mut continues = false;
+    let mut action: Option<(usize, i32)> = None;
+    let first_parameter = state
+        .session
+        .as_ref()
+        .and_then(|s| s.parameters.first())
+        .map_or("intensity".to_string(), |p| p.name.clone());
+    let parameter_range = |name: &str| {
+        state
+            .session
+            .as_ref()
+            .and_then(|s| s.parameters.iter().find(|p| p.name == name))
+            .and_then(|p| p.definition)
+            .map_or((0.0, 1.0), |d| (d.min, d.max))
+    };
+    let count = effects.len();
+    for (i, effect) in effects.iter_mut().enumerate() {
+        ui.push_id(("effect", i), |ui| {
+            ui.horizontal(|ui| {
+                changed |= ui
+                    .checkbox(&mut effect.enabled, effect.kind.name())
+                    .on_hover_text("Unticked, the sound passes through unchanged")
+                    .changed();
+                if ui
+                    .add_enabled(i > 0, Icon::ArrowUp.button(ui, "Move effect up").small())
+                    .clicked()
+                {
+                    action = Some((i, -1));
+                }
+                if ui
+                    .add_enabled(
+                        i + 1 < count,
+                        Icon::ArrowDown.button(ui, "Move effect down").small(),
+                    )
+                    .clicked()
+                {
+                    action = Some((i, 1));
+                }
+                if ui
+                    .add(Icon::Delete.button(ui, "Remove effect").small())
+                    .clicked()
+                {
+                    action = Some((i, 0));
+                }
+            });
+            let names = effect.kind.setting_names();
+            let mut values = effect.kind.values();
+            let mut values_changed = false;
+            for (k, &(label, unit, lo, hi, log)) in setting_ranges(&effect.kind).iter().enumerate()
+            {
+                let setting = names[k];
+                let follow_at = effect.follow.iter().position(|f| f.setting == setting);
+                ui.horizontal(|ui| {
+                    let name = ui.label(label);
+                    let response = ui
+                        .add_enabled(
+                            follow_at.is_none(),
+                            egui::Slider::new(&mut values[k], lo..=hi)
+                                .logarithmic(log)
+                                .suffix(unit),
+                        )
+                        .labelled_by(name.id);
+                    if response.changed() {
+                        values_changed = true;
+                        continues |= response.dragged() && !response.drag_started();
+                    }
+                    let mut follows = follow_at.is_some();
+                    if ui
+                        .checkbox(&mut follows, "follows")
+                        .on_hover_text("Set this from a parameter instead")
+                        .changed()
+                    {
+                        if follows {
+                            let (p_lo, p_hi) = parameter_range(&first_parameter);
+                            effect.follow.push(Follow {
+                                setting: setting.to_string(),
+                                parameter: first_parameter.clone(),
+                                points: vec![(p_lo, values[k]), (p_hi, values[k])],
+                            });
+                        } else if let Some(at) = follow_at {
+                            effect.follow.remove(at);
+                        }
+                        changed = true;
+                    }
+                });
+                let Some(at) = follow_at else {
+                    continue;
+                };
+                let follow = &mut effect.follow[at];
+                ui.indent(("follow", k), |ui| {
+                    ui.horizontal(|ui| {
+                        let label = ui.label("Parameter");
+                        changed |= ui
+                            .add(
+                                egui::TextEdit::singleline(&mut follow.parameter)
+                                    .desired_width(110.0),
+                            )
+                            .labelled_by(label.id)
+                            .changed();
+                    });
+                    let (p_lo, p_hi) = parameter_range(&follow.parameter);
+                    if follow.points.len() != 2 {
+                        let v = follow.value(p_lo).unwrap_or(values[k]);
+                        follow.points = vec![(p_lo, v), (p_hi, v)];
+                    }
+                    for (point, end) in follow.points.iter_mut().zip(["At min", "At max"]) {
+                        ui.horizontal(|ui| {
+                            let label = ui.label(format!("{end} ({:.2})", point.0));
+                            let response = ui
+                                .add(
+                                    egui::Slider::new(&mut point.1, lo..=hi)
+                                        .logarithmic(log)
+                                        .suffix(unit),
+                                )
+                                .labelled_by(label.id);
+                            if response.changed() {
+                                changed = true;
+                                continues |= response.dragged() && !response.drag_started();
+                            }
+                        });
+                    }
+                });
+            }
+            if values_changed {
+                effect.kind = effect.kind.with_values(values);
+                changed = true;
+            }
+        });
+    }
+    match action {
+        Some((i, 0)) => {
+            effects.remove(i);
+            changed = true;
+        }
+        Some((i, step)) => {
+            let j = (i as i32 + step) as usize;
+            effects.swap(i, j);
+            changed = true;
+        }
+        None => {}
+    }
+    let mut added = None;
+    egui::ComboBox::new(("add_effect", layer.id), "Add effect")
+        .selected_text("Choose")
+        .show_ui(ui, |ui| {
+            for kind in EffectKind::all() {
+                if ui.selectable_label(false, kind.name()).clicked() {
+                    added = Some(kind);
+                }
+            }
+        });
+    if let Some(kind) = added {
+        effects.push(Effect::new(kind));
+        changed = true;
+    }
+    if changed {
+        if continues {
+            engine.continue_undo_step();
+        }
+        engine.send(EngineMessage::SetLayerEffects {
+            bank_id,
+            cue_id,
+            layer_id: layer.id,
+            effects,
+        });
+    }
+}
+
+/// The track's volume following a parameter.
+fn track_volume(
+    ui: &mut egui::Ui,
+    engine: &mut AudioEngineHandle,
+    state: &DawState,
+    (bank_id, cue_id): (u64, u64),
+    layer: &LayerInfo,
+) {
     let send = |engine: &mut AudioEngineHandle, curve: Option<VolumeCurve>| {
         engine.send(EngineMessage::SetLayerVolumeCurve {
             bank_id,
@@ -966,6 +1284,7 @@ fn element_section(
             });
         }
     });
+    link_status(ui, engine, state, (bank_id, cue_id), element);
     timing_fields(ui, engine, state, (bank_id, cue_id), element);
     let mut element_type = element.element_type;
     egui::ComboBox::from_label("Type")
@@ -987,11 +1306,22 @@ fn element_section(
     let kind = match element.element_type {
         ElementType::Crossfade => "Crossfade",
         ElementType::Conditional => "Conditional",
+        ElementType::Random => {
+            let mut spec = random_spec(element.behavior_params.as_ref()).unwrap_or_default();
+            if random_editor(ui, &mut spec, &element.clips) {
+                engine.send(EngineMessage::SetElementBehaviorParams {
+                    bank_id,
+                    cue_id,
+                    element_id: element.id,
+                    params: random_params(&spec),
+                });
+            }
+            return;
+        }
         _ => {
             ui.small(match element.element_type {
                 ElementType::Sequential => "Plays the next clip on each pass and holds the last.",
-                ElementType::RoundRobin => "Plays the next clip on each pass, wrapping around.",
-                _ => "Plays a random clip on each pass, never the same twice in a row.",
+                _ => "Plays the next clip on each pass, wrapping around.",
             });
             return;
         }
@@ -1013,6 +1343,116 @@ fn element_section(
             params: behavior_params(&mode),
         });
     }
+}
+
+/// Whether the element shares its contents with others, and a way to stop it.
+fn link_status(
+    ui: &mut egui::Ui,
+    engine: &mut AudioEngineHandle,
+    state: &DawState,
+    (bank_id, cue_id): (u64, u64),
+    element: &ElementInfo,
+) {
+    let Some(link) = element.link else {
+        return;
+    };
+    let others = state
+        .session
+        .iter()
+        .flat_map(|s| s.banks.iter())
+        .flat_map(|b| b.cue_infos.iter())
+        .flat_map(|c| c.layers.iter())
+        .flat_map(|l| l.elements.iter())
+        .filter(|e| e.link == Some(link))
+        .count()
+        .saturating_sub(1);
+    ui.horizontal(|ui| {
+        ui.label(if others == 1 {
+            "Linked with 1 other element".to_string()
+        } else {
+            format!("Linked with {others} other elements")
+        })
+        .on_hover_text(
+            "Linked elements share their clips, type and behavior settings: an edit to one \
+             changes all. Each keeps its own place, track and length.",
+        );
+        if ui
+            .button("Unlink")
+            .on_hover_text("Keep this element's contents as they are, edited on its own")
+            .clicked()
+        {
+            engine.send(EngineMessage::UnlinkElement {
+                bank_id,
+                cue_id,
+                element_id: element.id,
+            });
+        }
+    });
+}
+
+/// How a Random element chooses: shuffle, how many recent clips to avoid, remembering, and
+/// a weight per clip.
+fn random_editor(ui: &mut egui::Ui, spec: &mut RandomSpec, clips: &[ClipInfo]) -> bool {
+    let mut changed = false;
+    ui.small("Plays a random clip on each pass.");
+    changed |= ui
+        .checkbox(&mut spec.shuffle, "Shuffle")
+        .on_hover_text("Every clip plays once before any plays again")
+        .changed();
+    ui.horizontal(|ui| {
+        let label = ui.label("Not the last");
+        let mut n = spec.avoid_last.unwrap_or(1);
+        if ui
+            .add(egui::DragValue::new(&mut n).range(1..=8))
+            .labelled_by(label.id)
+            .on_hover_text("None of the last this many clips played is chosen again")
+            .changed()
+        {
+            spec.avoid_last = (n != 1).then_some(n);
+            changed = true;
+        }
+        ui.label("played");
+    });
+    changed |= ui
+        .checkbox(&mut spec.remember, "Remember across plays")
+        .on_hover_text(
+            "The choice carries on from the last time the cue played (a stinger heard again, a \
+             cue changed back to), rather than starting afresh",
+        )
+        .changed();
+    if !clips.is_empty() {
+        ui.label("Weights").on_hover_text(
+            "How likely each clip is to be chosen, against the others: 2 is twice as likely as 1",
+        );
+        let mut weights: Vec<f32> = (0..clips.len())
+            .map(|i| spec.weights.get(i).copied().unwrap_or(1.0))
+            .collect();
+        let mut edited = false;
+        egui::Grid::new("random_weights").show(ui, |ui| {
+            for (clip, weight) in clips.iter().zip(weights.iter_mut()) {
+                let label = ui.label(&clip.name);
+                edited |= ui
+                    .add(
+                        egui::DragValue::new(weight)
+                            .range(0.0..=100.0)
+                            .speed(0.05)
+                            .max_decimals(2),
+                    )
+                    .labelled_by(label.id)
+                    .changed();
+                ui.end_row();
+            }
+        });
+        if edited {
+            spec.weights = if weights.iter().all(|&w| w == 1.0) {
+                Vec::new()
+            } else {
+                weights
+            };
+            changed = true;
+        }
+    }
+    changed
 }
 
 fn crossfade_editor(ui: &mut egui::Ui, spec: &mut CrossfadeSpec) -> bool {

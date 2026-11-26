@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use crate::assets::AudioData;
 use crate::cue::{JumpAt, JumpTo};
+use crate::effect_node::EffectNode;
 use crate::element::element::CmpOp;
 use crate::element::element::{CompiledConditional, CompiledPredicate, ConditionalStrategy};
 use crate::element::{CrossfadeCurve, Element, ElementType};
@@ -59,6 +60,8 @@ pub struct CueGraph {
     latched: Box<[f32]>,
     /// `(position, marker id)`, sorted by position.
     markers: Box<[(u64, u64)]>,
+    /// `(position, bar, beat)` of the tempo map, sorted by position.
+    beats: Box<[(u64, u32, u32)]>,
     /// Where the cue's last element ends.
     pub(crate) cue_end: u64,
     jumps: Box<[JumpNode]>,
@@ -140,6 +143,8 @@ struct LayerNode {
     /// The parameter its volume follows and the curve, if it follows one.
     curve: Option<LayerCurve>,
     elements: Span,
+    /// Its effects, in order.
+    effects: Box<[EffectNode]>,
 }
 
 /// A layer's volume following a parameter.
@@ -182,6 +187,29 @@ struct ElementNode {
     /// The element's slots in `CueGraph::latched`, one per rule, if it reads parameters as
     /// each pass starts; empty otherwise.
     latch: Span,
+    /// How a Random element chooses.
+    random: RandomNode,
+}
+
+/// A Random element's settings, compiled.
+struct RandomNode {
+    shuffle: bool,
+    avoid_last: u8,
+    remember: bool,
+    /// One per clip.
+    weights: Box<[f32]>,
+}
+
+/// What a Random element has played: enough to carry on choosing as it was, in another
+/// graph of its cue (an edit) or a later play (when it remembers).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct RandomHistory {
+    current_index: usize,
+    /// The clips played most recently, newest first.
+    recent: [u8; 8],
+    recent_len: u8,
+    /// The clips not yet played this round of a shuffle (bit per clip, the first 64).
+    bag: u64,
 }
 
 const NO_PARAM: usize = usize::MAX;
@@ -249,7 +277,17 @@ impl CueGraph {
                 param: param_slot(&mut params, resolve, &curve.parameter),
                 points: curve.points().into(),
             });
+            let effects = layer
+                .effects
+                .iter()
+                .map(|effect| {
+                    EffectNode::build(effect, cue.sample_rate, &mut |name| {
+                        param_slot(&mut params, resolve, name)
+                    })
+                })
+                .collect();
             layers.push(LayerNode {
+                effects,
                 base: if layer.is_audible(any_solo) {
                     layer.gains()
                 } else {
@@ -277,6 +315,7 @@ impl CueGraph {
         layer_index.sort_unstable();
         let loop_range = (cue.loop_enabled && cue.loop_end > cue.loop_start)
             .then_some((cue.loop_start, cue.loop_end));
+        let beats = cue.beats(cue.beat_horizon());
         let mut markers: Vec<(u64, u64)> = cue.markers.iter().map(|m| (m.position, m.id)).collect();
         markers.sort_unstable();
         let jumps = cue
@@ -293,6 +332,15 @@ impl CueGraph {
                     .map(|c| (param_slot(&mut params, resolve, &c.key), c.op, c.value)),
                 points: match &jump.at {
                     JumpAt::End => Box::new([jump.end]),
+                    JumpAt::NextBeat | JumpAt::NextBar => {
+                        let bars = jump.at == JumpAt::NextBar;
+                        beats
+                            .iter()
+                            .filter(|b| !bars || b.beat == 1)
+                            .map(|b| b.position)
+                            .filter(|&p| p > jump.start && p <= jump.end)
+                            .collect()
+                    }
                     JumpAt::NextMarker { named } => {
                         let mut points: Vec<u64> = cue
                             .markers
@@ -327,6 +375,7 @@ impl CueGraph {
             params: params.into(),
             latched: vec![0.0; latched].into(),
             markers: markers.into(),
+            beats: beats.iter().map(|b| (b.position, b.bar, b.beat)).collect(),
             cue_end: cue.duration_samples(),
             jumps,
         })
@@ -341,6 +390,31 @@ impl CueGraph {
             if immediate && slot.value != value {
                 slot.value = value;
                 report(id, value, false);
+            }
+        }
+    }
+
+    /// The histories of the Random elements that remember across plays, by element ID.
+    pub(crate) fn remembered(&self) -> impl Iterator<Item = (u64, RandomHistory)> + '_ {
+        self.elements
+            .iter()
+            .zip(self.element_states.iter())
+            .filter(|(node, state)| {
+                node.kind == ElementType::Random && node.random.remember && state.has_played
+            })
+            .map(|(node, state)| (node.id, state.history))
+    }
+
+    /// Carry on a remembering Random element's history from an earlier play.
+    pub(crate) fn restore(&mut self, element: u64, history: RandomHistory) {
+        if let Ok(i) = self.element_index.binary_search_by_key(&element, |e| e.0) {
+            let i = self.element_index[i].1;
+            if self.elements[i].random.remember {
+                let state = &mut self.element_states[i];
+                state.history = history;
+                // Its first pass continues the history rather than starting afresh.
+                state.has_played = true;
+                state.current_index = history.current_index;
             }
         }
     }
@@ -386,6 +460,13 @@ impl CueGraph {
         })
     }
 
+    /// The beats from `from` (inclusive) to `to` (exclusive), as `(position, bar, beat)`.
+    pub(crate) fn beats_in(&self, from: u64, to: u64) -> &[(u64, u32, u32)] {
+        let first = self.beats.partition_point(|b| b.0 < from);
+        let last = self.beats.partition_point(|b| b.0 < to);
+        &self.beats[first..last.max(first)]
+    }
+
     /// The markers from `from` (inclusive) to `to` (exclusive), as `(position, id)`.
     pub(crate) fn markers_in(&self, from: u64, to: u64) -> &[(u64, u64)] {
         let first = self.markers.partition_point(|m| m.0 < from);
@@ -424,7 +505,7 @@ impl CueGraph {
     /// Continue playback where `old` (an earlier graph of the same cue) left off: copy the
     /// playback state of every element and layer that still exists, and the value each
     /// parameter has reached.
-    pub(crate) fn adopt_state(&mut self, old: &CueGraph) {
+    pub(crate) fn adopt_state(&mut self, old: &mut CueGraph) {
         for slot in self.params.iter_mut() {
             if let Some(was) = old.params.iter().find(|p| p.id == slot.id) {
                 slot.value = was.value;
@@ -446,7 +527,16 @@ impl CueGraph {
         }
         for &(id, i) in self.layer_index.iter() {
             if let Ok(j) = old.layer_index.binary_search_by_key(&id, |l| l.0) {
-                self.layer_gains[i] = old.layer_gains[old.layer_index[j].1];
+                let j = old.layer_index[j].1;
+                self.layer_gains[i] = old.layer_gains[j];
+                // Effects keep ringing through an edit.
+                for (new, was) in self.layers[i]
+                    .effects
+                    .iter_mut()
+                    .zip(old.layers[j].effects.iter_mut())
+                {
+                    new.adopt(was);
+                }
             }
         }
     }
@@ -550,7 +640,7 @@ impl CueGraph {
             latched,
             ..
         } = self;
-        for (layer, gain) in layers.iter().zip(layer_gains.iter_mut()) {
+        for (layer, gain) in layers.iter_mut().zip(layer_gains.iter_mut()) {
             // A layer that is silent and staying silent still advances its elements' passes,
             // so behaviors keep their place, but renders nothing.
             let target = layer.target(params);
@@ -598,6 +688,9 @@ impl CueGraph {
                 }
             }
             if !silent {
+                for effect in layer.effects.iter_mut() {
+                    effect.process(bus, params, sample_rate);
+                }
                 mix_layer(out, bus, gain, target, smoothing);
             }
         }
@@ -728,6 +821,17 @@ impl ElementNode {
             switch_len: switch.fade_ms as u64 * sample_rate as u64 / 1000,
             switch_curve: switch.curve,
             latch,
+            random: {
+                let settings = element.random();
+                RandomNode {
+                    shuffle: settings.shuffle,
+                    avoid_last: settings.avoid_last,
+                    remember: settings.remember,
+                    weights: (0..element.clips.len())
+                        .map(|i| settings.weight(i))
+                        .collect(),
+                }
+            },
         }
     }
 
@@ -923,6 +1027,8 @@ pub(crate) struct ElementState {
     /// way.
     chosen: ActiveMix,
     fade: Option<SwitchFade>,
+    /// What a Random element has played.
+    history: RandomHistory,
 }
 
 /// Where the playhead is relative to an element's pass.
@@ -955,7 +1061,74 @@ impl ElementState {
             rng: seed,
             chosen: ActiveMix::empty(),
             fade: None,
+            history: RandomHistory::default(),
         }
+    }
+
+    /// Choose a Random element's next clip: by weight among those allowed (not played this
+    /// round of a shuffle, not among the last few), or failing any, the least recent.
+    fn choose_random(&mut self, node: &ElementNode) {
+        let n = node.clips.len;
+        if n <= 1 {
+            self.history.current_index = 0;
+            self.current_index = 0;
+            return;
+        }
+        let bit = |i: usize| if i < 64 { 1u64 << i } else { 0 };
+        let all: u64 = if n >= 64 { u64::MAX } else { (1u64 << n) - 1 };
+        let random = &node.random;
+        let history = &mut self.history;
+        if random.shuffle && history.bag & all == 0 {
+            // A new round: every clip again. The last clip played stays in the bag, kept
+            // from coming straight back by the avoidance below.
+            history.bag = all;
+        }
+        let mut allowed = if random.shuffle {
+            history.bag & all
+        } else {
+            all
+        };
+        let avoid = (random.avoid_last as usize).min(n - 1);
+        let recent = &history.recent[..history.recent_len as usize];
+        let mut without_recent = allowed;
+        for &k in recent.iter().take(avoid) {
+            without_recent &= !bit(k as usize);
+        }
+        if without_recent != 0 {
+            allowed = without_recent;
+        } else if allowed == 0 {
+            allowed = all & !bit(history.current_index);
+        }
+        // By weight among the allowed (clips past the 64th are never chosen).
+        let weight = |i: usize| {
+            if allowed & bit(i) != 0 {
+                random.weights.get(i).copied().unwrap_or(1.0)
+            } else {
+                0.0
+            }
+        };
+        let total: f32 = (0..n.min(64)).map(weight).sum();
+        let draw = (mix(self.rng, self.loop_count, 0x7A11) >> 8) as f32 / (1u32 << 24) as f32;
+        let mut pick = (0..n.min(64)).find(|&i| allowed & bit(i) != 0).unwrap_or(0);
+        if total > 0.0 {
+            let mut left = draw * total;
+            for i in 0..n.min(64) {
+                let w = weight(i);
+                if w > 0.0 {
+                    pick = i;
+                    if left < w {
+                        break;
+                    }
+                    left -= w;
+                }
+            }
+        }
+        history.current_index = pick;
+        history.recent.copy_within(0..7, 1);
+        history.recent[0] = pick.min(255) as u8;
+        history.recent_len = (history.recent_len + 1).min(8);
+        history.bag &= !bit(pick);
+        self.current_index = pick;
     }
 
     fn reset(&mut self) {
@@ -989,7 +1162,7 @@ impl ElementState {
             self.advance(node);
         } else if node.kind == ElementType::Random && node.clips.len > 0 {
             // The first pass chooses at random too, so every play starts differently.
-            self.current_index = mix(self.rng, u32::MAX, 0) as usize % node.clips.len;
+            self.choose_random(node);
         }
         self.has_played = true;
         Pass::Started
@@ -1011,15 +1184,7 @@ impl ElementState {
             ElementType::RoundRobin => {
                 self.current_index = (self.current_index + 1) % n;
             }
-            ElementType::Random => {
-                if n == 1 {
-                    self.current_index = 0;
-                    return;
-                }
-                // Pick among the other clips, so the one that just played never repeats.
-                let step = 1 + mix(self.rng, self.loop_count, 0) as usize % (n - 1);
-                self.current_index = (self.current_index + step) % n;
-            }
+            ElementType::Random => self.choose_random(node),
             ElementType::Conditional | ElementType::Crossfade => {}
         }
     }
@@ -1285,6 +1450,112 @@ mod tests {
         let n = node(ElementType::Random, 3, None);
         let picks = choices(&n, 50);
         assert!(picks.windows(2).all(|w| w[0] != w[1]), "{picks:?}");
+    }
+
+    #[test]
+    fn shuffle_plays_every_clip_once_a_round() {
+        let n = node(ElementType::Random, 5, Some(json!({ "shuffle": true })));
+        let picks = choices(&n, 50);
+        for round in picks.chunks(5) {
+            let mut sorted = round.to_vec();
+            sorted.sort();
+            assert_eq!(sorted, [0, 1, 2, 3, 4], "{picks:?}");
+        }
+        assert!(
+            picks.windows(2).all(|w| w[0] != w[1]),
+            "not across rounds either"
+        );
+    }
+
+    #[test]
+    fn avoiding_the_last_three_of_five_never_repeats_within_three() {
+        let n = node(ElementType::Random, 5, Some(json!({ "avoid_last": 3 })));
+        let picks = choices(&n, 300);
+        for window in picks.windows(4) {
+            assert!(!window[1..].contains(&window[0]), "{window:?} in {picks:?}");
+        }
+        // Avoiding as many as there are clips still plays: the least recent comes back.
+        let n = node(ElementType::Random, 2, Some(json!({ "avoid_last": 8 })));
+        assert_eq!(
+            choices(&n, 6).windows(2).filter(|w| w[0] == w[1]).count(),
+            0
+        );
+    }
+
+    #[test]
+    fn weights_set_how_often_each_clip_plays() {
+        // Repeats allowed by weighting needs more than two clips (the last is avoided):
+        // weights 9, 1, 0 over three clips alternate 0 with 1, never 2.
+        let n = node(
+            ElementType::Random,
+            3,
+            Some(json!({ "weights": [9.0, 1.0, 0.0] })),
+        );
+        let picks = choices(&n, 200);
+        assert!(!picks.contains(&2), "weight 0 never plays");
+        // Four clips, 9:1:1:1, avoiding nothing but the last: clip 0 is chosen about 9 times
+        // in 10 when it may be.
+        let n = node(
+            ElementType::Random,
+            4,
+            Some(json!({ "weights": [9.0, 1.0, 1.0, 1.0] })),
+        );
+        let picks = choices(&n, 2000);
+        let zeros = picks.iter().filter(|&&p| p == 0).count();
+        // Clip 0 can play at most every other pass; it takes nearly all of those.
+        assert!(zeros > 850 && zeros <= 1000, "{zeros} of 2000");
+    }
+
+    #[test]
+    fn beats_follow_the_tempo_markers() {
+        use crate::cue::{TempoMarker, beats};
+        let tempo = [
+            TempoMarker {
+                id: 1,
+                position: 48_000,
+                bpm: 120.0,
+                beats_per_bar: 3,
+                beat_unit: 4,
+            },
+            TempoMarker {
+                id: 0,
+                position: 1000,
+                bpm: 60.0,
+                beats_per_bar: 4,
+                beat_unit: 4,
+            },
+        ];
+        let laid: Vec<(u64, u32, u32)> = beats(&tempo, 48_000, 120_000)
+            .iter()
+            .map(|b| (b.position, b.bar, b.beat))
+            .collect();
+        assert_eq!(
+            laid,
+            [
+                // 60 BPM from 1000: one beat; the next marker cuts the bar short.
+                (1000, 1, 1),
+                // 120 BPM in 3/4 from 48000: a new bar, beats every 24000.
+                (48_000, 2, 1),
+                (72_000, 2, 2),
+                (96_000, 2, 3),
+            ]
+        );
+        // A decimal tempo keeps its beats where they belong, not drifting with rounding.
+        let odd = [TempoMarker {
+            id: 0,
+            position: 0,
+            bpm: 97.3,
+            beats_per_bar: 7,
+            beat_unit: 8,
+        }];
+        let laid = beats(&odd, 48_000, 48_000 * 60);
+        assert_eq!(laid.len(), 98, "97.3 beats in a minute, from beat 0");
+        let last = laid.last().unwrap();
+        assert_eq!(
+            last.position,
+            (97.0 * 60.0 * 48_000.0 / 97.3_f64).round() as u64
+        );
+        assert_eq!((last.bar, last.beat), (97 / 7 + 1, 97 % 7 + 1));
     }
 
     #[test]

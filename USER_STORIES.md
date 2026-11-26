@@ -10,56 +10,58 @@ Two people use openTone:
 - the **composer**, who builds the music in the editor;
 - the **integrator**, the game programmer who plays an export through the runtime.
 
-Each story says where it comes from (Wwise, FMOD or both) and where openTone stands:
-
-- **Supported**: it can be done as the story says.
-- **Partly**: some of it can be done, or it can be done another way; the note says how.
-- **Missing**: it cannot be done.
+Each story says where it comes from (Wwise, FMOD or both) and how openTone does it.
 
 Terms: a *cue* has *layers* (tracks); a layer holds *elements* (spans of the timeline with
 a behavior); an element holds *clips* (placed audio).
 
-The stories still to do come first, in the order to build them: each stage needs only the
-stages before it. Supported stories follow at the end.
+Every story is supported. They stay as a record of what the tools are for and where in
+openTone each job is done.
 
-## Stage 1: refinements
-
-Each stands alone; take them as projects ask for them.
+## Stories
 
 1. **Finer control of random choice.** As a composer, I want random choices that avoid
    the last several picks, can play every clip once before repeating (shuffle), can
    weight some clips over others, and can remember their history across plays, so that
    variation feels deliberate. *(Both)*
-   **Missing.** Random avoids only the clip just played, and gives every other clip an
-   equal chance.
+   **Supported.** A Random element's inspector sets "Shuffle" (every clip once a round),
+   "Not the last N played" (1 to 8), a weight per clip and "Remember across plays": the
+   choices carry on from the last time the cue played, a stinger heard again or a cue
+   changed back to. With every clip ruled out, the least recent plays.
 
 2. **Reuse without copying.** As a composer, I want to use the same section in several
    cues and edit it in one place (Wwise segments in several playlists; FMOD referenced
    events), so that a fix reaches every use. *(Both)*
-   **Partly.** Elements can be copied and pasted across cues, sharing their audio, but the
-   copies are edited separately.
+   **Supported.** "Paste Linked" (Ctrl+Shift+V) and "Duplicate Linked" (Ctrl+Shift+D) make
+   links: elements, in any cues, sharing their name, type, behavior settings and clips, so
+   an edit to one changes all, as one undo step. Each link keeps its own place, track and
+   length. Linked elements say so on the timeline and in the inspector, which unlinks one.
+   Exports hold plain copies.
 
 3. **A tempo map.** As a composer of metred music, I want to give sections a tempo and
    metre, which may change partway through, so that transitions can wait for the next bar
    or beat. *(Both: Wwise tempo and time signature per segment; FMOD tempo markers)*
-   **Missing.** In both tools the tempo is only a grid for transitions, and FMOD users
-   set a "wrong" tempo to get the transition points they want. Markers (story 17) serve
-   music in free time, and markers placed on the bars serve metred music meanwhile.
+   **Supported.** Tempo markers, added from the ruler's menu, set a tempo (any decimal BPM)
+   and a metre (such as 7/8) from their position to the next; each starts a bar. The ruler
+   numbers the bars and ticks the beats, snapping can go to beats or bars, and changes of
+   cue, stingers and jump regions can wait for the next beat or bar. Markers (story 17)
+   still serve music in free time.
 
 4. **Music calls back the game.** As an integrator, I want events when the music reaches
    a marker, a beat or bar, a loop wrap or the end of a cue, so that gameplay (lights,
    animation, enemy waves) can follow the music. *(Both: Wwise music callbacks; FMOD
    marker and beat callbacks)*
-   **Partly.** `UIEvent::MarkerReached`, `Looped`, `Jumped`, `CueEnded`, `CueChanged`,
-   `VoiceStarted` and `VoiceEnded` report each with its voice and exact position, after the
-   audio block it happens in. Beats and bars wait for a tempo map (story 3).
+   **Supported.** `UIEvent::MarkerReached`, `Beat` (with its bar and beat numbers),
+   `Looped`, `Jumped`, `CueEnded`, `CueChanged`, `VoiceStarted` and `VoiceEnded` report each
+   with its voice and exact position, after the audio block it happens in. The music and
+   beds report beats; stingers do not.
 
 5. **Effects.** As a composer, I want filters, EQ and reverb on tracks, some driven by
    parameters (Celeste's underwater EQ and cave reverb), so that the music reacts to the
    space the player is in. *(Both)*
-   **Missing.** Tracks have volume, pan, mute and solo.
-
-## Supported
+   **Supported.** A track's inspector adds effects in order: low-pass and high-pass
+   filters, a three-band EQ, a delay (up to 2 s) and a reverb. Any setting can follow a
+   parameter between two values, gliding as it moves. Effects ring on through edits.
 
 6. **Named states.** As an integrator, I want to set a named state ("explore", "combat")
    and let the composer decide which cue each state plays and how it moves there (Wwise
@@ -119,8 +121,9 @@ Each stands alone; take them as projects ask for them.
     music when something happens, starting on the next marker, beat or bar, so that
     events are scored without interrupting the music. *(Both: Wwise stingers; FMOD
     event-triggered instruments)*
-    **Supported.** `play_stinger` plays a cue over the music at once or at the music's next
-    marker (of a name, if set), as the cue's stinger settings say.
+    **Supported.** `play_stinger` plays a cue over the music at once, at the music's next
+    marker (of a name, if set), or on its next beat or bar, as the cue's stinger settings
+    say.
 
 14. **Stinger variations and spacing.** As a composer, I want a stinger to choose among
     variations and not to play again within a set time, so that frequent events do not
@@ -154,9 +157,9 @@ Each stands alone; take them as projects ask for them.
     next allowed point (immediately, the next marker, the next bar or beat, the end of the
     loop, the end of the cue), so that switches land musically. *(Both: Wwise transition
     sync; FMOD quantization)*
-    **Supported.** A cue leaves at once, at the next marker (of a name, if set), at the end
-    of its loop or at its end, fading to silence exactly there. The next bar or beat is the
-    next marker placed on one.
+    **Supported.** A cue leaves at once, at the next marker (of a name, if set), on the next
+    beat or bar of its tempo map, at the end of its loop or at its end, fading to silence
+    exactly there.
 
 19. **Choose where the new music starts.** As a composer, I want a transition to enter the
     new cue at its start, at a named marker, or at the time the old cue had reached (for
@@ -169,8 +172,9 @@ Each stands alone; take them as projects ask for them.
     parameter condition holds, at the next allowed point (FMOD transition markers and
     regions with quantization, as Hades II does between boss phases), so that one cue can
     hold a piece's whole form. *(FMOD)*
-    **Supported.** A jump region jumps, while its parameter condition holds, at its end
-    or at the next marker inside it (of a name, if set), to a marker.
+    **Supported.** A jump region jumps, while its parameter condition holds, at its end,
+    at the next marker inside it (of a name, if set) or on its next beat or bar, to a
+    marker.
 
 21. **Loops that hold only while the game says so.** As a composer, I want several loop
     regions in one cue, each active only while a parameter has certain values (FMOD loop
@@ -230,7 +234,7 @@ Each stands alone; take them as projects ask for them.
     the same every time. *(Both: Wwise playlist containers and random/sequence step tracks;
     FMOD multi instruments)*
     **Supported.** Sequential, Round Robin and Random elements; Random never plays the same
-    clip twice in a row.
+    clip twice in a row, and can do more (story 1).
 
 30. **Rules by pass, chance and position.** As a composer, I want material that plays every
     few passes, with some probability, or only in part of a section, so that a loop gains

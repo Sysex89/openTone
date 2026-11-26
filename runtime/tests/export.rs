@@ -66,12 +66,16 @@ fn project(dir: &Path, rate: u32) -> Project {
                 name: "Music".into(),
                 load_priority: file_format::LoadPriority::Essential,
                 cues: vec![ProjectCue {
+                    tempo: Vec::new(),
                     name: "Theme".into(),
                     layers: vec![
                         ProjectLayer {
+                            effects: Vec::new(),
                             name: Some("Low".into()),
                             volume: Some(0.5),
                             elements: vec![ProjectElement {
+                                random: None,
+                                link: None,
                                 name: "Late".into(),
                                 behavior: ElementPlaybackMode::Sequential,
                                 start_time_samples: second,
@@ -81,7 +85,10 @@ fn project(dir: &Path, rate: u32) -> Project {
                             ..Default::default()
                         },
                         ProjectLayer {
+                            effects: Vec::new(),
                             elements: vec![ProjectElement {
+                                random: None,
+                                link: None,
                                 name: "Choice".into(),
                                 behavior: ElementPlaybackMode::Conditional(ConditionalSpec {
                                     strategy: ConditionStrategy::FirstMatch,

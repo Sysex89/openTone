@@ -1,5 +1,5 @@
 use crate::element::Element;
-use crate::layer::VolumeCurve;
+use crate::layer::{Effect, VolumeCurve};
 
 /// Unique identifier for a layer
 pub type LayerId = u64;
@@ -18,6 +18,8 @@ pub struct Layer {
     pub solo: bool,
     /// An engine parameter the volume follows, and how (on top of `volume`).
     pub volume_curve: Option<VolumeCurve>,
+    /// Effects, in the order the sound goes through them.
+    pub effects: Vec<Effect>,
 }
 
 impl Layer {
@@ -32,6 +34,7 @@ impl Layer {
             mute: false,
             solo: false,
             volume_curve: None,
+            effects: Vec::new(),
         }
     }
 
@@ -100,6 +103,7 @@ pub struct LayerInfo {
     pub mute: bool,
     pub solo: bool,
     pub volume_curve: Option<VolumeCurve>,
+    pub effects: Vec<Effect>,
 }
 
 impl From<&Layer> for LayerInfo {
@@ -113,6 +117,7 @@ impl From<&Layer> for LayerInfo {
             mute: layer.mute,
             solo: layer.solo,
             volume_curve: layer.volume_curve.clone(),
+            effects: layer.effects.clone(),
         }
     }
 }

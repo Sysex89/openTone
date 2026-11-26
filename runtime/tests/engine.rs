@@ -464,6 +464,7 @@ fn duplicating_an_element_copies_its_clips_after_it() {
         cue_id: 0,
         element_id: 0,
         offset_samples: None,
+        linked: false,
     });
     let session = rig.last_session().unwrap();
     let elements = &session.banks[0].cue_infos[0].layers[0].elements;
@@ -488,6 +489,7 @@ fn duplicating_an_element_copies_its_clips_after_it() {
         cue_id: 0,
         element_id: 0,
         offset_samples: Some(5000),
+        linked: false,
     });
     let session = rig.last_session().unwrap();
     let elements = &session.banks[0].cue_infos[0].layers[0].elements;
@@ -3076,4 +3078,351 @@ fn ducking_dips_the_music_but_not_stingers() {
     let out = left(&rig.block());
     assert!((out[10] - 0.75).abs() < 1e-4, "back up: {}", out[10]);
     assert!(!rig.handle.is_ducked());
+}
+
+/// Add a tempo marker to cue `cue_id` of bank 0.
+fn tempo(rig: &mut Rig, cue_id: u64, position: u64, bpm: f64, beats_per_bar: u32) {
+    rig.send(EngineMessage::AddTempoMarker {
+        bank_id: 0,
+        cue_id,
+        position,
+        bpm,
+        beats_per_bar,
+        beat_unit: 4,
+    });
+}
+
+#[test]
+fn a_remembering_shuffled_stinger_plays_every_variation_before_any_again() {
+    let mut rig = Rig::new().with_element(ElementType::Sequential, 0, 10 * SR as u64);
+    rig.add_clip(0, dc_clip(1, 10 * SR as usize, 0.5));
+    let hit = add_cue(&mut rig, "Hit", dc_clip(1, 100, 0.1), 100);
+    rig.send(EngineMessage::SetElementTypeInCue {
+        bank_id: 0,
+        cue_id: hit,
+        element_id: 0,
+        element_type: ElementType::Random,
+    });
+    for level in [0.2, 0.3, 0.4] {
+        rig.send(EngineMessage::AddClip {
+            bank_id: 0,
+            cue_id: hit,
+            element_id: 0,
+            clip: dc_clip(1, 100, level),
+        });
+    }
+    rig.send(EngineMessage::SetElementBehaviorParams {
+        bank_id: 0,
+        cue_id: hit,
+        element_id: 0,
+        params: Some(serde_json::json!({ "shuffle": true, "remember": true })),
+    });
+    rig.block();
+    rig.send(EngineMessage::Play);
+    let mut levels = Vec::new();
+    for _ in 0..12 {
+        rig.handle.play_stinger(0, hit);
+        let out = left(&rig.block());
+        levels.push(((out[50] - 0.5) * 10.0).round() as i32);
+        rig.block();
+    }
+    for round in levels.chunks(4) {
+        let mut sorted = round.to_vec();
+        sorted.sort();
+        assert_eq!(sorted, [1, 2, 3, 4], "each stinger a new voice: {levels:?}");
+    }
+}
+
+#[test]
+fn linked_elements_share_their_contents_until_unlinked() {
+    let mut rig = Rig::new().with_element(ElementType::Sequential, 0, 1000);
+    rig.add_clip(0, dc_clip(1, 1000, 0.25));
+    rig.frame();
+    rig.send(EngineMessage::DuplicateElementInCue {
+        bank_id: 0,
+        cue_id: 0,
+        element_id: 0,
+        offset_samples: Some(5000),
+        linked: true,
+    });
+    rig.frame();
+    let elements = |rig: &mut Rig| {
+        rig.last_session().unwrap().banks[0].cue_infos[0].layers[0]
+            .elements
+            .clone()
+    };
+    let both = elements(&mut rig);
+    assert_eq!(both.len(), 2);
+    assert!(both[0].link.is_some() && both[0].link == both[1].link);
+    assert_eq!(both[1].name, both[0].name, "a link keeps the name");
+    assert_eq!(both[1].start_time_samples, 5000, "but has its own place");
+
+    // A clip added to one appears in the other, with its own ID.
+    rig.add_clip(0, dc_clip(1, 500, 0.5));
+    rig.frame();
+    let after = elements(&mut rig);
+    assert_eq!(after[1].clips.len(), 2);
+    assert_ne!(after[1].clips[1].id, after[0].clips[1].id);
+    // A gain set on the copy's clip reaches the original's.
+    rig.send(EngineMessage::SetClipGain {
+        clip_id: after[1].clips[0].id,
+        gain_db: -6.0,
+    });
+    rig.frame();
+    let after = elements(&mut rig);
+    assert_eq!(after[0].clips[0].gain_db, -6.0);
+    rig.send(EngineMessage::Play);
+    let out = left(&rig.render(6000));
+    assert_eq!(out[100], out[5100], "both play the same");
+
+    // One undo takes the edit back from both.
+    rig.send(EngineMessage::Undo);
+    let undone = elements(&mut rig);
+    assert_eq!(undone[0].clips[0].gain_db, 0.0);
+    assert_eq!(undone[1].clips[0].gain_db, 0.0);
+    rig.frame();
+
+    // Unlinked, edits stay where they are made; the lone survivor drops its link.
+    rig.send(EngineMessage::UnlinkElement {
+        bank_id: 0,
+        cue_id: 0,
+        element_id: 1,
+    });
+    rig.frame();
+    rig.add_clip(0, dc_clip(1, 200, 0.5));
+    rig.frame();
+    let apart = elements(&mut rig);
+    assert_eq!((apart[0].clips.len(), apart[1].clips.len()), (3, 2));
+    assert_eq!((apart[0].link, apart[1].link), (None, None));
+}
+
+#[test]
+fn a_change_of_cue_on_the_next_bar_lands_on_the_bar_line() {
+    let mut rig = two_cue_rig(0);
+    // 1440 BPM: a beat every 2000 frames, a bar of four every 8000.
+    tempo(&mut rig, 0, 0, 1440.0, 4);
+    transition(
+        &mut rig,
+        0,
+        runtime::ExitAt::NextBar,
+        runtime::EnterAt::Start,
+    );
+    rig.send(EngineMessage::Play);
+    rig.block(); // frames 0 to 512
+    rig.handle.transition_to(0, 1);
+    let out = play_frames(&mut rig, 9000 - 512);
+    let at = |frame: usize| out[frame - 512];
+    assert_eq!(at(7999), 0.5, "the old cue plays to the bar line");
+    assert_eq!(frame_of(at(8000)), 0, "the new cue starts on it");
+
+    // On the next beat instead: from frame 9000, the beat at 10000.
+    let mut rig = two_cue_rig(0);
+    tempo(&mut rig, 0, 0, 1440.0, 4);
+    transition(
+        &mut rig,
+        0,
+        runtime::ExitAt::NextBeat,
+        runtime::EnterAt::Start,
+    );
+    rig.send(EngineMessage::Play);
+    play_frames(&mut rig, 2560);
+    rig.handle.transition_to(0, 1);
+    let out = play_frames(&mut rig, 5000 - 2560);
+    assert_eq!(out[3999 - 2560], 0.5);
+    assert_eq!(frame_of(out[4000 - 2560]), 0, "on the beat at 4000");
+}
+
+#[test]
+fn a_stinger_on_the_next_beat_starts_on_the_beat() {
+    let mut rig = two_cue_rig(0);
+    tempo(&mut rig, 0, 1000, 1440.0, 4);
+    let hit = add_cue(&mut rig, "Hit", dc_clip(1, 500, 0.25), 500);
+    rig.send(EngineMessage::SetCueStinger {
+        bank_id: 0,
+        cue_id: hit,
+        stinger: runtime::StingerSettings {
+            at: runtime::StingerAt::NextBeat,
+            not_within_ms: 0,
+        },
+    });
+    rig.send(EngineMessage::Play);
+    rig.block(); // frames 0 to 512
+    rig.handle.play_stinger(0, hit);
+    let out = play_frames(&mut rig, 1600 - 512);
+    assert_eq!(out[999 - 512], 0.5, "it waits for the beat");
+    assert_eq!(out[1000 - 512], 0.75, "the first beat, at the tempo marker");
+}
+
+#[test]
+fn beats_are_reported_with_their_bar_and_beat() {
+    let mut rig = Rig::new().with_element(ElementType::Sequential, 0, SR as u64);
+    rig.add_clip(0, dc_clip(1, SR as usize, 0.5));
+    // 3/4 at 1440 BPM from frame 1000: beats every 2000.
+    tempo(&mut rig, 0, 1000, 1440.0, 3);
+    rig.block();
+    rig.events.clear();
+    rig.send(EngineMessage::Play);
+    play_frames(&mut rig, 8000);
+    let beats = events_of(&rig, |e| match e {
+        UIEvent::Beat {
+            voice: runtime::MAIN_VOICE,
+            bar,
+            beat,
+            position,
+            ..
+        } => Some((*bar, *beat, *position)),
+        _ => None,
+    });
+    assert_eq!(
+        beats,
+        [(1, 1, 1000), (1, 2, 3000), (1, 3, 5000), (2, 1, 7000)]
+    );
+}
+
+#[test]
+fn a_jump_region_can_jump_on_its_next_bar() {
+    let mut rig = Rig::new().with_element(ElementType::Sequential, 0, SR as u64);
+    rig.add_clip(0, ramp_clip(SR as usize));
+    tempo(&mut rig, 0, 0, 1440.0, 4); // bars every 8000
+    rig.send(EngineMessage::AddJump {
+        bank_id: 0,
+        cue_id: 0,
+        start: 1000,
+        end: 9500,
+    });
+    let mut jump = rig
+        .handle
+        .session()
+        .get_bank(0)
+        .unwrap()
+        .get_cue(0)
+        .unwrap()
+        .jumps[0]
+        .clone();
+    jump.at = runtime::JumpAt::NextBar;
+    rig.send(EngineMessage::SetJump {
+        bank_id: 0,
+        cue_id: 0,
+        jump,
+    });
+    rig.send(EngineMessage::Play);
+    let out = play_frames(&mut rig, 15_000);
+    let frames: Vec<i64> = out.iter().map(|&s| frame_of(s)).collect();
+    let expected: Vec<i64> = (0..8000).chain(1000..8000).collect();
+    assert_eq!(
+        frames, expected,
+        "back to the region's start from the bar line"
+    );
+}
+
+/// A sine of `hz` lasting `frames`.
+fn sine_clip(hz: f32, frames: usize) -> Clip {
+    let wave = (0..frames)
+        .map(|i| (2.0 * std::f32::consts::PI * hz * i as f32 / SR as f32).sin() * 0.5)
+        .collect();
+    Clip::new(audio(vec![wave]), 0)
+}
+
+fn rms(buf: &[f32]) -> f32 {
+    (buf.iter().map(|s| s * s).sum::<f32>() / buf.len().max(1) as f32).sqrt()
+}
+
+fn set_effects(rig: &mut Rig, effects: Vec<runtime::Effect>) {
+    rig.send(EngineMessage::SetLayerEffects {
+        bank_id: 0,
+        cue_id: 0,
+        layer_id: 0,
+        effects,
+    });
+}
+
+#[test]
+fn a_low_pass_cuts_highs_and_can_follow_a_parameter() {
+    let mut rig = Rig::new().with_element(ElementType::Sequential, 0, 4 * SR as u64);
+    rig.add_clip(0, sine_clip(5000.0, 4 * SR as usize));
+    rig.send(EngineMessage::Play);
+    let dry = rms(&play_frames(&mut rig, 9600)[4800..]);
+    let mut low_pass = runtime::Effect::new(runtime::EffectKind::LowPass {
+        cutoff_hz: 200.0,
+        q: 0.707,
+    });
+    set_effects(&mut rig, vec![low_pass.clone()]);
+    let wet = rms(&play_frames(&mut rig, 9600)[4800..]);
+    let db = 20.0 * (wet / dry).log10();
+    assert!(
+        db < -40.0,
+        "a 5 kHz sine through a 200 Hz low-pass: {db} dB"
+    );
+
+    // Following a parameter, the filter opens as it rises.
+    low_pass.follow.push(runtime::Follow {
+        setting: "cutoff_hz".into(),
+        parameter: "open".into(),
+        points: vec![(0.0, 200.0), (1.0, 20_000.0)],
+    });
+    set_effects(&mut rig, vec![low_pass]);
+    rig.handle.set_parameter("open", 1.0);
+    let open = rms(&play_frames(&mut rig, 9600)[4800..]);
+    let db = 20.0 * (open / dry).log10();
+    assert!(db > -1.0, "opened to 20 kHz: {db} dB");
+}
+
+#[test]
+fn a_delay_echoes_after_its_time() {
+    let mut rig = Rig::new().with_element(ElementType::Sequential, 0, SR as u64);
+    let mut impulse = vec![0.0; 100];
+    impulse[0] = 1.0;
+    rig.add_clip(0, Clip::new(audio(vec![impulse]), 0));
+    set_effects(
+        &mut rig,
+        vec![runtime::Effect::new(runtime::EffectKind::Delay {
+            time_ms: 100.0,
+            feedback: 0.5,
+            mix: 0.5,
+        })],
+    );
+    rig.block();
+    rig.send(EngineMessage::Play);
+    let out = play_frames(&mut rig, 12_000);
+    assert_eq!(out[0], 0.5, "the dry impulse, at half");
+    assert!((out[4800] - 0.5).abs() < 1e-6, "the echo after 100 ms");
+    assert!(
+        (out[9600] - 0.25).abs() < 1e-6,
+        "and again, fed back by half"
+    );
+    assert!(out[1..4800].iter().all(|&s| s == 0.0));
+}
+
+#[test]
+fn a_reverb_tail_outlasts_its_clip_and_an_edit() {
+    let mut rig = Rig::new().with_element(ElementType::Sequential, 0, SR as u64);
+    rig.add_clip(0, sine_clip(440.0, 2400));
+    set_effects(
+        &mut rig,
+        vec![runtime::Effect::new(runtime::EffectKind::Reverb {
+            size: 0.8,
+            damping: 0.3,
+            mix: 0.5,
+        })],
+    );
+    rig.block();
+    rig.send(EngineMessage::Play);
+    let out = play_frames(&mut rig, 12_288);
+    let before = rms(&out[11_776..]);
+    assert!(
+        before > 1e-3,
+        "still ringing 200 ms after the clip: {before}"
+    );
+    // An edit to the cue rebuilds its graph; the tail rings on through it.
+    rig.send(EngineMessage::AddMarker {
+        bank_id: 0,
+        cue_id: 0,
+        name: "m".into(),
+        position: 40_000,
+    });
+    let after = rms(&play_frames(&mut rig, 512));
+    assert!(
+        after > before * 0.5,
+        "the tail carries on through the edit: {before} then {after}"
+    );
 }

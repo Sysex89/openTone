@@ -36,7 +36,68 @@ pub enum JumpAt {
     /// At the region's end.
     End,
     /// At the next marker inside the region (of this name, if given).
-    NextMarker { named: Option<String> },
+    NextMarker {
+        named: Option<String>,
+    },
+    /// At the next beat, or bar line, inside the region (see [`TempoMarker`]).
+    NextBeat,
+    NextBar,
+}
+
+/// From its position on, the cue's beats fall evenly at this tempo and are grouped in bars of
+/// this metre, until the next tempo marker. A tempo marker starts a bar.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TempoMarker {
+    pub id: u64,
+    pub position: u64,
+    /// Beats (of `beat_unit`) a minute; any positive number.
+    pub bpm: f64,
+    /// The metre: beats in a bar, and which note value a beat is (4: crotchets, 8: quavers).
+    pub beats_per_bar: u32,
+    pub beat_unit: u32,
+}
+
+/// A beat of a cue's tempo map.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Beat {
+    pub position: u64,
+    /// Bars count from 1 across the whole cue, beats from 1 within the bar.
+    pub bar: u32,
+    pub beat: u32,
+}
+
+/// The beats the tempo markers `tempo` (any order) lay out before position `end`, at
+/// `sample_rate`: none before the first marker.
+pub fn beats(tempo: &[TempoMarker], sample_rate: u32, end: u64) -> Vec<Beat> {
+    let mut markers: Vec<&TempoMarker> = tempo.iter().filter(|t| t.bpm > 0.0).collect();
+    markers.sort_by_key(|t| t.position);
+    let mut beats = Vec::new();
+    let mut bar = 0u32;
+    for (i, marker) in markers.iter().enumerate() {
+        let until = markers
+            .get(i + 1)
+            .map_or(end, |next| next.position.min(end));
+        let length = 60.0 * sample_rate as f64 / marker.bpm;
+        let per_bar = marker.beats_per_bar.max(1);
+        let mut k = 0u64;
+        loop {
+            let position = marker.position + (k as f64 * length).round() as u64;
+            if position >= until {
+                break;
+            }
+            let beat = (k % per_bar as u64) as u32 + 1;
+            if beat == 1 {
+                bar += 1;
+            }
+            beats.push(Beat {
+                position,
+                bar,
+                beat,
+            });
+            k += 1;
+        }
+    }
+    beats
 }
 
 /// Where a jump lands.
@@ -85,7 +146,12 @@ pub enum ExitAt {
     Now,
     /// At the next marker the playhead reaches (of this name, if given); at once if there
     /// is none.
-    NextMarker { named: Option<String> },
+    NextMarker {
+        named: Option<String>,
+    },
+    /// At the next beat, or bar line (see [`TempoMarker`]); at once if there is none.
+    NextBeat,
+    NextBar,
     /// At the end of the loop if the cue loops, else at the cue's end.
     LoopEnd,
     /// At the cue's end (if it loops past it, at the end of the loop).
@@ -132,7 +198,12 @@ pub enum StingerAt {
     #[default]
     Now,
     /// At the music's next marker (of this name, if given).
-    NextMarker { named: Option<String> },
+    NextMarker {
+        named: Option<String>,
+    },
+    /// At the music's next beat, or bar line.
+    NextBeat,
+    NextBar,
 }
 
 /// How a cue plays as a stinger.
@@ -194,6 +265,8 @@ impl From<&file::ExitAt> for ExitAt {
             file::ExitAt::NextMarker { named } => ExitAt::NextMarker {
                 named: named.clone(),
             },
+            file::ExitAt::NextBeat => ExitAt::NextBeat,
+            file::ExitAt::NextBar => ExitAt::NextBar,
             file::ExitAt::LoopEnd => ExitAt::LoopEnd,
             file::ExitAt::CueEnd => ExitAt::CueEnd,
         }
@@ -207,6 +280,8 @@ impl From<&ExitAt> for file::ExitAt {
             ExitAt::NextMarker { named } => file::ExitAt::NextMarker {
                 named: named.clone(),
             },
+            ExitAt::NextBeat => file::ExitAt::NextBeat,
+            ExitAt::NextBar => file::ExitAt::NextBar,
             ExitAt::LoopEnd => file::ExitAt::LoopEnd,
             ExitAt::CueEnd => file::ExitAt::CueEnd,
         }
@@ -250,6 +325,8 @@ impl Jump {
                 file::JumpAt::NextMarker { named } => JumpAt::NextMarker {
                     named: named.clone(),
                 },
+                file::JumpAt::NextBeat => JumpAt::NextBeat,
+                file::JumpAt::NextBar => JumpAt::NextBar,
             },
             to: match &jump.to {
                 file::JumpTo::Start => JumpTo::Start,
@@ -272,6 +349,8 @@ impl Jump {
                 JumpAt::NextMarker { named } => file::JumpAt::NextMarker {
                     named: named.clone(),
                 },
+                JumpAt::NextBeat => file::JumpAt::NextBeat,
+                JumpAt::NextBar => file::JumpAt::NextBar,
             },
             to: match &self.to {
                 JumpTo::Start => file::JumpTo::Start,
@@ -378,6 +457,8 @@ impl From<&file::CueStinger> for StingerSettings {
                 file::StingerAt::NextMarker { named } => StingerAt::NextMarker {
                     named: named.clone(),
                 },
+                file::StingerAt::NextBeat => StingerAt::NextBeat,
+                file::StingerAt::NextBar => StingerAt::NextBar,
             },
             not_within_ms: stinger.not_within_ms,
         }
@@ -392,6 +473,8 @@ impl From<&StingerSettings> for file::CueStinger {
                 StingerAt::NextMarker { named } => file::StingerAt::NextMarker {
                     named: named.clone(),
                 },
+                StingerAt::NextBeat => file::StingerAt::NextBeat,
+                StingerAt::NextBar => file::StingerAt::NextBar,
             },
             not_within_ms: stinger.not_within_ms,
         }
@@ -422,6 +505,32 @@ impl Marker {
         file::CueMarker {
             name: self.name.clone(),
             position: self.position,
+        }
+    }
+}
+
+impl TempoMarker {
+    pub fn to_file(&self) -> file::CueTempo {
+        file::CueTempo {
+            position: self.position,
+            bpm: self.bpm,
+            beats_per_bar: self.beats_per_bar,
+            beat_unit: self.beat_unit,
+        }
+    }
+
+    /// A tempo marker from a file, with ID `id`, its position passed through `scale`.
+    pub fn from_file(id: u64, tempo: &file::CueTempo, scale: impl Fn(u64) -> u64) -> Self {
+        Self {
+            id,
+            position: scale(tempo.position),
+            bpm: if tempo.bpm.is_finite() && tempo.bpm > 0.0 {
+                tempo.bpm
+            } else {
+                120.0
+            },
+            beats_per_bar: tempo.beats_per_bar.max(1),
+            beat_unit: tempo.beat_unit.max(1),
         }
     }
 }

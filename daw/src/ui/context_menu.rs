@@ -3,7 +3,6 @@
 
 use crate::handlers::commands::{self, LoopEnd};
 use crate::ui::icons::Icon;
-use crate::utils::coordinates::snap_samples;
 use crate::{
     AudioEngineHandle, ElementType,
     state::{ContextMenuState, DawState, MenuTarget},
@@ -54,6 +53,17 @@ impl ContextMenu {
                                 }
                             })
                         }
+                        MenuTarget::Tempo { tempo_id } => mark_menu(
+                            state,
+                            engine,
+                            ui,
+                            "Delete Tempo Marker",
+                            |bank_id, cue_id| EngineMessage::DeleteTempoMarker {
+                                bank_id,
+                                cue_id,
+                                tempo_id,
+                            },
+                        ),
                         MenuTarget::Jump { jump_id } => mark_menu(
                             state,
                             engine,
@@ -116,8 +126,27 @@ fn track_menu(
         .on_hover_text("The copied elements, the earliest here, or later if others are in the way")
         .on_disabled_hover_text("Copy or cut elements first");
     if paste.clicked() {
-        let at = snap_samples(time as i64, state.snap_interval_samples, state.snap_enabled) as u64;
-        commands::paste(state, engine, Some(index), at);
+        let at = state.snapper().snap(time as i64) as u64;
+        commands::paste(state, engine, Some(index), at, false);
+        return true;
+    }
+    let linked_keys = ui.ctx().format_shortcut(&egui::KeyboardShortcut::new(
+        egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+        egui::Key::V,
+    ));
+    let paste_linked = ui
+        .add_enabled(
+            !state.clipboard.is_empty(),
+            egui::Button::new("Paste Linked Here").shortcut_text(linked_keys),
+        )
+        .on_hover_text(
+            "Links of the copied elements: they share their clips and settings, \
+             each keeping its own place",
+        )
+        .on_disabled_hover_text("Copy elements first");
+    if paste_linked.clicked() {
+        let at = state.snapper().snap(time as i64) as u64;
+        commands::paste(state, engine, Some(index), at, true);
         return true;
     }
     ui.separator();
@@ -208,7 +237,19 @@ fn element_menu(
     })
     .shortcut_text(duplicate_shortcut);
     if ui.add(duplicate).clicked() {
-        commands::duplicate_selection(state, engine);
+        commands::duplicate_selection(state, engine, false);
+        return true;
+    }
+    let linked_keys = ui.ctx().format_shortcut(&egui::KeyboardShortcut::new(
+        egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+        egui::Key::D,
+    ));
+    if ui
+        .add(egui::Button::new("Duplicate Linked").shortcut_text(linked_keys))
+        .on_hover_text("Copies sharing their clips and settings with the originals")
+        .clicked()
+    {
+        commands::duplicate_selection(state, engine, true);
         return true;
     }
     let shortcut = |key| {
@@ -248,7 +289,8 @@ fn element_menu(
         commands::delete_selection(state, engine);
         return true;
     }
-    let can_quantize = state.snap_enabled && state.snap_interval_samples > 0;
+    let can_quantize = state.snap_enabled
+        && (state.snap_interval_samples > 0 || state.snap_to != crate::state::SnapTo::Grid);
     if ui
         .add_enabled(can_quantize, egui::Button::new("Quantize to Grid"))
         .on_disabled_hover_text("Turn Snap on to quantize")
@@ -364,6 +406,17 @@ fn ruler_menu(
         commands::add_jump(state, engine, time);
         return true;
     }
+    if ui
+        .button("Add Tempo Marker Here")
+        .on_hover_text(
+            "From here on, beats and bars at a tempo and metre: for snapping, for changes of \
+             cue on the next beat or bar, and for beat events to the game",
+        )
+        .clicked()
+    {
+        commands::add_tempo_marker(state, engine, time);
+        return true;
+    }
     false
 }
 
@@ -388,7 +441,7 @@ fn mark_menu(
 /// Snap the selected elements' starts, and their clips' offsets (or the selected clip's), to
 /// the grid.
 fn quantize_selection(state: &mut DawState, engine: &mut AudioEngineHandle) {
-    let interval = state.snap_interval_samples;
+    let snapper = state.snapper();
     let (Some(bank_id), Some(cue_id)) = (state.current_bank_id, state.current_cue_id) else {
         return;
     };
@@ -396,7 +449,7 @@ fn quantize_selection(state: &mut DawState, engine: &mut AudioEngineHandle) {
     let Some(cue) = state.current_cue() else {
         return;
     };
-    let snap = |t: u64| snap_samples(t as i64, interval, true) as u64;
+    let snap = |t: u64| snapper.snap_always(t as i64) as u64;
     for layer in &cue.layers {
         for element in &layer.elements {
             let element_selected = selected.contains(&element.id);

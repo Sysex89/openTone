@@ -251,6 +251,66 @@ pub struct Element {
     pub behavior_params: Option<Value>,
     compiled_conditional: Option<CompiledConditional>,
     crossfade_curve: CrossfadeCurve,
+    random: RandomSettings,
+    /// Elements sharing a link ID share their contents (name, type, behavior, clips): an
+    /// edit to one is copied to the others. Each keeps its own place and length.
+    pub link: Option<u64>,
+}
+
+/// How a Random element chooses its clips.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RandomSettings {
+    /// Every clip plays once before any repeats.
+    pub shuffle: bool,
+    /// Not one of the last this many played (1 to 8; 1: never the same twice running).
+    pub avoid_last: u8,
+    /// Each clip's chance relative to the others, by clip index (missing: 1).
+    pub weights: Vec<f32>,
+    /// Whether what it played carries on across plays of its cue.
+    pub remember: bool,
+}
+
+impl Default for RandomSettings {
+    fn default() -> Self {
+        Self {
+            shuffle: false,
+            avoid_last: 1,
+            weights: Vec::new(),
+            remember: false,
+        }
+    }
+}
+
+impl RandomSettings {
+    /// The settings in behavior parameter JSON (see `file_format::behavior::random_params`).
+    pub fn from_params(params: Option<&Value>) -> Self {
+        let defaults = Self::default();
+        let Some(p) = params else {
+            return defaults;
+        };
+        Self {
+            shuffle: p.get("shuffle").and_then(Value::as_bool).unwrap_or(false),
+            avoid_last: p
+                .get("avoid_last")
+                .and_then(Value::as_u64)
+                .map_or(defaults.avoid_last, |n| n.clamp(1, 8) as u8),
+            weights: p
+                .get("weights")
+                .and_then(Value::as_array)
+                .map(|w| {
+                    w.iter()
+                        .map(|v| v.as_f64().unwrap_or(1.0).max(0.0) as f32)
+                        .collect()
+                })
+                .unwrap_or_default(),
+            remember: p.get("remember").and_then(Value::as_bool).unwrap_or(false),
+        }
+    }
+
+    /// Clip `index`'s weight.
+    pub fn weight(&self, index: usize) -> f32 {
+        self.weights.get(index).copied().unwrap_or(1.0)
+    }
 }
 
 impl Element {
@@ -274,6 +334,8 @@ impl Element {
             behavior_params: None,
             compiled_conditional: None,
             crossfade_curve: CrossfadeCurve::default(),
+            random: RandomSettings::default(),
+            link: None,
         }
     }
 
@@ -283,6 +345,7 @@ impl Element {
             .as_ref()
             .filter(|p| p.get("rules").is_some())
             .map(CompiledConditional::from_params);
+        self.random = RandomSettings::from_params(params.as_ref());
         self.crossfade_curve = CrossfadeCurve::from_name(
             params
                 .as_ref()
@@ -296,6 +359,11 @@ impl Element {
     /// Compiled conditional rules, if the behavior parameters have any.
     pub fn conditional(&self) -> Option<&CompiledConditional> {
         self.compiled_conditional.as_ref()
+    }
+
+    /// How it chooses when the element is Random.
+    pub fn random(&self) -> &RandomSettings {
+        &self.random
     }
 
     /// Curve used when the element is a Crossfade.
@@ -392,6 +460,8 @@ pub struct ElementInfo {
     pub duration_samples: u64,
     /// Behavior parameters in export JSON form (see `Element::behavior_params`)
     pub behavior_params: Option<Value>,
+    /// Elements with the same link share their contents (see [`Element::link`]).
+    pub link: Option<u64>,
 }
 
 impl From<&Clip> for ClipInfo {
@@ -425,6 +495,7 @@ impl From<&Element> for ElementInfo {
             start_time_samples: element.start_time_samples,
             duration_samples: element.duration_samples,
             behavior_params: element.behavior_params.clone(),
+            link: element.link,
         }
     }
 }

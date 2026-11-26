@@ -1,5 +1,5 @@
 use crate::{
-    behavior::{behavior_params, rescale_params},
+    behavior::{behavior_params, random_params, rescale_params},
     diagnostics::ExportDiagnostic,
     export::model::{
         RuntimeAssetRef, RuntimeBank, RuntimeClip, RuntimeCue, RuntimeCueRule, RuntimeElement,
@@ -7,7 +7,7 @@ use crate::{
         RuntimeVolumeCurve,
     },
     keys::{AssetKey, ClipKey, CueKey, ElementKey, hash_str},
-    project::model::{CueJump, CueMarker, ElementPlaybackMode, Project},
+    project::model::{CueJump, CueMarker, CueTempo, ElementPlaybackMode, Project},
     version::CURRENT_EXPORT_VERSION,
 };
 use anyhow::{Result, anyhow};
@@ -120,6 +120,14 @@ pub fn build_export(project: &Project, opts: &ExportOptions) -> Result<ExportArt
                     .map(|m| CueMarker {
                         position: rescale(m.position, rates),
                         ..m.clone()
+                    })
+                    .collect(),
+                tempo: cue
+                    .tempo
+                    .iter()
+                    .map(|t| CueTempo {
+                        position: rescale(t.position, rates),
+                        ..t.clone()
                     })
                     .collect(),
                 jumps: cue
@@ -298,6 +306,9 @@ fn build_layers_for_cue(
                 ));
             }
             let (behavior, mut params) = map_behavior(&element.behavior, &mut diags);
+            if matches!(element.behavior, ElementPlaybackMode::Random) {
+                params = element.random.as_ref().and_then(random_params);
+            }
             if let Some(params) = &mut params {
                 rescale_params(params, rates.0, rates.1);
             }
@@ -322,6 +333,7 @@ fn build_layers_for_cue(
                 parameter: c.parameter.clone(),
                 points: c.points_db().collect(),
             }),
+            effects: layer.effects.clone(),
         });
     }
     (layers_out, cue_max_len, diags)

@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 use crate::assets::AudioData;
 use crate::element::CrossfadeCurve;
-use crate::graph::{CueGraph, ElementActivity, gain_smoothing};
+use crate::graph::{CueGraph, ElementActivity, RandomHistory, gain_smoothing};
 use crate::voice::{MAIN_VOICE, Plan, Role, Step, StingerPlan, Voice, VoiceCtx, VoiceId, reaches};
 use crate::{BankId, CueId};
 
@@ -32,6 +32,49 @@ pub const MAX_VOICES: usize = 16;
 
 /// Stingers remembered, to refuse one of the same cue too soon after another.
 const RECENT_STINGERS: usize = 8;
+
+/// Remembered Random histories kept at most.
+const HISTORIES: usize = 64;
+
+/// A remembered history's element: its cue and its ID.
+type HistoryKey = ((BankId, CueId), u64);
+
+/// Histories of Random elements that remember across plays, by cue and element, the oldest
+/// replaced first when full.
+struct Histories {
+    entries: [Option<(HistoryKey, RandomHistory)>; HISTORIES],
+    next: usize,
+}
+
+impl Histories {
+    /// Give a graph newly starting its cue the histories its remembering elements left.
+    fn restore(&self, graph: &mut CueGraph) {
+        let cue = graph.key;
+        for (key, history) in self.entries.iter().flatten() {
+            if key.0 == cue {
+                graph.restore(key.1, *history);
+            }
+        }
+    }
+
+    /// Keep the histories of a graph's remembering elements, for its cue's next play.
+    fn save(&mut self, graph: &CueGraph) {
+        let cue = graph.key;
+        for (element, history) in graph.remembered() {
+            let key = (cue, element);
+            let slot = self
+                .entries
+                .iter()
+                .position(|h| h.is_some_and(|(k, _)| k == key))
+                .unwrap_or_else(|| {
+                    let slot = self.next;
+                    self.next = (self.next + 1) % HISTORIES;
+                    slot
+                });
+            self.entries[slot] = Some((key, history));
+        }
+    }
+}
 
 /// Block size used to pace the engine when no audio device is available.
 const NULL_OUTPUT_BLOCK_FRAMES: usize = 512;
@@ -181,6 +224,14 @@ pub(crate) enum EngineEvent {
     VoiceEnded {
         voice: VoiceId,
     },
+    /// A voice's playhead reached a beat of its cue's tempo map.
+    Beat {
+        voice: VoiceId,
+        cue: (BankId, CueId),
+        bar: u32,
+        beat: u32,
+        position: u64,
+    },
     /// Where a voice other than the music has got to, after a block.
     VoicePlayhead {
         voice: VoiceId,
@@ -222,6 +273,8 @@ pub struct AudioEngine {
     /// A command that would cut the music off (Stop, Pause, ClearGraph, or a graph that
     /// restarts the transport), held while it fades out. Later commands wait behind it.
     after_fade: Option<Command>,
+    /// Histories of Random elements that remember across plays.
+    histories: Histories,
     /// Gain of the music and beds for ducking: where it is now, where it is heading, how far
     /// it moves per frame going down and coming up, and how far down it goes.
     duck_gain: f32,
@@ -263,6 +316,10 @@ impl AudioEngine {
             fade_frames: 0,
             fade_gain: 1.0,
             after_fade: None,
+            histories: Histories {
+                entries: [None; HISTORIES],
+                next: 0,
+            },
             duck_gain: 1.0,
             duck_target: 1.0,
             duck_down_step: 1.0,
@@ -470,7 +527,7 @@ impl AudioEngine {
                                 CrossfadeCurve::Linear,
                             );
                             voice.playing = false;
-                            self.voices[slot] = Some(voice);
+                            self.install(slot, voice);
                         }
                         None => self.retire(graph),
                     }
@@ -490,12 +547,17 @@ impl AudioEngine {
                     self.forget_activity(slot);
                     self.settle_params(slot);
                     graph.reset();
+                    // What the graph it replaces played first, for the new one to carry on.
+                    if let Some(old) = &self.voices[slot] {
+                        self.histories.save(&old.graph);
+                    }
+                    self.histories.restore(&mut graph);
                     let voice = self.voices[slot].as_mut().expect("main voice");
                     voice.playing = false;
                     voice.jumped(0);
                     moved = true;
-                } else if let Some(voice) = &self.voices[slot] {
-                    graph.adopt_state(&voice.graph);
+                } else if let Some(voice) = &mut self.voices[slot] {
+                    graph.adopt_state(&mut voice.graph);
                     if !voice.playing {
                         graph.settle_gains();
                     }
@@ -535,7 +597,7 @@ impl AudioEngine {
                     let mut voice =
                         Voice::new(Some(id), Role::Cue, graph, position, fade_in, curve);
                     self.copy_params(&mut voice);
-                    self.voices[slot] = Some(voice);
+                    self.install(slot, voice);
                     report(
                         &mut self.events,
                         EngineEvent::VoiceStarted {
@@ -640,7 +702,10 @@ impl AudioEngine {
                         if let Some(voice) = self.voices[slot].as_mut() {
                             voice.playing = false;
                             voice.jumped(0);
+                            // Remembering elements carry on from where they were.
+                            self.histories.save(&voice.graph);
                             voice.graph.reset();
+                            self.histories.restore(&mut voice.graph);
                         }
                     } else {
                         self.end_voice(slot);
@@ -761,7 +826,7 @@ impl AudioEngine {
             plan.fade_in_curve,
         );
         self.copy_params(&mut voice);
-        self.voices[slot] = Some(voice);
+        self.install(slot, voice);
         if id == MAIN_VOICE {
             self.fade_gain = 1.0;
         }
@@ -802,7 +867,7 @@ impl AudioEngine {
                 );
                 voice.delay = at;
                 self.copy_params(&mut voice);
-                self.voices[slot] = Some(voice);
+                self.install(slot, voice);
                 self.recent_stingers[self.recent_next] = Some((key, now));
                 self.recent_next = (self.recent_next + 1) % RECENT_STINGERS;
                 report(
@@ -876,8 +941,15 @@ impl AudioEngine {
         }
     }
 
+    /// Put `voice` in `slot`, carrying on its remembering Random elements' histories.
+    fn install(&mut self, slot: usize, mut voice: Voice) {
+        self.histories.restore(&mut voice.graph);
+        self.voices[slot] = Some(voice);
+    }
+
     /// Hand a graph back to the handle to be freed off the audio thread.
     fn retire(&mut self, graph: Box<CueGraph>) {
+        self.histories.save(&graph);
         // The handle never has more things in flight than this queue holds, so this push
         // cannot fail; if it somehow did, freeing here is a glitch, not a leak.
         let _ = self.garbage.try_push(Garbage::Graph(graph));
@@ -1007,7 +1079,7 @@ impl AudioEngine {
                     if let Some(free) = free_slot {
                         let mut voice = voice;
                         self.copy_params(&mut voice);
-                        self.voices[free] = Some(voice);
+                        self.install(free, voice);
                     } else {
                         self.retire(voice.graph);
                     }
@@ -1084,7 +1156,7 @@ impl AudioEngine {
                     Some(slot)
                 });
                 if let Some(free) = free {
-                    self.voices[free] = Some(voice);
+                    self.install(free, voice);
                 }
                 free
             }

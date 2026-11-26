@@ -47,7 +47,7 @@ let export = runtime::load_export("music.otex".as_ref(), &engine.loader())?;
 let cue = export.cue("Level 1", "Theme").or(export.first_cue);
 engine.replace_session(export.session, cue);
 engine.send(runtime::EngineMessage::Play);
-engine.set_parameter("tension", 0.8); // read by conditional rules and volume curves
+engine.set_parameter("tension", 0.8); // read by rules, volume curves and effects
 ```
 
 Parameters the editor defines come with the export: until the game sets one it reads its
@@ -64,10 +64,16 @@ Parameters move the music in two ways:
   parameters only as each pass starts.
 - **Tracks** can have their volume follow a parameter along a curve (layers that fade in as
   intensity rises), on top of the track's own volume.
+- **Track effects** (low-pass and high-pass filters, a three-band EQ, a delay, a reverb)
+  can have any setting follow a parameter: an underwater low-pass, a cave's reverb.
+
+Random elements can shuffle, avoid the last few clips, weight clips and remember their
+choices across plays, as the composer sets them.
 
 To change cue as the composer set it up, call `engine.transition_to(bank_id, cue_id)` (IDs
 from `export.cue`). The playing cue carries on to its exit point (at once, at its next
-marker or next marker of a name, at the end of its loop, or at its end); it may ring on
+marker or next marker of a name, on its next beat or bar, at the end of its loop, or at its
+end); it may ring on
 past it for a tail, fading out as it ends. The new cue enters at its entry (its start, a
 marker, or where the old cue had got to), fading in, and may start early for a pickup so
 that its entry lands on the exit point. A rule the composer set for the pair of cues may
@@ -77,12 +83,13 @@ starts at its entry at once.
 Several pieces can sound at once, each a voice: the music is `runtime::MAIN_VOICE`.
 `engine.play_alongside(bank_id, cue_id)` starts a cue beside it (an ambience bed) and
 returns its voice, for `transition_voice` and `stop_voice`. `engine.play_stinger(bank_id,
-cue_id)` plays a cue once over the music, at once or at the music's next marker as the
-cue's stinger settings say; one asked for too soon after the last of the same cue is
+cue_id)` plays a cue once over the music, at once, at the music's next marker or on its
+next beat or bar, as the cue's stinger settings say; one asked for too soon after the last of the same cue is
 refused (`UIEvent::VoiceEnded` reports it). Up to 16 voices sound at once.
 
 Within a cue, jump regions move the playhead while a parameter condition holds: when it
-reaches the region's end or the next marker inside it, it jumps to the region's start (a
+reaches the region's end, the next marker inside it or its next beat or bar, it jumps to
+the region's start (a
 loop that lets go when the condition does) or to a marker.
 
 A game can name situations instead of cues. The composer sets up state groups ("Music":
@@ -105,9 +112,10 @@ playhead and choices on the cue on show. Nothing comes back to the game. Call
 `poll_events` regularly for the link to send.
 
 `poll_events` reports where the music is, each with its voice and exact timeline position:
-`UIEvent::MarkerReached` (with the marker's name), `Looped`, `Jumped`, `CueEnded`,
-`CueChanged`, `VoiceStarted` and `VoiceEnded`. They arrive after the audio block they happen
-in.
+`UIEvent::MarkerReached` (with the marker's name), `Beat` (with its bar and beat numbers,
+from the cue's tempo map: tempo markers set a tempo and metre from where they are),
+`Looped`, `Jumped`, `CueEnded`, `CueChanged`, `VoiceStarted` and `VoiceEnded`. They arrive
+after the audio block they happen in. The music and beds report beats; stingers do not.
 
 The master volume and the fade time come with the export too (the fade time is how long
 playback takes to fade out when it stops, pauses or switches cue, and to fade in when it

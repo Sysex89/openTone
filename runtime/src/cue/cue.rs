@@ -1,4 +1,6 @@
-use crate::cue::timeline::{CueRule, Enter, EnterAt, Jump, Leave, Marker, StingerSettings};
+use crate::cue::timeline::{
+    Beat, CueRule, Enter, EnterAt, Jump, Leave, Marker, StingerSettings, TempoMarker,
+};
 use crate::layer::Layer;
 
 /// Unique identifier for a cue
@@ -20,6 +22,8 @@ pub struct Cue {
     pub markers: Vec<Marker>,
     /// Regions that loop or jump while a condition holds.
     pub jumps: Vec<Jump>,
+    /// The tempo map: beats and bars from each marker on.
+    pub tempo: Vec<TempoMarker>,
     /// How a change to another cue leaves this one.
     pub leave: Leave,
     /// How a change to this cue enters it.
@@ -35,6 +39,7 @@ pub struct Cue {
     clip_id_counter: u64,
     marker_id_counter: u64,
     jump_id_counter: u64,
+    tempo_id_counter: u64,
 }
 
 impl Cue {
@@ -50,6 +55,7 @@ impl Cue {
             loop_end: 0,
             markers: Vec::new(),
             jumps: Vec::new(),
+            tempo: Vec::new(),
             leave: Leave::default(),
             enter: Enter::default(),
             stinger: StingerSettings::default(),
@@ -59,6 +65,7 @@ impl Cue {
             clip_id_counter: 0,
             marker_id_counter: 0,
             jump_id_counter: 0,
+            tempo_id_counter: 0,
         }
     }
 
@@ -74,6 +81,36 @@ impl Cue {
         let id = self.jump_id_counter;
         self.jump_id_counter += 1;
         id
+    }
+
+    /// Generate a new tempo marker ID
+    pub fn next_tempo_id(&mut self) -> u64 {
+        let id = self.tempo_id_counter;
+        self.tempo_id_counter += 1;
+        id
+    }
+
+    /// Replace the tempo map with the markers of a file, positions passed through `scale`.
+    pub fn set_tempo_from_file(
+        &mut self,
+        tempo: &[file_format::project::model::CueTempo],
+        scale: impl Fn(u64) -> u64,
+    ) {
+        self.tempo = Vec::new();
+        for t in tempo {
+            let id = self.next_tempo_id();
+            self.tempo.push(TempoMarker::from_file(id, t, &scale));
+        }
+    }
+
+    /// The beats of the cue's tempo map before `end`.
+    pub fn beats(&self, end: u64) -> Vec<Beat> {
+        crate::cue::timeline::beats(&self.tempo, self.sample_rate, end)
+    }
+
+    /// How far its beats are worth laying out: past its end and its loop.
+    pub fn beat_horizon(&self) -> u64 {
+        self.duration_samples().max(self.loop_end) + 1
     }
 
     /// Position of the earliest marker named `name`, if any.

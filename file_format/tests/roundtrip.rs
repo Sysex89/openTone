@@ -88,6 +88,15 @@ fn sample_project() -> Project {
         .into_iter()
         .enumerate()
         .map(|(i, behavior)| ProjectElement {
+            random: matches!(behavior, ElementPlaybackMode::Random).then(|| {
+                file_format::project::model::RandomSpec {
+                    shuffle: true,
+                    avoid_last: Some(3),
+                    weights: vec![2.0, 0.5],
+                    remember: true,
+                }
+            }),
+            link: (i < 2).then_some(0),
             name: format!("E{i}"),
             behavior,
             start_time_samples: i as u64 * 1000,
@@ -116,8 +125,37 @@ fn sample_project() -> Project {
                 name: "B".into(),
                 load_priority: file_format::LoadPriority::Essential,
                 cues: vec![ProjectCue {
+                    tempo: vec![file_format::project::model::CueTempo {
+                        position: 441,
+                        bpm: 97.25,
+                        beats_per_bar: 7,
+                        beat_unit: 8,
+                    }],
                     name: "C".into(),
                     layers: vec![ProjectLayer {
+                        effects: vec![
+                            file_format::project::model::TrackEffect {
+                                kind: file_format::project::model::EffectSpec::LowPass {
+                                    cutoff_hz: 800.0,
+                                    q: 0.707,
+                                },
+                                enabled: true,
+                                follow: vec![file_format::project::model::EffectFollow {
+                                    setting: "cutoff_hz".into(),
+                                    parameter: "tension".into(),
+                                    points: vec![(0.0, 800.0), (2.0, 12_000.0)],
+                                }],
+                            },
+                            file_format::project::model::TrackEffect {
+                                kind: file_format::project::model::EffectSpec::Reverb {
+                                    size: 0.7,
+                                    damping: 0.4,
+                                    mix: 0.25,
+                                },
+                                enabled: false,
+                                follow: Vec::new(),
+                            },
+                        ],
                         name: Some("Drums".into()),
                         elements,
                         volume: Some(0.5),
@@ -296,4 +334,44 @@ fn a_project_from_format_1_10_keeps_its_exit_and_entry() {
         file_format::project::model::EnterAt::SamePosition
     );
     assert_eq!(cue.effective_leave().tail_ms, 0, "no tail, as before");
+}
+
+#[test]
+fn random_settings_go_to_parameters_and_back() {
+    use file_format::behavior::{random_params, random_spec};
+    use file_format::project::model::RandomSpec;
+    assert_eq!(
+        random_params(&RandomSpec::default()),
+        None,
+        "defaults write nothing"
+    );
+    let spec = RandomSpec {
+        shuffle: true,
+        avoid_last: Some(4),
+        weights: vec![1.0, 2.5],
+        remember: true,
+    };
+    let params = random_params(&spec);
+    assert_eq!(random_spec(params.as_ref()), Some(spec));
+    // Out of range or unset values read as the defaults.
+    let odd = serde_json::json!({ "avoid_last": 40, "shuffle": "yes" });
+    assert_eq!(random_spec(Some(&odd)).unwrap().avoid_last, Some(8));
+}
+
+#[test]
+fn a_project_from_format_1_12_has_no_tempo_effects_or_links() {
+    let json = r#"{
+        "version": {"major": 1, "minor": 12},
+        "session": {"sample_rate": 48000, "banks": [{"name": "B", "cues": [{"name": "C",
+            "layers": [{"name": "T", "volume": null, "pan": null, "mute": null, "solo": null,
+            "elements": [{"name": "a", "behavior": {"type": "Random"},
+                "start_time_samples": 0, "duration_samples": 10, "clips": []}]}],
+            "loop_enabled": null, "loop_start": null, "loop_end": null}]}]},
+        "ui_state": null, "metadata": null, "assets": [], "extras": null
+    }"#;
+    let project = load_project_from_reader(json.as_bytes()).unwrap();
+    let cue = &project.session.banks[0].cues[0];
+    assert!(cue.tempo.is_empty() && cue.layers[0].effects.is_empty());
+    let element = &cue.layers[0].elements[0];
+    assert!(element.random.is_none() && element.link.is_none());
 }

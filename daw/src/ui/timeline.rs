@@ -250,6 +250,57 @@ impl Timeline {
             }
         }
 
+        // Bars and beats of the tempo map, along the ruler's bottom edge: bar lines long and
+        // numbered, beats short.
+        let view_end = state.viewport.view_offset_samples.max(0) as u64
+            + pixels_to_samples(
+                timeline_rect.width(),
+                state.viewport.zoom,
+                state.sample_rate,
+            )
+            .max(0) as u64;
+        let beats = state.current_beats(view_end);
+        let samples_to_pixels = state.viewport.zoom / state.sample_rate as f32;
+        // Beats closer than this many pixels are not drawn (bar lines still are).
+        let beat_gap = beats
+            .windows(2)
+            .map(|w| (w[1].position - w[0].position) as f32 * samples_to_pixels)
+            .fold(f32::INFINITY, f32::min);
+        let mut last_label = f32::NEG_INFINITY;
+        for beat in &beats {
+            let x = timeline_rect.min.x
+                + (beat.position as i64 - state.viewport.view_offset_samples) as f32
+                    * samples_to_pixels;
+            if x < timeline_rect.min.x - 1.0 {
+                continue;
+            }
+            if x > timeline_rect.max.x {
+                break;
+            }
+            let bar_line = beat.beat == 1;
+            if !bar_line && beat_gap < 4.0 {
+                continue;
+            }
+            let height = if bar_line { 8.0 } else { 3.0 };
+            ui.painter().line_segment(
+                [
+                    egui::pos2(x, ruler_rect.bottom() - height),
+                    egui::pos2(x, ruler_rect.bottom()),
+                ],
+                egui::Stroke::new(1.0_f32, state.theme.marker),
+            );
+            if bar_line && x - last_label > 24.0 {
+                ui.painter().text(
+                    egui::pos2(x + 2.0, ruler_rect.bottom() - 1.0),
+                    egui::Align2::LEFT_BOTTOM,
+                    beat.bar.to_string(),
+                    egui::FontId::proportional(8.0),
+                    state.theme.marker,
+                );
+                last_label = x;
+            }
+        }
+
         ui.painter().rect_stroke(
             ruler_rect,
             0.0,
@@ -261,7 +312,30 @@ impl Timeline {
     }
 
     fn draw_snap_grid(state: &DawState, ui: &mut egui::Ui, timeline_rect: egui::Rect) {
-        if !state.snap_enabled || state.snap_interval_samples == 0 {
+        if !state.snap_enabled {
+            return;
+        }
+        let snapper = state.snapper();
+        if !snapper.points.is_empty() {
+            let samples_to_pixels = state.viewport.zoom / state.sample_rate as f32;
+            let grid_color = egui::Color32::from_rgba_unmultiplied(0, 0, 0, 25);
+            for &p in &snapper.points {
+                let x = timeline_rect.min.x
+                    + (p as i64 - state.viewport.view_offset_samples) as f32 * samples_to_pixels;
+                if x < timeline_rect.min.x || x > timeline_rect.max.x {
+                    continue;
+                }
+                ui.painter().line_segment(
+                    [
+                        egui::pos2(x, timeline_rect.min.y + state.config.ruler_height),
+                        egui::pos2(x, timeline_rect.max.y),
+                    ],
+                    egui::Stroke::new(1.0_f32, grid_color),
+                );
+            }
+            return;
+        }
+        if state.snap_interval_samples == 0 {
             return;
         }
         // Compute visible sample range
@@ -431,10 +505,26 @@ impl Timeline {
             } else {
                 state.theme.element_name_text
             };
+            // A linked element says so, with how many share its contents.
+            let title = match element.link {
+                Some(link) => {
+                    let count = state
+                        .session
+                        .iter()
+                        .flat_map(|s| s.banks.iter())
+                        .flat_map(|b| b.cue_infos.iter())
+                        .flat_map(|c| c.layers.iter())
+                        .flat_map(|l| l.elements.iter())
+                        .filter(|e| e.link == Some(link))
+                        .count();
+                    format!("{} (linked, {count})", element.name)
+                }
+                None => element.name.clone(),
+            };
             let name_rect = ui.painter().text(
                 egui::pos2(element_rect.min.x + 5.0, element_rect.min.y + 2.0),
                 egui::Align2::LEFT_TOP,
-                &element.name,
+                title,
                 egui::FontId::proportional(9.0),
                 name_color,
             );
@@ -1077,9 +1167,7 @@ impl Timeline {
                     if delta_samples != 0 {
                         if dragging_start {
                             let raw = (state.loop_start as i64 + delta_samples).max(0);
-                            let snapped =
-                                snap_samples(raw, state.snap_interval_samples, state.snap_enabled)
-                                    as u64;
+                            let snapped = state.snapper().snap(raw) as u64;
                             let new_start = snapped.min(state.loop_end.saturating_sub(1));
                             if new_start < state.loop_end {
                                 state.loop_start = new_start;
@@ -1089,9 +1177,7 @@ impl Timeline {
                         if dragging_end {
                             let raw = (state.loop_end as i64 + delta_samples)
                                 .max((state.loop_start + 1) as i64);
-                            let snapped =
-                                snap_samples(raw, state.snap_interval_samples, state.snap_enabled)
-                                    as u64;
+                            let snapped = state.snapper().snap(raw) as u64;
                             let new_end = snapped.max(state.loop_start + 1);
                             if new_end > state.loop_start {
                                 state.loop_end = new_end;
@@ -1120,9 +1206,7 @@ impl Timeline {
                     let cs = clicked_samples as u64;
                     let dist_start = (cs as i64 - state.loop_start as i64).abs();
                     let dist_end = (cs as i64 - state.loop_end as i64).abs();
-                    let snapped_cs =
-                        snap_samples(cs as i64, state.snap_interval_samples, state.snap_enabled)
-                            as u64;
+                    let snapped_cs = state.snapper().snap(cs as i64) as u64;
                     if dist_start <= dist_end {
                         state.loop_start = snapped_cs.min(state.loop_end.saturating_sub(1));
                     } else {

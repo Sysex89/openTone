@@ -137,6 +137,7 @@ pub fn session_from_export(
                 &export_cue.stinger,
                 scale,
             );
+            cue.set_tempo_from_file(&export_cue.tempo, scale);
             for (layer_index, export_layer) in export_cue.layers.iter().enumerate() {
                 let layer_id = cue.next_layer_id();
                 let layer_name = export_layer
@@ -151,6 +152,11 @@ pub fn session_from_export(
                 layer.volume_curve = export_layer.volume_curve.as_ref().map(|c| {
                     crate::VolumeCurve::new(c.parameter.clone(), c.points.iter().copied())
                 });
+                layer.effects = export_layer
+                    .effects
+                    .iter()
+                    .map(crate::Effect::from_file)
+                    .collect();
                 for (element_index, export_element) in export_layer.elements.iter().enumerate() {
                     let element_id = cue.next_element_id();
                     let mut element = Element::new(

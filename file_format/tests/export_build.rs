@@ -12,9 +12,13 @@ fn demo_project() -> Project {
                 name: "BankA".into(),
                 load_priority: file_format::LoadPriority::Essential,
                 cues: vec![ProjectCue {
+                    tempo: Vec::new(),
                     name: "Cue1".into(),
                     layers: vec![ProjectLayer {
+                        effects: Vec::new(),
                         elements: vec![ProjectElement {
+                            random: None,
+                            link: None,
                             name: "Elem1".into(),
                             behavior: ElementPlaybackMode::Sequential,
                             start_time_samples: 0,
@@ -215,9 +219,9 @@ fn export_survives_the_file_encoding() {
     assert!(decoded.assets.iter().any(|a| a.path == "assets/a.wav"));
 
     // Files from earlier major versions (2.0 without names, 5.0 without parameter speeds,
-    // 6.0 without markers, 7.0 without voices' settings, 8.0 without states) are refused
-    // clearly.
-    for major in [2u8, 5, 6, 7, 8] {
+    // 6.0 without markers, 7.0 without voices' settings, 8.0 without states, 9.0 without
+    // tempo maps and effects) are refused clearly.
+    for major in [2u8, 5, 6, 7, 8, 9] {
         let mut old = bytes.clone();
         old[4..8].copy_from_slice(&[major, 0, 0, 0]);
         let error = deserialize_runtime(&old).unwrap_err().to_string();
@@ -266,4 +270,54 @@ fn export_converts_positions_to_the_target_rate() {
         (predicate["start"].as_u64(), predicate["end"].as_u64()),
         (Some(200), Some(400))
     );
+}
+
+#[test]
+fn export_keeps_tempo_effects_and_random_settings_and_drops_links() {
+    let mut project = demo_project();
+    project.session.sample_rate = 24_000;
+    let cue = &mut project.session.banks[0].cues[0];
+    cue.tempo = vec![CueTempo {
+        position: 12_000,
+        bpm: 133.5,
+        beats_per_bar: 5,
+        beat_unit: 8,
+    }];
+    let effect = TrackEffect {
+        kind: EffectSpec::Delay {
+            time_ms: 250.0,
+            feedback: 0.4,
+            mix: 0.3,
+        },
+        enabled: true,
+        follow: vec![EffectFollow {
+            setting: "mix".into(),
+            parameter: "space".into(),
+            points: vec![(0.0, 0.0), (1.0, 0.6)],
+        }],
+    };
+    cue.layers[0].effects = vec![effect.clone()];
+    let element = &mut cue.layers[0].elements[0];
+    element.behavior = ElementPlaybackMode::Random;
+    element.random = Some(RandomSpec {
+        shuffle: true,
+        avoid_last: None,
+        weights: vec![3.0],
+        remember: false,
+    });
+    element.link = Some(4);
+    let session = build_export(&project, &ExportOptions::default())
+        .expect("export")
+        .session;
+    let tempo = &session.cues[0].tempo;
+    assert_eq!(tempo.len(), 1);
+    assert_eq!(tempo[0].position, 24_000, "positions at the export's rate");
+    assert_eq!((tempo[0].bpm, tempo[0].beats_per_bar), (133.5, 5));
+    assert_eq!(session.cues[0].layers[0].effects, vec![effect]);
+    let params = session.cues[0].layers[0].elements[0]
+        .params
+        .clone()
+        .unwrap();
+    assert_eq!(params["shuffle"], true);
+    assert_eq!(params["weights"][0], 3.0);
 }

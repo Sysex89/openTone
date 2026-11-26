@@ -1,7 +1,6 @@
 use crate::handlers::engine_events::send_add_element;
 use crate::utils::coordinates::{
-    ElementEdge, find_element_at_position, pixels_to_samples, snap_samples, track_top_y,
-    y_to_track_index,
+    ElementEdge, find_element_at_position, pixels_to_samples, track_top_y, y_to_track_index,
 };
 use crate::{
     AudioEngineHandle,
@@ -45,7 +44,7 @@ pub fn place_dropped_files(
     let track = y_to_track_index(pos.y, lanes, ruler, track_height);
     let raw = state.viewport.view_offset_samples
         + pixels_to_samples(pos.x - lanes.min.x, state.viewport.zoom, state.sample_rate);
-    let time = snap_samples(raw, state.snap_interval_samples, state.snap_enabled).max(0) as u64;
+    let time = state.snapper().snap(raw).max(0) as u64;
     let layer = engine
         .session()
         .get_bank(bank_id)?
@@ -264,9 +263,7 @@ impl DragDropHandler {
         let x_in_widget = drop_pos.x - timeline_rect.min.x;
         let raw_samples = state.viewport.view_offset_samples
             + pixels_to_samples(x_in_widget, state.viewport.zoom, state.sample_rate);
-        let start_samples =
-            snap_samples(raw_samples, state.snap_interval_samples, state.snap_enabled).max(0)
-                as u64;
+        let start_samples = state.snapper().snap(raw_samples).max(0) as u64;
 
         let file_name = Path::new(asset_id)
             .file_name()
@@ -355,8 +352,7 @@ impl DragDropHandler {
             let x_pos = new_element_pos.x - timeline_rect.left();
             let raw_start = state.viewport.view_offset_samples
                 + pixels_to_samples(x_pos, state.viewport.zoom, state.sample_rate);
-            let new_start_samples =
-                snap_samples(raw_start, state.snap_interval_samples, state.snap_enabled);
+            let new_start_samples = state.snapper().snap(raw_start);
 
             let primary_element_id = drag_state.element_id;
 
@@ -436,8 +432,7 @@ impl DragDropHandler {
             let x_pos = mouse_pos.x - timeline_rect.left();
             let raw_pos = state.viewport.view_offset_samples
                 + pixels_to_samples(x_pos, state.viewport.zoom, state.sample_rate);
-            let new_position_samples =
-                snap_samples(raw_pos, state.snap_interval_samples, state.snap_enabled);
+            let new_position_samples = state.snapper().snap(raw_pos);
 
             let element_id = resize_state.element_id;
             let original_start = resize_state.original_start_samples as i64;
@@ -637,7 +632,7 @@ pub fn plan_clip_drop(
             state.viewport.zoom,
             state.sample_rate,
         );
-    let mut t = snap_samples(raw, state.snap_interval_samples, state.snap_enabled) as u64;
+    let mut t = state.snapper().snap(raw) as u64;
 
     // Onto another element (on any track): into it.
     let track_index = y_to_track_index(

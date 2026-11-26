@@ -48,6 +48,8 @@ pub struct Session {
     pub parameter_labels: BTreeMap<String, Vec<(String, f32)>>,
     /// Named states a game sets, each playing a cue.
     pub state_groups: Vec<StateGroup>,
+    /// The next link ID for linked elements (see [`crate::Element::link`]).
+    pub next_link_id: u64,
 
     // Runtime state
     loaded_banks: Vec<BankId>,
@@ -66,6 +68,7 @@ impl Session {
             parameters: BTreeMap::new(),
             parameter_labels: BTreeMap::new(),
             state_groups: Vec::new(),
+            next_link_id: 0,
             loaded_banks: Vec::new(),
             next_bank_id: 0,
         }

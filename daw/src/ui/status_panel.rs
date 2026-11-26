@@ -118,6 +118,28 @@ impl StatusPanel {
                 ui.separator();
                 ui.checkbox(&mut state.snap_enabled, "Snap");
                 if state.snap_enabled {
+                    use crate::state::SnapTo;
+                    let has_tempo = state.current_cue().is_some_and(|c| !c.tempo.is_empty());
+                    let name = |to: SnapTo| match to {
+                        SnapTo::Grid => "grid",
+                        SnapTo::Beat => "beats",
+                        SnapTo::Bar => "bars",
+                    };
+                    egui::ComboBox::from_id_salt("snap_to")
+                        .selected_text(name(state.snap_to))
+                        .show_ui(ui, |ui| {
+                            for to in [SnapTo::Grid, SnapTo::Beat, SnapTo::Bar] {
+                                ui.selectable_value(&mut state.snap_to, to, name(to));
+                            }
+                        })
+                        .response
+                        .on_hover_text(if has_tempo {
+                            "Snap to a grid in milliseconds, or to the cue's beats or bars"
+                        } else {
+                            "Beats and bars need a tempo marker in the cue (right-click the ruler)"
+                        });
+                }
+                if state.snap_enabled && state.snap_to == crate::state::SnapTo::Grid {
                     // Display interval in ms and allow editing
                     let mut interval_ms: f32 =
                         (state.snap_interval_samples as f32 / state.sample_rate as f32) * 1000.0;

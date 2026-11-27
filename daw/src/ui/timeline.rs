@@ -618,6 +618,11 @@ impl Timeline {
             .element_activity
             .get(&element.id)
             .map_or(0, |a| a.clips);
+        let clip_padding = if num_lanes > 1 {
+            (state.config.clip_padding * 2.0).min(lane_height * 0.15)
+        } else {
+            (state.config.clip_padding * 2.0).min(lane_height * 0.25)
+        };
         for (index, clip) in element.clips.iter().enumerate() {
             let is_chosen = index < 64 && chosen & (1 << index) != 0;
             // What the connected game's element of this name chose.
@@ -637,7 +642,7 @@ impl Timeline {
                 clip.length_samples,
                 track_top + lane_offset,
                 lane_height,
-                state.config.clip_padding * 2.0, // Extra padding since clips are inside elements
+                clip_padding,
             );
 
             // Skip clips not in view
@@ -1103,11 +1108,29 @@ impl Timeline {
         ui: &mut egui::Ui,
         timeline_rect: egui::Rect,
     ) {
+        let drag_start_id = ui.scope_id().with("loop_drag_start");
+        let drag_end_id = ui.scope_id().with("loop_drag_end");
+        let anchor_id = ui.scope_id().with("loop_drag_anchor");
         if !state.loop_enabled {
+            ui.memory_mut(|m| {
+                m.data.remove::<bool>(drag_start_id);
+                m.data.remove::<bool>(drag_end_id);
+                m.data.remove::<(f32, u64)>(anchor_id);
+            });
             return;
         }
+        let pointer = ui.input(|i| i.pointer.clone());
+        // Always release the drag when the primary button is no longer held, even if the
+        // pointer left the window (`hover_pos()` is `None`).
+        if pointer.primary_released() || !pointer.primary_down() {
+            ui.memory_mut(|m| {
+                m.data.remove::<bool>(drag_start_id);
+                m.data.remove::<bool>(drag_end_id);
+                m.data.remove::<(f32, u64)>(anchor_id);
+            });
+        }
         let samples_to_pixels = state.viewport.zoom / state.sample_rate as f32;
-        if let Some(pos) = ui.input(|i| i.pointer.hover_pos()) {
+        if let Some(pos) = pointer.hover_pos() {
             let start_x = timeline_rect.min.x
                 + (state.loop_start as i64 - state.viewport.view_offset_samples) as f32
                     * samples_to_pixels;
@@ -1123,82 +1146,70 @@ impl Timeline {
                 egui::pos2(end_x - handle_w, timeline_rect.top()),
                 egui::pos2(end_x + handle_w, timeline_rect.bottom()),
             );
-            let pointer = ui.input(|i| i.pointer.clone());
             let mut changed = false;
             // Shift+drag on the ruler draws a new range instead.
             let shift = ui.input(|i| i.modifiers.shift);
-            if pointer.any_pressed() && !shift {
-                if start_handle.contains(pos) {
+            let idle = state.interaction.dragging_clip.is_none()
+                && state.interaction.dragging_element.is_none()
+                && state.interaction.resizing_element.is_none()
+                && state.interaction.clip_edit.is_none()
+                && state.interaction.mark_drag.is_none()
+                && state.interaction.context_menu.is_none();
+            if pointer.primary_pressed() && !shift && idle {
+                let in_start = start_handle.contains(pos);
+                let in_end = end_handle.contains(pos);
+                let pick_start =
+                    in_start && (!in_end || (pos.x - start_x).abs() <= (pos.x - end_x).abs());
+                if pick_start {
                     ui.memory_mut(|m| {
+                        m.data.insert_temp::<bool>(drag_start_id, true);
+                        m.data.remove::<bool>(drag_end_id);
                         m.data
-                            .insert_temp::<bool>(ui.scope_id().with("loop_drag_start"), true)
+                            .insert_temp::<(f32, u64)>(anchor_id, (pos.x, state.loop_start));
+                    });
+                } else if in_end {
+                    ui.memory_mut(|m| {
+                        m.data.insert_temp::<bool>(drag_end_id, true);
+                        m.data.remove::<bool>(drag_start_id);
+                        m.data
+                            .insert_temp::<(f32, u64)>(anchor_id, (pos.x, state.loop_end));
                     });
                 }
-                if end_handle.contains(pos) {
-                    ui.memory_mut(|m| {
-                        m.data
-                            .insert_temp::<bool>(ui.scope_id().with("loop_drag_end"), true)
-                    });
-                }
-            }
-            if pointer.any_released() {
-                ui.memory_mut(|m| {
-                    m.data.remove::<bool>(ui.scope_id().with("loop_drag_start"));
-                    m.data.remove::<bool>(ui.scope_id().with("loop_drag_end"));
-                });
             }
             let dragging_start = ui
-                .memory(|m| {
-                    m.data
-                        .get_temp::<bool>(ui.scope_id().with("loop_drag_start"))
-                })
+                .memory(|m| m.data.get_temp::<bool>(drag_start_id))
                 .unwrap_or(false);
             let dragging_end = ui
-                .memory(|m| m.data.get_temp::<bool>(ui.scope_id().with("loop_drag_end")))
+                .memory(|m| m.data.get_temp::<bool>(drag_end_id))
                 .unwrap_or(false);
-            if dragging_start || dragging_end {
-                // Track last pointer x in memory to compute delta manually
-                let last_x_id = ui.scope_id().with("loop_last_pointer_x");
-                let current_x = pos.x;
-                let last_x_opt = ui.memory(|m| m.data.get_temp::<f32>(last_x_id));
-                if let Some(last_x) = last_x_opt
-                    && (current_x - last_x).abs() > f32::EPSILON
-                {
-                    let delta_x = current_x - last_x;
-                    let delta_samples =
-                        (delta_x * (state.sample_rate as f32 / state.viewport.zoom)) as i64;
-                    if delta_samples != 0 {
-                        if dragging_start {
-                            let raw = (state.loop_start as i64 + delta_samples).max(0);
-                            let snapped = state.snapper().snap(raw) as u64;
-                            let new_start = snapped.min(state.loop_end.saturating_sub(1));
-                            if new_start < state.loop_end {
-                                state.loop_start = new_start;
-                                changed = true;
-                            }
-                        }
-                        if dragging_end {
-                            let raw = (state.loop_end as i64 + delta_samples)
-                                .max((state.loop_start + 1) as i64);
-                            let snapped = state.snapper().snap(raw) as u64;
-                            let new_end = snapped.max(state.loop_start + 1);
-                            if new_end > state.loop_start {
-                                state.loop_end = new_end;
-                                changed = true;
-                            }
-                        }
+            if (dragging_start || dragging_end)
+                && let Some((anchor_x, anchor_sample)) =
+                    ui.memory(|m| m.data.get_temp::<(f32, u64)>(anchor_id))
+            {
+                let delta_x = pos.x - anchor_x;
+                let delta_samples =
+                    (delta_x * (state.sample_rate as f32 / state.viewport.zoom)) as i64;
+                if dragging_start {
+                    let raw = (anchor_sample as i64 + delta_samples).max(0);
+                    let snapped = state.snapper().snap(raw) as u64;
+                    let new_start = snapped.min(state.loop_end.saturating_sub(1));
+                    if new_start != state.loop_start && new_start < state.loop_end {
+                        state.loop_start = new_start;
+                        changed = true;
+                    }
+                } else if dragging_end {
+                    let raw =
+                        (anchor_sample as i64 + delta_samples).max((state.loop_start + 1) as i64);
+                    let snapped = state.snapper().snap(raw) as u64;
+                    let new_end = snapped.max(state.loop_start + 1);
+                    if new_end != state.loop_end && new_end > state.loop_start {
+                        state.loop_end = new_end;
+                        changed = true;
                     }
                 }
-                ui.memory_mut(|m| m.data.insert_temp(last_x_id, current_x));
-            } else {
-                // Clear last pointer when not dragging
-                ui.memory_mut(|m| {
-                    m.data
-                        .remove::<f32>(ui.scope_id().with("loop_last_pointer_x"));
-                });
             }
             // Alt click fallback
-            if pointer.any_pressed()
+            if pointer.primary_pressed()
                 && ui.input(|i| i.modifiers.alt)
                 && pos.y >= timeline_rect.top()
                 && pos.y <= timeline_rect.top() + state.config.ruler_height

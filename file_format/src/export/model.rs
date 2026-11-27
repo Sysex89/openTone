@@ -6,8 +6,8 @@
 use crate::LoadPriority;
 use crate::keys::{AssetKey, ClipKey, CueKey, ElementKey};
 use crate::project::model::{
-    CueEnter, CueJump, CueLeave, CueMarker, CueStinger, CueTempo, DuckingSettings, ParameterLabels,
-    StateVoiceFile, TrackEffect,
+    CueEnter, CueJump, CueLeave, CueMarker, CueStinger, CueTempo, DuckingSettings, EffectFollow,
+    EffectSpec, ParameterLabels, StateVoiceFile, TrackEffect,
 };
 use crate::version::ExportFileVersion;
 use serde::{Deserialize, Serialize};
@@ -101,7 +101,118 @@ pub struct RuntimeLayer {
     pub solo: bool,
     /// An engine parameter the volume follows, if any.
     pub volume_curve: Option<RuntimeVolumeCurve>,
-    pub effects: Vec<TrackEffect>,
+    pub effects: Vec<RuntimeEffect>,
+}
+
+/// An effect on a track, encoded without optional/internally-tagged serde attributes so
+/// non-self-describing binary formats (`postcard`) can read it back.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RuntimeEffect {
+    pub kind: RuntimeEffectSpec,
+    pub enabled: bool,
+    pub follow: Vec<EffectFollow>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum RuntimeEffectSpec {
+    LowPass {
+        cutoff_hz: f32,
+        q: f32,
+    },
+    HighPass {
+        cutoff_hz: f32,
+        q: f32,
+    },
+    Eq3 {
+        low_db: f32,
+        mid_db: f32,
+        mid_hz: f32,
+        high_db: f32,
+    },
+    Delay {
+        time_ms: f32,
+        feedback: f32,
+        mix: f32,
+    },
+    Reverb {
+        size: f32,
+        damping: f32,
+        mix: f32,
+    },
+}
+
+impl From<&TrackEffect> for RuntimeEffect {
+    fn from(effect: &TrackEffect) -> Self {
+        let kind = match effect.kind {
+            EffectSpec::LowPass { cutoff_hz, q } => RuntimeEffectSpec::LowPass { cutoff_hz, q },
+            EffectSpec::HighPass { cutoff_hz, q } => RuntimeEffectSpec::HighPass { cutoff_hz, q },
+            EffectSpec::Eq3 {
+                low_db,
+                mid_db,
+                mid_hz,
+                high_db,
+            } => RuntimeEffectSpec::Eq3 {
+                low_db,
+                mid_db,
+                mid_hz,
+                high_db,
+            },
+            EffectSpec::Delay {
+                time_ms,
+                feedback,
+                mix,
+            } => RuntimeEffectSpec::Delay {
+                time_ms,
+                feedback,
+                mix,
+            },
+            EffectSpec::Reverb { size, damping, mix } => {
+                RuntimeEffectSpec::Reverb { size, damping, mix }
+            }
+        };
+        Self {
+            kind,
+            enabled: effect.enabled,
+            follow: effect.follow.clone(),
+        }
+    }
+}
+
+impl RuntimeEffect {
+    pub fn to_track_effect(&self) -> TrackEffect {
+        let kind = match self.kind {
+            RuntimeEffectSpec::LowPass { cutoff_hz, q } => EffectSpec::LowPass { cutoff_hz, q },
+            RuntimeEffectSpec::HighPass { cutoff_hz, q } => EffectSpec::HighPass { cutoff_hz, q },
+            RuntimeEffectSpec::Eq3 {
+                low_db,
+                mid_db,
+                mid_hz,
+                high_db,
+            } => EffectSpec::Eq3 {
+                low_db,
+                mid_db,
+                mid_hz,
+                high_db,
+            },
+            RuntimeEffectSpec::Delay {
+                time_ms,
+                feedback,
+                mix,
+            } => EffectSpec::Delay {
+                time_ms,
+                feedback,
+                mix,
+            },
+            RuntimeEffectSpec::Reverb { size, damping, mix } => {
+                EffectSpec::Reverb { size, damping, mix }
+            }
+        };
+        TrackEffect {
+            kind,
+            enabled: self.enabled,
+            follow: self.follow.clone(),
+        }
+    }
 }
 
 /// How a track's volume follows an engine parameter.

@@ -366,6 +366,8 @@ pub enum EngineMessage {
         bank_id: BankId,
         cue_id: CueId,
     },
+    /// Clear the active cue (e.g. when viewing an empty bank): stops playback.
+    ClearActiveCue,
     RenameCue {
         bank_id: BankId,
         cue_id: CueId,
@@ -619,11 +621,13 @@ enum PendingLoad {
 }
 
 /// A change of cue going through a bridge: once the voice plays `bridge`, it changes on to
-/// `then`.
-#[derive(Clone, Copy)]
+/// `then`, entering as the original rule or caller asked.
+#[derive(Clone)]
 struct Bridge {
     bridge: (BankId, CueId),
     then: (BankId, CueId),
+    enter: Option<crate::cue::Enter>,
+    entry: Option<EnterAt>,
 }
 
 /// The session as it was before an edit.
@@ -810,6 +814,8 @@ impl AudioEngineHandle {
             EngineMessage::Stop => {
                 self.is_playing = false;
                 self.pending_cue = None;
+                self.beds.clear();
+                self.after_bridge.clear();
                 self.outbox.push_back(Command::Stop);
             }
             EngineMessage::TransitionTo {
@@ -972,7 +978,9 @@ impl AudioEngineHandle {
             .iter()
             .filter_map(|(name, (_, value))| Some((name, (*value)?)))
             .filter(|(name, _)| {
-                self.session.parameters.contains_key(name.as_str()) || read.contains(name.as_str())
+                self.session.parameters.contains_key(name.as_str())
+                    || self.session.parameter_labels.contains_key(name.as_str())
+                    || read.contains(name.as_str())
             })
             .map(|(name, value)| (name.clone(), value))
             .collect()
@@ -1463,11 +1471,22 @@ impl AudioEngineHandle {
                         position,
                     });
                     // Through a bridge: on to the cue after it, when the bridge ends.
-                    if let Some(&Bridge { bridge, then }) = self.after_bridge.get(&voice)
-                        && bridge == cue
+                    if self
+                        .after_bridge
+                        .get(&voice)
+                        .is_some_and(|b| b.bridge == cue)
+                        && let Some(Bridge {
+                            then, enter, entry, ..
+                        }) = self.after_bridge.remove(&voice)
                     {
-                        self.after_bridge.remove(&voice);
-                        self.start_transition(voice, then, None, Some(ExitAt::CueEnd));
+                        self.start_transition_with(
+                            voice,
+                            then,
+                            enter,
+                            entry,
+                            Some(ExitAt::CueEnd),
+                            false,
+                        );
                     }
                 }
                 EngineEvent::VoiceStarted { voice, cue } => {
@@ -2041,9 +2060,16 @@ impl AudioEngineHandle {
                     self.start_transition(voice, cue, None, None);
                 }
                 None => {
-                    let voice = self.new_voice_id();
-                    self.beds.insert(bed, voice);
-                    self.play_alongside_as(voice, cue);
+                    if self
+                        .session
+                        .get_bank(cue.0)
+                        .and_then(|b| b.get_cue(cue.1))
+                        .is_some()
+                    {
+                        let voice = self.new_voice_id();
+                        self.beds.insert(bed, voice);
+                        self.play_alongside_as(voice, cue);
+                    }
                 }
             },
             (StateVoice::Bed(bed), None) => {
@@ -2191,7 +2217,11 @@ impl AudioEngineHandle {
         else {
             return;
         };
+        let loader = self.loads.loader().clone();
+        let mut needs_audio: Vec<BankId> = Vec::new();
         for bank in self.session.banks.values_mut() {
+            let loaded = bank.is_loaded;
+            let mut bank_missing_audio = false;
             for cue in bank.cues.values_mut() {
                 let here = (bank.id, cue.id);
                 let targets: Vec<u64> = cue
@@ -2228,12 +2258,31 @@ impl AudioEngineHandle {
                             let mut copy = clip.clone();
                             copy.id = id;
                             copy.element_id = target;
+                            if !loaded {
+                                copy.data = None;
+                            } else if copy.data.is_none() {
+                                copy.data = element
+                                    .clips
+                                    .iter()
+                                    .find(|c| c.asset_id == copy.asset_id && c.data.is_some())
+                                    .and_then(|c| c.data.clone())
+                                    .or_else(|| loader.loaded(&copy.asset_id));
+                                if copy.data.is_none() {
+                                    bank_missing_audio = true;
+                                }
+                            }
                             copy
                         })
                         .collect();
                     element.clips = clips;
                 }
             }
+            if bank_missing_audio {
+                needs_audio.push(bank.id);
+            }
+        }
+        for bank_id in needs_audio {
+            self.request_bank_audio(bank_id);
         }
     }
 
@@ -2290,6 +2339,18 @@ impl AudioEngineHandle {
         entry: Option<EnterAt>,
         exit: Option<ExitAt>,
     ) {
+        self.start_transition_with(voice, to, None, entry, exit, true);
+    }
+
+    fn start_transition_with(
+        &mut self,
+        voice: VoiceId,
+        to: (BankId, CueId),
+        enter_override: Option<crate::cue::Enter>,
+        entry: Option<EnterAt>,
+        exit: Option<ExitAt>,
+        allow_bridge: bool,
+    ) {
         let from = self.voice_cue(voice);
         let from_cue = from.and_then(|k| self.session.get_bank(k.0)?.get_cue(k.1));
         let rule = from_cue
@@ -2304,15 +2365,14 @@ impl AudioEngineHandle {
             leave.exit = exit;
         }
         // Through a bridge: change to the bridge first, and on to `to` once it plays.
-        let bridge = rule.as_ref().and_then(|r| r.bridge).filter(|&b| b != to);
+        let bridge = if allow_bridge {
+            rule.as_ref()
+                .and_then(|r| r.bridge)
+                .filter(|&b| b != to && Some(b) != from)
+        } else {
+            None
+        };
         let target = bridge.unwrap_or(to);
-        if let Some(bridge) = bridge {
-            self.after_bridge.insert(voice, Bridge { bridge, then: to });
-        }
-        let rule_enter = rule
-            .as_ref()
-            .filter(|_| bridge.is_none())
-            .and_then(|r| r.enter.clone());
         self.ensure_loaded(target);
         let Some(target_cue) = self
             .session
@@ -2321,10 +2381,26 @@ impl AudioEngineHandle {
         else {
             return;
         };
-        let mut enter = rule_enter.unwrap_or_else(|| target_cue.enter.clone());
-        if let Some(entry) = entry {
-            enter.entry = entry;
-        }
+        let enter = if let Some(bridge) = bridge {
+            self.after_bridge.insert(
+                voice,
+                Bridge {
+                    bridge,
+                    then: to,
+                    enter: rule.as_ref().and_then(|r| r.enter.clone()),
+                    entry,
+                },
+            );
+            target_cue.enter.clone()
+        } else {
+            let mut enter = enter_override
+                .or_else(|| rule.as_ref().and_then(|r| r.enter.clone()))
+                .unwrap_or_else(|| target_cue.enter.clone());
+            if let Some(entry) = entry {
+                enter.entry = entry;
+            }
+            enter
+        };
         let entry = target_cue.entry_position(&enter.entry);
         // The pickup: from its marker up to the entry (none if the marker is not before it).
         let pickup = match (entry, &enter.pickup_from) {
@@ -2529,6 +2605,7 @@ fn undo_scope(message: &EngineMessage) -> UndoScope {
     use EngineMessage as M;
     let key = match message {
         M::SelectCue { .. }
+        | M::ClearActiveCue
         | M::SaveProject { .. }
         | M::LoadBank(_)
         | M::UnloadBank(_)

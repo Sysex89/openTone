@@ -900,7 +900,7 @@ fn effects_section(ui: &mut egui::Ui, ctx: &mut CueCtx<'_>, layer: &LayerInfo) {
             for (k, &(label, unit, lo, hi, log)) in setting_ranges(&effect.kind).iter().enumerate()
             {
                 let setting = names[k];
-                let follow_at = effect.follow.iter().position(|f| f.setting == setting);
+                let mut follow_at = effect.follow.iter().position(|f| f.setting == setting);
                 ui.horizontal(|ui| {
                     let name = ui.label(label);
                     let response = ui
@@ -928,8 +928,10 @@ fn effects_section(ui: &mut egui::Ui, ctx: &mut CueCtx<'_>, layer: &LayerInfo) {
                                 parameter: first_parameter.clone(),
                                 points: vec![(p_lo, values[k]), (p_hi, values[k])],
                             });
+                            follow_at = Some(effect.follow.len() - 1);
                         } else if let Some(at) = follow_at {
                             effect.follow.remove(at);
+                            follow_at = None;
                         }
                         changed = true;
                     }

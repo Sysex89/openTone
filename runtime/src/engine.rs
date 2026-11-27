@@ -276,12 +276,14 @@ pub struct AudioEngine {
     /// Histories of Random elements that remember across plays.
     histories: Histories,
     /// Gain of the music and beds for ducking: where it is now, where it is heading, how far
-    /// it moves per frame going down and coming up, and how far down it goes.
+    /// it moves per frame going down and coming up, how far down it goes, and whether ducking
+    /// is currently held on.
     duck_gain: f32,
     duck_target: f32,
     duck_down_step: f32,
     duck_up_step: f32,
     duck_depth: f32,
+    ducked: bool,
     /// The ducking gain for each frame of the current block.
     duck_frames: Box<[f32]>,
     /// Whether the music and beds are ducked this block.
@@ -325,6 +327,7 @@ impl AudioEngine {
             duck_down_step: 1.0,
             duck_up_step: 1.0,
             duck_depth: 1.0,
+            ducked: false,
             duck_frames: vec![1.0; MAX_BLOCK_FRAMES].into(),
             ducking_block: false,
         }
@@ -582,6 +585,7 @@ impl AudioEngine {
                 false
             }
             Command::Duck(on) => {
+                self.ducked = on;
                 self.duck_target = if on { self.duck_depth } else { 1.0 };
                 false
             }
@@ -732,6 +736,7 @@ impl AudioEngine {
     /// No cue is active: the music ends.
     fn clear_graph(&mut self) {
         if let Some(slot) = self.slot_of(MAIN_VOICE) {
+            self.cancel_pending(slot);
             self.forget_activity(slot);
             self.settle_params(slot);
             self.remove_voice(slot);
@@ -845,13 +850,26 @@ impl AudioEngine {
         self.fade_frames = (fade_ms as u64 * self.sample_rate as u64 / 1000) as u32;
         let rate = self.sample_rate as u64;
         let frames = |ms: u32| (ms as u64 * rate / 1000).max(1) as f32;
-        let depth = 10f32.powf(duck.depth_db.min(0.0) / 20.0);
-        self.duck_down_step = (1.0 - depth) / frames(duck.attack_ms);
-        self.duck_up_step = (1.0 - depth) / frames(duck.release_ms);
-        if self.duck_target < 1.0 {
-            self.duck_target = depth;
-        }
+        let depth_db = if duck.depth_db.is_nan() {
+            0.0
+        } else {
+            duck.depth_db.min(0.0)
+        };
+        let depth = 10f32.powf(depth_db / 20.0);
+        let span = 1.0 - depth;
+        self.duck_down_step = if span > 0.0 {
+            span / frames(duck.attack_ms)
+        } else {
+            1.0 / frames(duck.attack_ms)
+        };
+        let up_span = span.max(1.0 - self.duck_gain);
+        self.duck_up_step = if up_span > 0.0 {
+            up_span / frames(duck.release_ms)
+        } else {
+            1.0 / frames(duck.release_ms)
+        };
         self.duck_depth = depth;
+        self.duck_target = if self.ducked { depth } else { 1.0 };
     }
 
     /// Start a new pass of every element of the music now.
@@ -885,15 +903,10 @@ impl AudioEngine {
             crate::voice::EntryPlan::SamePosition => left_at,
         };
         if let Some(slot) = old {
+            self.cancel_pending(slot);
             self.forget_activity(slot);
             self.settle_params(slot);
-            self.remove_voice(slot);
         }
-        let Some(slot) = self.free_slot() else {
-            self.retire(graph);
-            self.retire_plan(plan);
-            return false;
-        };
         let key = graph.key;
         let mut voice = Voice::new(
             Some(id),
@@ -904,6 +917,14 @@ impl AudioEngine {
             plan.fade_in_curve,
         );
         self.copy_params(&mut voice);
+        if let Some(slot) = old {
+            self.remove_voice(slot);
+        }
+        let Some(slot) = self.free_slot() else {
+            self.retire(voice.graph);
+            self.retire_plan(plan);
+            return false;
+        };
         self.install(slot, voice);
         if id == MAIN_VOICE {
             self.fade_gain = 1.0;
@@ -921,8 +942,8 @@ impl AudioEngine {
     }
 
     /// Start a stinger now (`at` frames into the block), unless one of its cue played too
-    /// recently.
-    fn start_stinger(&mut self, mut plan: Box<StingerPlan>, at: usize) {
+    /// recently. Returns the slot installed into, if it started.
+    fn start_stinger(&mut self, mut plan: Box<StingerPlan>, at: usize) -> Option<usize> {
         let now = self.clock + at as u64;
         let key = plan.graph.as_ref().map(|g| g.key);
         let too_soon = key.is_some_and(|key| {
@@ -956,6 +977,7 @@ impl AudioEngine {
                     },
                 );
                 let _ = self.garbage.try_push(Garbage::Stinger(plan));
+                Some(slot)
             }
             (graph, _) => {
                 plan.graph = graph;
@@ -964,6 +986,7 @@ impl AudioEngine {
                     EngineEvent::VoiceEnded { voice: plan.voice },
                 );
                 self.drop_stinger(plan);
+                None
             }
         }
     }
@@ -1012,6 +1035,9 @@ impl AudioEngine {
     /// Empty `slot`, sending its graph back.
     fn remove_voice(&mut self, slot: usize) {
         if let Some(mut voice) = self.voices[slot].take() {
+            if let Some(entering) = voice.entering.take() {
+                self.remove_voice(entering);
+            }
             if let Some(plan) = voice.pending.take() {
                 self.retire_plan(plan);
             }
@@ -1105,7 +1131,7 @@ impl AudioEngine {
             .find(|&i| !rendered[i] && self.voices[i].as_ref().is_some_and(|v| v.playing))
         {
             rendered[slot] = true;
-            self.render_voice(slot, frames);
+            self.render_voice(slot, frames, &mut rendered);
         }
         for voice in self.voices.iter_mut().flatten() {
             voice.delay = 0;
@@ -1124,7 +1150,7 @@ impl AudioEngine {
 
     /// Render the voice in `slot` for the block and add it to the mix, acting on whatever
     /// stops it partway.
-    fn render_voice(&mut self, slot: usize, frames: usize) {
+    fn render_voice(&mut self, slot: usize, frames: usize, rendered: &mut [bool; MAX_VOICES]) {
         self.voice_mix[..frames * 2].fill(0.0);
         // Stingers stand out over the ducked music.
         let ducks = self.voices[slot]
@@ -1158,6 +1184,9 @@ impl AudioEngine {
                         let mut voice = voice;
                         self.copy_params(&mut voice);
                         self.install(free, voice);
+                        if free != slot {
+                            rendered[free] = false;
+                        }
                     } else {
                         self.retire(voice.graph);
                     }
@@ -1171,7 +1200,11 @@ impl AudioEngine {
                     plan,
                 } => {
                     self.retire_plan(plan);
-                    self.hand_over(slot, entering, voice, position);
+                    if let Some(installed) = self.hand_over(slot, entering, voice, position)
+                        && installed != slot
+                    {
+                        rendered[installed] = false;
+                    }
                     from = at;
                     if self.voices[slot].as_ref().is_some_and(|v| v.finished()) {
                         self.mix_voice(frames, ducks);
@@ -1180,8 +1213,11 @@ impl AudioEngine {
                     }
                 }
                 Step::Stinger { at } => {
-                    if let Some(plan) = self.stinger.take() {
-                        self.start_stinger(plan, at);
+                    if let Some(plan) = self.stinger.take()
+                        && let Some(installed) = self.start_stinger(plan, at)
+                        && installed != slot
+                    {
+                        rendered[installed] = false;
                     }
                     from = at;
                 }
@@ -1213,21 +1249,29 @@ impl AudioEngine {
     }
 
     /// The voice in `slot` reached its exit point: the entering voice (already in slot
-    /// `entering`, or `voice` to start) takes its ID, and it rings out as a tail.
+    /// `entering`, or `voice` to start) takes its ID, and it rings out as a tail. Returns the
+    /// slot of a newly installed voice, if one was created here.
     fn hand_over(
         &mut self,
         slot: usize,
         entering: Option<usize>,
         voice: Option<Voice>,
         position: u64,
-    ) {
-        let Some(id) = self.voices[slot].as_mut().and_then(|v| v.id.take()) else {
-            return;
-        };
-        let target = match (entering, voice) {
-            (Some(entering), _) => Some(entering),
+    ) -> Option<usize> {
+        let id = self.voices[slot].as_ref().and_then(|v| v.id)?;
+        let (target, installed) = match (entering, voice) {
+            (Some(entering), _) => {
+                if let Some(v) = self.voices[slot].as_mut() {
+                    v.id = None;
+                }
+                (Some(entering), None)
+            }
             (None, Some(mut voice)) => {
+                // Copy while `slot` still carries `MAIN_VOICE` so `copy_params` sees it.
                 self.copy_params(&mut voice);
+                if let Some(v) = self.voices[slot].as_mut() {
+                    v.id = None;
+                }
                 // With every slot taken, the leaving cue gives up its tail for it.
                 let free = self.free_slot().or_else(|| {
                     self.remove_voice(slot);
@@ -1236,13 +1280,16 @@ impl AudioEngine {
                 if let Some(free) = free {
                     self.install(free, voice);
                 }
-                free
+                (free, free)
             }
-            (None, None) => None,
+            (None, None) => {
+                if let Some(v) = self.voices[slot].as_mut() {
+                    v.id = None;
+                }
+                (None, None)
+            }
         };
-        let Some(target) = target else {
-            return;
-        };
+        let target = target?;
         if let Some(voice) = self.voices[target].as_mut() {
             voice.id = Some(id);
             voice.role = Role::Cue;
@@ -1256,6 +1303,7 @@ impl AudioEngine {
                 },
             );
         }
+        installed
     }
 
     /// Scale the voices (all of the mix so far) by the transport fade, moving it a step per

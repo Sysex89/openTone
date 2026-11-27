@@ -3699,3 +3699,293 @@ fn random_choice_is_set_in_the_inspector() {
     press(&mut harness, Modifiers::NONE, Key::Enter);
     assert_eq!(element(&harness, 0).random().weights, [1.0, 3.0]);
 }
+
+#[test]
+fn unchecking_follows_on_a_track_effect_does_not_panic() {
+    let mut harness = harness(app());
+    harness.state_mut().state.select_layer(0);
+    harness.run_steps(3);
+    choose(&mut harness, "Add effect", "Low-pass");
+    // Check `follows` on Cutoff, then uncheck it: must remove without panicking.
+    harness.get_all_by_label("follows").next().unwrap().click();
+    harness.run_steps(3);
+    assert_eq!(cue_of(&harness, 0).layers[0].effects[0].follow.len(), 1);
+    harness.get_all_by_label("follows").next().unwrap().click();
+    harness.run_steps(3);
+    assert!(cue_of(&harness, 0).layers[0].effects[0].follow.is_empty());
+}
+
+#[test]
+fn four_or_more_overlapping_clips_stay_clickable() {
+    let mut harness = harness(app());
+    // Element 0 already has 2 overlapping clips at offset 0; add 3 more (5 lanes total).
+    for i in 0..3 {
+        let data = runtime::AudioData::new(
+            format!("extra_{i}.wav"),
+            format!("/audio/extra_{i}.wav"),
+            SR,
+            vec![vec![0.5; SR as usize / 2]],
+        )
+        .unwrap();
+        harness.state_mut().engine.send(EngineMessage::AddClip {
+            bank_id: 0,
+            cue_id: 0,
+            element_id: 0,
+            clip: Clip::new(Arc::new(data), 0),
+        });
+    }
+    harness.run_steps(3);
+    assert_eq!(element(&harness, 0).clips.len(), 5);
+    // Click lane 0 (y = 8 px into the 80 px track, 5 lanes = 16 px each) at 0.05 s.
+    let pos = timeline_pos(&harness, 0.05, 8.0);
+    harness.input_mut().events.extend([
+        egui::Event::PointerMoved(pos),
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: Modifiers::NONE,
+        },
+    ]);
+    harness.run_steps(1);
+    harness.input_mut().events.push(egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: Modifiers::NONE,
+    });
+    harness.run_steps(2);
+    assert!(
+        harness.state().state.selection.selected_clip_id.is_some(),
+        "clip in 5-lane stacked element is still clickable"
+    );
+}
+
+#[test]
+fn loop_handle_drags_smoothly_under_snap_and_releases_outside_window() {
+    let mut harness = harness(app());
+    harness
+        .state_mut()
+        .engine
+        .send(EngineMessage::SetLoopEnabled { enabled: true });
+    harness
+        .state_mut()
+        .engine
+        .send(EngineMessage::SetLoopRange {
+            start: 0,
+            end: SR as u64,
+        });
+    harness.state_mut().state.snap_enabled = true;
+    harness.state_mut().state.snap_interval_samples = SR as u64 / 2; // 0.5 s grid
+    harness.run_steps(3);
+
+    // Drag the loop end handle (at 1.0 s) rightwards to 2.0 s in small 0.05 s steps.
+    let start_pos = timeline_pos(&harness, 1.0, 20.0);
+    harness.input_mut().events.extend([
+        egui::Event::PointerMoved(start_pos),
+        egui::Event::PointerButton {
+            pos: start_pos,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: Modifiers::NONE,
+        },
+    ]);
+    harness.run_steps(1);
+    for step in 1..=20 {
+        let pos = timeline_pos(&harness, 1.0 + 0.05 * step as f32, 20.0);
+        harness
+            .input_mut()
+            .events
+            .push(egui::Event::PointerMoved(pos));
+        harness.run_steps(1);
+    }
+    let end_after_drag = harness.state().state.loop_end;
+    assert_eq!(
+        end_after_drag,
+        2 * SR as u64,
+        "loop handle moved to 2.0 s across snap grid in small steps"
+    );
+
+    // Simulate leaving the window (`PointerGone` -> hover_pos() is None) and releasing there.
+    let outside = egui::pos2(-50.0, -50.0);
+    harness.input_mut().events.extend([
+        egui::Event::PointerGone,
+        egui::Event::PointerButton {
+            pos: outside,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: Modifiers::NONE,
+        },
+    ]);
+    harness.run_steps(1);
+
+    // Moving the unpressed pointer back inside must NOT drag the loop handle further.
+    let away = timeline_pos(&harness, 4.0, 20.0);
+    harness
+        .input_mut()
+        .events
+        .push(egui::Event::PointerMoved(away));
+    harness.run_steps(2);
+    assert_eq!(
+        harness.state().state.loop_end,
+        end_after_drag,
+        "loop drag released cleanly after leaving window"
+    );
+}
+
+#[test]
+fn saving_clears_modified_after_shrinking_a_parameter_range_or_adding_label_only_param() {
+    let dir = temp_dir("save_modified_params");
+    let path = dir.join("proj.rgxproj");
+    let mut harness = harness(app());
+    // Set parameter `tension` to 0.8, then shrink its range to 0..=0.5.
+    harness
+        .state_mut()
+        .engine
+        .send(EngineMessage::DefineParameter {
+            name: "tension".into(),
+            definition: Some(ParameterDef::new(0.2, 0.0, 1.0)),
+        });
+    harness.state_mut().engine.set_parameter("tension", 0.8);
+    harness
+        .state_mut()
+        .engine
+        .send(EngineMessage::DefineParameter {
+            name: "tension".into(),
+            definition: Some(ParameterDef::new(0.2, 0.0, 0.5)),
+        });
+    // Also add a label-only parameter and set a value on it.
+    harness
+        .state_mut()
+        .engine
+        .send(EngineMessage::SetParameterLabels {
+            name: "mood".into(),
+            labels: vec![("calm".into(), 0.0)],
+        });
+    harness.state_mut().engine.set_parameter("mood", 0.0);
+    harness.run_steps(3);
+
+    // Save project to disk.
+    harness
+        .state_mut()
+        .engine
+        .send(EngineMessage::SaveProject { path: path.clone() });
+    harness.run_steps(2);
+    {
+        let app = harness.state_mut();
+        daw::ui::status_panel::save_project(&mut app.state, &mut app.engine, false);
+    }
+    harness.run_steps(2);
+    assert!(
+        !daw::ui::unsaved_prompt::is_modified(&harness.state().state, &harness.state().engine),
+        "project is clean after Save"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn resizing_left_edge_past_right_edge_clamps_instead_of_teleporting() {
+    let mut harness = harness(app());
+    // Select Element 1 ("Crossfade", spanning 1.0 s..2.0 s = 48_000..96_000) so its resize
+    // handles are active.
+    harness.state_mut().state.select_element(1);
+    harness.run_steps(2);
+    let mut left_edge = timeline_pos(&harness, 1.0, 40.0);
+    left_edge.x += 2.0; // inside the element's left resize handle
+    let far_right = timeline_pos(&harness, 4.0, 40.0);
+    harness.input_mut().events.extend([
+        egui::Event::PointerMoved(left_edge),
+        egui::Event::PointerButton {
+            pos: left_edge,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: Modifiers::NONE,
+        },
+    ]);
+    harness.run_steps(1);
+    harness
+        .input_mut()
+        .events
+        .push(egui::Event::PointerMoved(far_right));
+    harness.run_steps(1);
+    harness.input_mut().events.push(egui::Event::PointerButton {
+        pos: far_right,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: Modifiers::NONE,
+    });
+    harness.run_steps(3);
+    let el = element(&harness, 1);
+    assert_eq!(
+        el.start_time_samples + el.duration_samples,
+        2 * SR as u64,
+        "right edge stayed fixed at 2.0 s: start={}, dur={}",
+        el.start_time_samples,
+        el.duration_samples
+    );
+    assert_eq!(el.duration_samples, 1000);
+}
+
+#[test]
+fn dragging_a_zero_length_jump_at_zero_does_not_panic() {
+    let mut harness = harness(app());
+    harness.state_mut().engine.send(EngineMessage::AddJump {
+        bank_id: 0,
+        cue_id: 0,
+        start: 0,
+        end: 0,
+    });
+    harness.run_steps(3);
+    // Drag on the jump strip at t = 0 (y in top half of ruler).
+    let at_zero = timeline_pos(&harness, 0.0, -24.0);
+    let right = timeline_pos(&harness, 0.5, -24.0);
+    harness.input_mut().events.extend([
+        egui::Event::PointerMoved(at_zero),
+        egui::Event::PointerButton {
+            pos: at_zero,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: Modifiers::NONE,
+        },
+    ]);
+    harness.run_steps(1);
+    harness.input_mut().events.extend([
+        egui::Event::PointerMoved(right),
+        egui::Event::PointerButton {
+            pos: right,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: Modifiers::NONE,
+        },
+    ]);
+    harness.run_steps(2);
+}
+
+#[test]
+fn switching_to_empty_bank_or_other_cue_clears_selection_and_active_cue() {
+    let mut harness = harness(app());
+    // Select clip 0 in Bank 0 / Cue 0, then create an empty Bank 1.
+    harness.state_mut().state.select_clip(0);
+    harness.state_mut().engine.send(EngineMessage::CreateBank {
+        name: "Empty Bank".into(),
+        load_priority: runtime::LoadPriority::Essential,
+    });
+    harness.run_steps(3);
+
+    // Click "Empty Bank" in Bank Browser.
+    click(&mut harness, "Empty Bank");
+    assert_eq!(harness.state().state.current_bank_id, Some(1));
+    assert_eq!(harness.state().state.current_cue_id, None);
+    assert_eq!(harness.state().engine.active_cue(), None);
+    assert!(harness.state().state.selection.selected_clip_id.is_none());
+
+    // Pressing Delete while viewing the empty bank must NOT delete Bank 0 / Cue 0's clip 0.
+    press(&mut harness, Modifiers::NONE, Key::Delete);
+    let bank0 = harness.state().engine.session().get_bank(0).unwrap();
+    let cue0 = bank0.get_cue(0).unwrap();
+    assert_eq!(
+        cue0.layers[0].elements[0].clips.len(),
+        2,
+        "clips in previous bank untouched"
+    );
+}

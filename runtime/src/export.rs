@@ -155,7 +155,7 @@ pub fn session_from_export(
                 layer.effects = export_layer
                     .effects
                     .iter()
-                    .map(crate::Effect::from_file)
+                    .map(|e| crate::Effect::from_file(&e.to_track_effect()))
                     .collect();
                 for (element_index, export_element) in export_layer.elements.iter().enumerate() {
                     let element_id = cue.next_element_id();
@@ -177,17 +177,21 @@ pub fn session_from_export(
                     element.set_behavior_params(params);
                     for export_clip in &export_element.clips {
                         let offset = scale(export_clip.element_offset_samples);
-                        let loaded = assets
-                            .get(&export_clip.asset_key)
-                            .context("audio file is not listed in the export")
-                            .and_then(|asset| {
+                        let length = scale(export_clip.length_samples);
+                        let (mut clip, warning) = match assets.get(&export_clip.asset_key) {
+                            None => (
+                                Clip::missing(
+                                    "",
+                                    format!("{:016x}", export_clip.asset_key.0),
+                                    offset,
+                                    length,
+                                ),
+                                Some("audio file is not listed in the export".to_string()),
+                            ),
+                            Some(asset) => {
                                 // Absolute paths stay as they are.
                                 let path = base_dir.join(&asset.path);
                                 let path = path.to_string_lossy();
-                                if essential {
-                                    return loader.clip(&path, offset);
-                                }
-                                // Keeps its place and length until the bank is loaded.
                                 let name = asset.original_name.clone().unwrap_or_else(|| {
                                     Path::new(&asset.path)
                                         .file_name()
@@ -195,38 +199,40 @@ pub fn session_from_export(
                                             n.to_string_lossy().into_owned()
                                         })
                                 });
-                                Ok(Clip::missing(
-                                    path,
-                                    name,
-                                    offset,
-                                    scale(export_clip.length_samples),
-                                ))
-                            });
-                        match loaded {
-                            Ok(mut clip) => {
-                                clip.id = cue.next_clip_id();
-                                clip.element_id = element_id;
-                                clip.set_gain_db(export_clip.gain_db);
-                                clip.set_trim(
-                                    scale(export_clip.source_offset_samples),
-                                    scale(export_clip.length_samples),
-                                );
-                                clip.set_fades(
-                                    scale(export_clip.fade_in_samples),
-                                    scale(export_clip.fade_out_samples),
-                                );
-                                clip.fade_curve = match export_clip.fade_curve {
-                                    file_format::project::model::FadeCurve::Linear => {
-                                        crate::CrossfadeCurve::Linear
+                                if essential {
+                                    match loader.clip(&path, offset) {
+                                        Ok(clip) => (clip, None),
+                                        Err(e) => (
+                                            Clip::missing(path, name, offset, length),
+                                            Some(format!("{e:#}")),
+                                        ),
                                     }
-                                    file_format::project::model::FadeCurve::EqualPower => {
-                                        crate::CrossfadeCurve::EqualPower
-                                    }
-                                };
-                                element.add_clip(clip);
+                                } else {
+                                    // Keeps its place and length until the bank is loaded.
+                                    (Clip::missing(path, name, offset, length), None)
+                                }
                             }
-                            Err(e) => warnings.push(format!("{bank_name} / {cue_name}: {e:#}")),
+                        };
+                        if let Some(err) = warning {
+                            warnings.push(format!("{bank_name} / {cue_name}: {err}"));
                         }
+                        clip.id = cue.next_clip_id();
+                        clip.element_id = element_id;
+                        clip.set_gain_db(export_clip.gain_db);
+                        clip.set_trim(scale(export_clip.source_offset_samples), length);
+                        clip.set_fades(
+                            scale(export_clip.fade_in_samples),
+                            scale(export_clip.fade_out_samples),
+                        );
+                        clip.fade_curve = match export_clip.fade_curve {
+                            file_format::project::model::FadeCurve::Linear => {
+                                crate::CrossfadeCurve::Linear
+                            }
+                            file_format::project::model::FadeCurve::EqualPower => {
+                                crate::CrossfadeCurve::EqualPower
+                            }
+                        };
+                        element.add_clip(clip);
                     }
                     layer.add_element(element);
                 }

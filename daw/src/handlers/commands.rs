@@ -274,7 +274,9 @@ pub fn delete_selection(state: &mut DawState, engine: &mut AudioEngineHandle) {
             return;
         }
     }
-    if let Some(clip_id) = state.selection.selected_clip_id {
+    if state.current_cue_id.is_some()
+        && let Some(clip_id) = state.selection.selected_clip_id
+    {
         engine.send(EngineMessage::DeleteClip(clip_id));
         state.selection.selected_clip_id = None;
         state.interaction.dragging_clip = None;

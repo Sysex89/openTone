@@ -81,3 +81,44 @@ fn a_connected_client_reads_what_the_engine_plays() {
         std::thread::sleep(Duration::from_millis(60));
     }
 }
+
+#[test]
+fn dropping_the_handle_closes_live_link_clients_and_releases_the_port() {
+    let (mut handle, mut engine) = create_engine(SR, 2);
+    let port = handle.enable_live_link(0).unwrap();
+
+    let client = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    let mut lines = BufReader::new(client);
+
+    // Ensure the client has been accepted and receives a snapshot.
+    let mut buf = vec![0.0f32; 512 * 2];
+    engine.process_block(&mut buf);
+    handle.poll_events().for_each(drop);
+    let mut line = String::new();
+    let n = lines.read_line(&mut line).unwrap();
+    assert!(n > 0, "connected client received a snapshot");
+
+    // Dropping the handle shuts down the accept & write threads, disconnects clients,
+    // and frees the port immediately for reuse.
+    drop(handle);
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        line.clear();
+        match lines.read_line(&mut line) {
+            Ok(0) => break, // EOF
+            Ok(_) => assert!(Instant::now() < deadline, "client never saw EOF"),
+            Err(_) => break,
+        }
+    }
+
+    let (mut second, _engine2) = create_engine(SR, 2);
+    assert_eq!(
+        second.enable_live_link(port).unwrap(),
+        port,
+        "port is immediately reusable after the previous handle drops"
+    );
+}

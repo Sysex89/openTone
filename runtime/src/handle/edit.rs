@@ -7,13 +7,13 @@
 use std::collections::HashMap;
 
 use super::{
-    AudioEngineHandle, EngineMessage, MAX_CLIP_GAIN_DB, PastedElement, PendingLoad, UIEvent,
-    cue_mut, default_session, find_element_mut, move_target,
+    AudioEngineHandle, Command, EngineMessage, MAX_CLIP_GAIN_DB, PastedElement, PendingLoad,
+    UIEvent, cue_mut, default_session, find_element_mut, move_target,
 };
 use crate::cue::{CueRule, Jump, Marker, TempoMarker};
 use crate::element::{Clip, Element, ElementType};
 use crate::layer::Layer;
-use crate::{Bank, BankId, Cue, CueId, ParameterDef, Session, StateGroup};
+use crate::{Bank, BankId, Cue, CueId, MAIN_VOICE, ParameterDef, Session, StateGroup};
 
 /// Tempo used in place of one that is not a positive number.
 const FALLBACK_BPM: f64 = 120.0;
@@ -347,6 +347,7 @@ impl AudioEngineHandle {
                 });
             }
             M::SelectCue { bank_id, cue_id } => return self.select_cue(bank_id, cue_id),
+            M::ClearActiveCue => return self.clear_active_cue(),
             M::RenameCue {
                 bank_id,
                 cue_id,
@@ -365,6 +366,18 @@ impl AudioEngineHandle {
                 Some(def) => {
                     let def = ParameterDef::new(def.default, def.min, def.max)
                         .with_speed(def.rise, def.fall);
+                    if let Some((id, Some(value))) = self.params.get_mut(&name) {
+                        let clamped = def.clamp(*value);
+                        if clamped != *value {
+                            *value = clamped;
+                            let id = *id;
+                            self.outbox.push_back(Command::SetParam {
+                                id,
+                                value: clamped,
+                                immediate: true,
+                            });
+                        }
+                    }
                     self.session.parameters.insert(name, def);
                 }
                 None => {
@@ -386,7 +399,14 @@ impl AudioEngineHandle {
                 };
             }
             M::SetFadeTime { ms } => self.session.global_settings.fade_ms = ms,
-            M::SetDucking { duck } => self.session.global_settings.duck = duck,
+            M::SetDucking { mut duck } => {
+                duck.depth_db = if duck.depth_db.is_nan() {
+                    0.0
+                } else {
+                    duck.depth_db.min(0.0)
+                };
+                self.session.global_settings.duck = duck;
+            }
             M::AddStateGroup { name } => self.session.state_groups.push(StateGroup::new(name)),
             M::SetStateGroup { index, group } => {
                 if let Some(slot) = self.session.state_groups.get_mut(index) {
@@ -540,6 +560,9 @@ impl AudioEngineHandle {
             .collect();
         let sources: Vec<(BankId, CueId, u64)> =
             elements.iter().filter_map(|p| p.link_to).collect();
+        let bank_loaded = self.session.get_bank(bank_id).is_some_and(|b| b.is_loaded);
+        let loader = self.loads.loader().clone();
+        let mut needs_audio = false;
         if let Some(cue) = cue_mut(&mut self.session, bank_id, cue_id) {
             let tracks = elements.iter().map(|e| e.track + 1).max().unwrap_or(0);
             while cue.layers.len() < tracks {
@@ -549,6 +572,16 @@ impl AudioEngineHandle {
                 let id = cue.next_element_id();
                 let source = &pasted.element;
                 let mut copy = source.duplicate(id, source.name.clone(), || cue.next_clip_id());
+                for clip in &mut copy.clips {
+                    if !bank_loaded {
+                        clip.data = None;
+                    } else if clip.data.is_none() {
+                        clip.data = loader.loaded(&clip.asset_id);
+                        if clip.data.is_none() {
+                            needs_audio = true;
+                        }
+                    }
+                }
                 let layer = &mut cue.layers[pasted.track];
                 copy.layer_id = layer.id;
                 copy.start_time_samples = pasted.start_time_samples;
@@ -559,6 +592,9 @@ impl AudioEngineHandle {
         // The links take their originals' contents as they are now.
         for source in sources {
             self.sync_links(source);
+        }
+        if needs_audio {
+            self.request_bank_audio(bank_id);
         }
     }
 
@@ -579,7 +615,27 @@ impl AudioEngineHandle {
 
     /// Add a bank under a new ID.
     fn add_bank(&mut self, mut bank: Bank) {
-        bank.id = self.session.allocate_bank_id();
+        let old_id = bank.id;
+        let new_id = self.session.allocate_bank_id();
+        bank.id = new_id;
+        // Remap intra-bank cue rules to the new bank ID and drop rules whose target bank
+        // belonged to another session.
+        for cue in bank.cues.values_mut() {
+            cue.rules.retain_mut(|rule| {
+                if rule.to.0 != old_id {
+                    return false;
+                }
+                rule.to.0 = new_id;
+                if let Some((bridge_bank, _)) = &mut rule.bridge {
+                    if *bridge_bank == old_id {
+                        *bridge_bank = new_id;
+                    } else {
+                        rule.bridge = None;
+                    }
+                }
+                true
+            });
+        }
         // Its links are its own: new IDs, so none joins an element of another bank.
         let mut renumbered: HashMap<u64, u64> = HashMap::new();
         let elements = bank
@@ -640,6 +696,19 @@ impl AudioEngineHandle {
         if self.session.get_bank(bank_id).is_some_and(|b| !b.is_loaded) {
             self.load_bank(bank_id);
         }
+        true
+    }
+
+    /// Clear the active cue (for example, when selecting an empty bank). Returns whether it
+    /// changed.
+    fn clear_active_cue(&mut self) -> bool {
+        if self.active_cue.is_none() {
+            return false;
+        }
+        self.active_cue = None;
+        self.is_playing = false;
+        self.pending_cue = None;
+        self.after_bridge.remove(&MAIN_VOICE);
         true
     }
 
@@ -794,7 +863,14 @@ fn move_element(cue: &mut Cue, element_id: u64, new_layer_id: u64, (start, durat
 /// [`move_target`]); if that element is not there, the clip stays where it was.
 fn move_clip(cue: &mut Cue, clip_id: u64, new_element_id: u64, offset: u64) {
     let new_element_id = move_target(cue, clip_id, new_element_id);
-    let target_exists = find_element_mut(cue, new_element_id).is_some();
+    let Some(target) = find_element_mut(cue, new_element_id) else {
+        return;
+    };
+    // Staying in the same element: update in place so clip indices stay put.
+    if let Some(clip) = target.clips.iter_mut().find(|c| c.id == clip_id) {
+        clip.element_offset_samples = offset;
+        return;
+    }
     let removed = cue
         .layers
         .iter_mut()
@@ -803,14 +879,9 @@ fn move_clip(cue: &mut Cue, clip_id: u64, new_element_id: u64, offset: u64) {
     let Some(mut clip) = removed else {
         return;
     };
-    let element_id = if target_exists {
-        clip.element_offset_samples = offset;
-        new_element_id
-    } else {
-        clip.element_id
-    };
-    if let Some(element) = find_element_mut(cue, element_id) {
-        clip.element_id = element_id;
+    clip.element_offset_samples = offset;
+    if let Some(element) = find_element_mut(cue, new_element_id) {
+        clip.element_id = new_element_id;
         element.add_clip(clip);
     }
 }

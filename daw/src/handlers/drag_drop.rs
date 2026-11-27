@@ -440,10 +440,11 @@ impl DragDropHandler {
 
             let (new_start_samples, new_duration_samples) = match resize_state.edge {
                 ElementEdge::Left => {
-                    // Resizing left edge: change start position and adjust duration
-                    let new_start = new_position_samples.max(0) as u64;
+                    // Resizing left edge: keep the right edge fixed and enforce the minimum size.
                     let original_end = original_start + original_duration as i64;
-                    let new_duration = (original_end - new_start as i64).max(1000) as u64; // Min 1000 samples
+                    let max_start = (original_end - 1000).max(0);
+                    let new_start = new_position_samples.clamp(0, max_start) as u64;
+                    let new_duration = (original_end - new_start as i64).max(1000) as u64;
                     (new_start, new_duration)
                 }
                 ElementEdge::Right => {

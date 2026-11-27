@@ -259,26 +259,44 @@ pub fn build_bank_project(state: &DawState, bank_id: BankId) -> Option<Project> 
             assets.push(clip.asset_path.clone());
         }
     }
-    // The definitions of the parameters the bank's rules read.
-    let read: Vec<&str> = bank
-        .cues
-        .iter()
-        .flat_map(|c| c.layers.iter())
-        .flat_map(|l| l.elements.iter())
-        .filter_map(|e| match &e.behavior {
-            ElementPlaybackMode::Conditional(spec) => Some(spec.rules.iter()),
-            _ => None,
-        })
-        .flatten()
-        .filter_map(|rule| match &rule.predicate {
-            ConditionPredicate::ExternalParamCmp { key, .. } => Some(key.as_str()),
-            _ => None,
-        })
-        .collect();
+    // The definitions and labels of the parameters the bank reads (conditional rules, track
+    // volume curves, effect followers, and jump conditions).
+    let mut read: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    for cue in &bank.cues {
+        for jump in &cue.jumps {
+            if let Some(cond) = &jump.condition {
+                read.insert(cond.key.as_str());
+            }
+        }
+        for layer in &cue.layers {
+            if let Some(curve) = &layer.volume_curve {
+                read.insert(curve.parameter.as_str());
+            }
+            for effect in &layer.effects {
+                for follow in &effect.follow {
+                    read.insert(follow.parameter.as_str());
+                }
+            }
+            for element in &layer.elements {
+                if let ElementPlaybackMode::Conditional(spec) = &element.behavior {
+                    for rule in &spec.rules {
+                        if let ConditionPredicate::ExternalParamCmp { key, .. } = &rule.predicate {
+                            read.insert(key.as_str());
+                        }
+                    }
+                }
+            }
+        }
+    }
     project
         .session
         .parameters
-        .retain(|p| read.contains(&p.name.as_str()));
+        .retain(|p| read.contains(p.name.as_str()));
+    project
+        .session
+        .parameter_labels
+        .retain(|l| read.contains(l.name.as_str()));
+    project.session.state_groups.clear();
     project.session.banks = vec![bank];
     project.assets = assets
         .into_iter()
@@ -1124,5 +1142,103 @@ mod tests {
         element_ids.dedup();
         assert_eq!((element_ids.len(), clip_ids.len()), (n_el, n_clip));
         assert_ne!(cue.layers[0].id, cue.layers[1].id);
+    }
+
+    #[test]
+    fn bank_export_keeps_curve_effect_and_jump_params_and_drops_foreign_states_and_labels() {
+        let mut state = DawState::new(ENGINE_RATE);
+        let (mut engine, _audio) = runtime::create_engine(ENGINE_RATE, 2);
+        engine.send(runtime::EngineMessage::AddLayerToCue {
+            bank_id: 0,
+            cue_id: 0,
+        });
+        // Bank 0 reads `vol_p` (volume curve), `fx_p` (effect follow), `jump_p` (jump condition).
+        engine.send(runtime::EngineMessage::SetLayerVolumeCurve {
+            bank_id: 0,
+            cue_id: 0,
+            layer_id: 0,
+            curve: Some(runtime::VolumeCurve::new(
+                "vol_p",
+                [(0.0, -20.0), (1.0, 0.0)],
+            )),
+        });
+        let mut lp = runtime::Effect::new(runtime::EffectKind::LowPass {
+            cutoff_hz: 1000.0,
+            q: 0.707,
+        });
+        lp.follow.push(runtime::Follow {
+            setting: "cutoff_hz".into(),
+            parameter: "fx_p".into(),
+            points: vec![(0.0, 200.0), (1.0, 8000.0)],
+        });
+        engine.send(runtime::EngineMessage::SetLayerEffects {
+            bank_id: 0,
+            cue_id: 0,
+            layer_id: 0,
+            effects: vec![lp],
+        });
+        engine.send(runtime::EngineMessage::AddJump {
+            bank_id: 0,
+            cue_id: 0,
+            start: 0,
+            end: 48_000,
+        });
+        engine.send(runtime::EngineMessage::SetJump {
+            bank_id: 0,
+            cue_id: 0,
+            jump: runtime::Jump {
+                id: 0,
+                start: 0,
+                end: 48_000,
+                condition: Some(runtime::ParamCondition {
+                    key: "jump_p".into(),
+                    op: runtime::CmpOp::Gt,
+                    value: 0.5,
+                }),
+                at: runtime::JumpAt::End,
+                to: runtime::JumpTo::Start,
+            },
+        });
+        for name in ["vol_p", "fx_p", "jump_p", "unrelated_p"] {
+            engine.send(runtime::EngineMessage::DefineParameter {
+                name: name.into(),
+                definition: Some(runtime::ParameterDef::new(0.5, 0.0, 1.0)),
+            });
+            engine.send(runtime::EngineMessage::SetParameterLabels {
+                name: name.into(),
+                labels: vec![("low".into(), 0.0)],
+            });
+        }
+        engine.send(runtime::EngineMessage::AddStateGroup {
+            name: "ForeignStates".into(),
+        });
+        for event in engine.poll_events() {
+            if let runtime::UIEvent::SessionUpdated(info) = event {
+                state.update_session(info);
+            }
+        }
+
+        let exported = build_bank_project(&state, 0).expect("bank export");
+        let mut param_names: Vec<&str> = exported
+            .session
+            .parameters
+            .iter()
+            .map(|p| p.name.as_str())
+            .collect();
+        param_names.sort_unstable();
+        assert_eq!(param_names, ["fx_p", "jump_p", "vol_p"]);
+
+        let mut label_names: Vec<&str> = exported
+            .session
+            .parameter_labels
+            .iter()
+            .map(|l| l.name.as_str())
+            .collect();
+        label_names.sort_unstable();
+        assert_eq!(label_names, ["fx_p", "jump_p", "vol_p"]);
+        assert!(
+            exported.session.state_groups.is_empty(),
+            "unrelated state groups are not leaked into .rgxbank"
+        );
     }
 }

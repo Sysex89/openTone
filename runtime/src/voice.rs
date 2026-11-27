@@ -624,7 +624,7 @@ pub(crate) fn next_point(points: &[u64], graph: &CueGraph, playhead: u64) -> Opt
 pub(crate) fn reaches(points: &[u64], graph: &CueGraph, playhead: u64) -> bool {
     next_point(points, graph, playhead).is_some()
         || graph.loop_range.is_some_and(|(start, end)| {
-            playhead < end && points.iter().any(|&p| p > start && p <= end)
+            playhead <= end && points.iter().any(|&p| p >= start && p <= end)
         })
 }
 
@@ -637,7 +637,7 @@ pub(crate) fn exit_point(
     playhead: u64,
     now: u64,
 ) -> Option<u64> {
-    let reached = |point: u64| if point > playhead { point } else { now };
+    let reached = |point: u64| if point >= playhead { point } else { now };
     match exit {
         ExitPlan::Now => Some(now),
         ExitPlan::At(points) => {
@@ -649,7 +649,7 @@ pub(crate) fn exit_point(
             }
             // Inside a loop holding an exit point, the playhead comes round to it.
             let in_loop = graph.loop_range.is_some_and(|(start, end)| {
-                playhead < end && points.iter().any(|&p| p > start && p <= end)
+                playhead <= end && points.iter().any(|&p| p >= start && p <= end)
             });
             if in_loop { None } else { Some(now) }
         }

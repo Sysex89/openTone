@@ -137,6 +137,8 @@ impl BankBrowser {
                                         bank_id: bank.id,
                                         cue_id,
                                     });
+                                } else {
+                                    engine.send(runtime::EngineMessage::ClearActiveCue);
                                 }
                                 selection_changed = true;
                             }
@@ -238,7 +240,7 @@ impl BankBrowser {
 
                                         let cue_response =
                                             ui.selectable_label(is_current_cue, cue_text);
-                                        if cue_response.clicked() {
+                                        if cue_response.clicked() && !is_current_cue {
                                             state.current_cue_id = Some(cue.id);
                                             selection_changed = true;
                                             engine.send(runtime::EngineMessage::SelectCue {
@@ -424,6 +426,7 @@ impl BankBrowser {
                     }
                 });
                 if selection_changed {
+                    state.clear_selection();
                     state.sync_loop_from_current_cue();
                 }
                 if let Some(bank_id) = export_bank {

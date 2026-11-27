@@ -3652,3 +3652,608 @@ fn a_reverb_tail_outlasts_its_clip_and_an_edit() {
         "the tail carries on through the edit: {before} then {after}"
     );
 }
+
+#[test]
+fn loop_end_and_cue_end_exit_on_time_when_fade_exceeds_remaining() {
+    // Looping cue with LoopEnd exit and 500 ms fade (24_000 frames), requested 8_000 frames
+    // before loop_end (48_000): must hand over at 48_000, not play another full loop.
+    let mut rig = two_cue_rig(0);
+    rig.set_loop(0, 48_000);
+    rig.send(EngineMessage::SetCueLeave {
+        bank_id: 0,
+        cue_id: 0,
+        leave: runtime::Leave {
+            exit: runtime::ExitAt::LoopEnd,
+            fade_out_ms: Some(500),
+            tail_ms: 0,
+            ..Default::default()
+        },
+    });
+    rig.send(EngineMessage::Play);
+    let _ = rig.render(40_000);
+    rig.handle.transition_to(0, 1);
+    let out = play_frames(&mut rig, 10_000);
+    assert_eq!(
+        frame_of(out[8_000]),
+        0,
+        "hands over at loop_end (48_000), not a full loop later"
+    );
+    assert_eq!(rig.handle.active_cue(), Some((0, 1)));
+
+    // Non-looping cue with CueEnd exit and fade longer than remaining time: must hand over at
+    // cue_end (10_000), not after extra silence.
+    let mut rig = Rig::new().with_element(ElementType::Sequential, 0, 10_000);
+    rig.add_clip(0, dc_clip(1, 10_000, 0.5));
+    let second = add_cue(&mut rig, "Second", ramp_clip(20_000), 20_000);
+    rig.send(EngineMessage::SetCueLeave {
+        bank_id: 0,
+        cue_id: 0,
+        leave: runtime::Leave {
+            exit: runtime::ExitAt::CueEnd,
+            fade_out_ms: Some(500),
+            tail_ms: 0,
+            ..Default::default()
+        },
+    });
+    rig.send(EngineMessage::Play);
+    let _ = rig.render(8_000);
+    rig.handle.transition_to(0, second);
+    let out = play_frames(&mut rig, 4_000);
+    assert_eq!(
+        frame_of(out[2_000]),
+        0,
+        "hands over at cue_end (10_000), not after fade_out_ms"
+    );
+    assert_eq!(rig.handle.active_cue(), Some((0, second)));
+}
+
+#[test]
+fn exit_at_next_marker_wraps_across_loop_end_and_matches_loop_start() {
+    // Marker at 12_000 inside loop (0, 48_000); transition requested at 20_000 (past marker).
+    // Must wrap around loop_end (48_000 -> 0) and hand over at 12_000, not hard-cut at 48_000.
+    let mut rig = two_cue_rig(0);
+    rig.set_loop(0, 48_000);
+    marker(&mut rig, 0, "exit", 12_000);
+    rig.send(EngineMessage::SetCueLeave {
+        bank_id: 0,
+        cue_id: 0,
+        leave: runtime::Leave {
+            exit: runtime::ExitAt::NextMarker {
+                named: Some("exit".into()),
+            },
+            fade_out_ms: Some(100),
+            tail_ms: 0,
+            ..Default::default()
+        },
+    });
+    rig.send(EngineMessage::Play);
+    let _ = rig.render(20_000);
+    rig.handle.transition_to(0, 1);
+    // 28_000 frames to loop_end + 12_000 frames to marker = 40_000 frames away.
+    let out = play_frames(&mut rig, 42_000);
+    assert_eq!(
+        out[28_500], 0.5,
+        "old cue is still playing after wrapping past loop_end"
+    );
+    assert_eq!(
+        frame_of(out[40_000]),
+        0,
+        "hands over at marker 12_000 after wrapping"
+    );
+
+    // Marker right at loop_start (0): both transitions and stingers must wait for the wrap to 0.
+    let mut rig = two_cue_rig(0);
+    rig.set_loop(0, 24_000);
+    marker(&mut rig, 0, "downbeat", 0);
+    transition(
+        &mut rig,
+        0,
+        runtime::ExitAt::NextMarker {
+            named: Some("downbeat".into()),
+        },
+        runtime::EnterAt::Start,
+    );
+    let hit = add_cue(&mut rig, "Hit", dc_clip(1, 500, 0.25), 500);
+    rig.send(EngineMessage::SetCueStinger {
+        bank_id: 0,
+        cue_id: hit,
+        stinger: runtime::StingerSettings {
+            at: runtime::StingerAt::NextMarker {
+                named: Some("downbeat".into()),
+            },
+            not_within_ms: 0,
+        },
+    });
+    rig.send(EngineMessage::Play);
+    let _ = rig.render(10_000);
+    rig.handle.play_stinger(0, hit);
+    let out = play_frames(&mut rig, 15_000);
+    assert_eq!(out[13_999], 0.5, "stinger waits for marker at loop_start");
+    assert_eq!(out[14_000], 0.75, "stinger fires right at loop_start wrap");
+
+    // And transition waits for marker at loop_start too.
+    let _ = rig.render(4_000); // now at playhead 5_360? Wait: play_frames(15_000) rendered 30*512=15_360 -> playhead 1_360!
+    // Use exact render to reach playhead 5_000:
+    rig.send(EngineMessage::Seek(5_000));
+    rig.handle.transition_to(0, 1);
+    let out = play_frames(&mut rig, 20_000);
+    assert_eq!(out[18_999], 0.5, "transition waits for loop_start marker");
+    assert_eq!(frame_of(out[19_000]), 0, "hands over at loop_start wrap");
+}
+
+#[test]
+fn added_bank_remaps_intra_bank_rules_and_drops_foreign_rules() {
+    let mut rig = two_cue_rig(0);
+    let bridge = add_cue(&mut rig, "Bridge", dc_clip(1, 1000, 0.25), 1000);
+    rig.send(EngineMessage::CreateBank {
+        name: "Other".into(),
+        load_priority: LoadPriority::Essential,
+    });
+    rig.send(EngineMessage::CreateCue {
+        bank_id: 1,
+        name: "OtherCue".into(),
+    });
+    rig.send(EngineMessage::AddCueRule {
+        bank_id: 0,
+        cue_id: 0,
+        to: (0, 1),
+    });
+    rig.send(EngineMessage::SetCueRule {
+        bank_id: 0,
+        cue_id: 0,
+        index: 0,
+        rule: runtime::CueRule {
+            to: (0, 1),
+            leave: None,
+            enter: None,
+            bridge: Some((0, bridge)),
+        },
+    });
+    rig.send(EngineMessage::AddCueRule {
+        bank_id: 0,
+        cue_id: 0,
+        to: (1, 0),
+    });
+    let imported = rig.handle.session().get_bank(0).unwrap().clone();
+    rig.send(EngineMessage::AddBank(Box::new(imported)));
+    // Bank 0 and Bank 1 already existed, so the imported bank gets BankId = 2.
+    let new_bank = rig.handle.session().get_bank(2).unwrap();
+    let rules = &new_bank.get_cue(0).unwrap().rules;
+    assert_eq!(rules.len(), 1, "foreign-bank rule dropped");
+    assert_eq!(rules[0].to, (2, 1), "intra-bank target remapped to bank 2");
+    assert_eq!(
+        rules[0].bridge,
+        Some((2, bridge)),
+        "intra-bank bridge remapped to bank 2"
+    );
+}
+
+#[test]
+fn moving_a_clip_within_its_element_keeps_clip_indices_in_order() {
+    let mut rig = Rig::new().with_element(ElementType::Sequential, 0, 10_000);
+    rig.add_clip(0, dc_clip(1, 1000, 0.25));
+    rig.add_clip(0, dc_clip(1, 1000, 0.75));
+    rig.block();
+    let ids_before: Vec<u64> = rig.handle.session().get_bank(0).unwrap().cues[&0].layers[0]
+        .elements[0]
+        .clips
+        .iter()
+        .map(|c| c.id)
+        .collect();
+    assert_eq!(ids_before.len(), 2);
+
+    rig.send(EngineMessage::MoveClip {
+        clip_id: ids_before[0],
+        new_element_offset_samples: 500,
+        new_element_id: 0,
+    });
+    let clips_after =
+        &rig.handle.session().get_bank(0).unwrap().cues[&0].layers[0].elements[0].clips;
+    let ids_after: Vec<u64> = clips_after.iter().map(|c| c.id).collect();
+    assert_eq!(ids_after, ids_before, "clip order did not scramble");
+    assert_eq!(clips_after[0].element_offset_samples, 500);
+}
+
+#[test]
+fn linked_edits_across_loaded_and_unloaded_banks_keep_audio_state_valid() {
+    let mut rig = Rig::new().with_element(ElementType::Sequential, 0, 4000);
+    rig.add_clip(0, dc_clip(1, 4000, 0.5));
+    rig.send(EngineMessage::CreateBank {
+        name: "Bank 2".into(),
+        load_priority: LoadPriority::Essential,
+    });
+    rig.send(EngineMessage::CreateCue {
+        bank_id: 1,
+        name: "Cue 2".into(),
+    });
+    let source = rig.handle.session().get_bank(0).unwrap().cues[&0].layers[0].elements[0].clone();
+    rig.send(EngineMessage::PasteElements {
+        bank_id: 1,
+        cue_id: 0,
+        elements: vec![runtime::PastedElement {
+            track: 0,
+            start_time_samples: 0,
+            element: source,
+            link_to: Some((0, 0, 0)),
+        }],
+    });
+    rig.send(EngineMessage::UnloadBank(1));
+    assert!(!rig.handle.session().get_bank(1).unwrap().is_loaded);
+    assert_eq!(rig.handle.session().get_bank(1).unwrap().memory_usage(), 0);
+
+    // Editing the linked element in the unloaded bank must NOT strip audio from bank 0.
+    rig.send(EngineMessage::RenameElementInCue {
+        bank_id: 1,
+        cue_id: 0,
+        element_id: 0,
+        new_name: "Renamed".into(),
+    });
+    assert!(
+        rig.handle.session().get_bank(0).unwrap().cues[&0].layers[0].elements[0].clips[0]
+            .data
+            .is_some(),
+        "loaded bank kept its audio"
+    );
+    assert_eq!(
+        rig.handle.session().get_bank(1).unwrap().memory_usage(),
+        0,
+        "unloaded bank stays unloaded"
+    );
+
+    // Editing in the loaded bank must NOT leak audio memory into the unloaded bank.
+    rig.send(EngineMessage::RenameElementInCue {
+        bank_id: 0,
+        cue_id: 0,
+        element_id: 0,
+        new_name: "Again".into(),
+    });
+    assert_eq!(
+        rig.handle.session().get_bank(1).unwrap().memory_usage(),
+        0,
+        "unloaded bank still holds no audio"
+    );
+}
+
+#[test]
+fn setting_ducking_depth_to_zero_while_ducked_releases_and_reengages_cleanly() {
+    let mut rig = Rig::new().with_element(ElementType::Sequential, 0, 2 * SR as u64);
+    rig.add_clip(0, dc_clip(1, 2 * SR as usize, 1.0));
+    rig.send(EngineMessage::SetDucking {
+        duck: runtime::Ducking {
+            depth_db: -12.0,
+            attack_ms: 10,
+            release_ms: 10,
+        },
+    });
+    rig.send(EngineMessage::Play);
+    rig.handle.duck();
+    let ducked = play_frames(&mut rig, 2048);
+    assert!(*ducked.last().unwrap() < 0.3, "ducked down to ~-12 dB");
+
+    // Raise depth to 0 dB while still ducked: gain must recover back to 1.0, not wedge.
+    rig.send(EngineMessage::SetDucking {
+        duck: runtime::Ducking {
+            depth_db: 0.0,
+            attack_ms: 10,
+            release_ms: 10,
+        },
+    });
+    let recovered = play_frames(&mut rig, 2048);
+    assert!(
+        (*recovered.last().unwrap() - 1.0).abs() < 1e-3,
+        "recovered to 1.0: {}",
+        recovered.last().unwrap()
+    );
+
+    // Lower depth back to -12 dB while still ducked: must duck again.
+    rig.send(EngineMessage::SetDucking {
+        duck: runtime::Ducking {
+            depth_db: -12.0,
+            attack_ms: 10,
+            release_ms: 10,
+        },
+    });
+    let reducked = play_frames(&mut rig, 2048);
+    assert!(
+        *reducked.last().unwrap() < 0.3,
+        "re-engaged ducking: {}",
+        reducked.last().unwrap()
+    );
+}
+
+#[test]
+fn bridge_transition_keeps_rule_enter_and_caller_entry_for_destination() {
+    let mut rig = two_cue_rig(0);
+    let bridge = add_cue(&mut rig, "Bridge", dc_clip(1, 1000, 0.25), 1000);
+    marker(&mut rig, 1, "chorus", 4000);
+    marker(&mut rig, bridge, "chorus", 600);
+    rig.send(EngineMessage::AddCueRule {
+        bank_id: 0,
+        cue_id: 0,
+        to: (0, 1),
+    });
+    rig.send(EngineMessage::SetCueRule {
+        bank_id: 0,
+        cue_id: 0,
+        index: 0,
+        rule: runtime::CueRule {
+            to: (0, 1),
+            leave: None,
+            enter: Some(runtime::Enter {
+                entry: runtime::EnterAt::Marker("chorus".into()),
+                ..Default::default()
+            }),
+            bridge: Some((0, bridge)),
+        },
+    });
+    rig.send(EngineMessage::Play);
+    rig.block();
+    rig.handle.transition_to(0, 1);
+    let out = play_frames(&mut rig, 3000);
+    // Bridge starts at 0 (not its "chorus" marker at 600), plays all 1000 frames.
+    assert_eq!(out[0], 0.25, "bridge starts at 0");
+    assert_eq!(out[999], 0.25, "bridge plays its full 1000 frames");
+    // Destination cue 1 enters at its "chorus" marker (frame 4000) from rule.enter.
+    assert_eq!(
+        frame_of(out[1000]),
+        4000,
+        "destination cue enters at rule.enter's marker"
+    );
+}
+
+#[test]
+fn newly_started_voice_in_reused_lower_slot_renders_in_the_same_block() {
+    let mut rig = two_cue_rig(0);
+    // Put a short stinger in slot 0? First start a bed in slot 0? Actually main voice starts
+    // in slot 0; move main voice to slot 1 by starting a bed first or by doing a handover!
+    // Cue 0 (slot 0) hands over to Cue 1 (slot 1) with a 100-frame tail on slot 0.
+    // During the next 512-frame block:
+    //   - slot 0 (Cue 0 tail) ends at frame 100 -> frees slot 0 (rendered[0] == true).
+    //   - slot 1 (Cue 1, now MAIN_VOICE) triggers a stinger at beat/marker frame 200 ->
+    //     installs stinger into free slot 0!
+    // Slot 0's new stinger MUST render frames 200..512 in that same block.
+    rig.send(EngineMessage::SetCueLeave {
+        bank_id: 0,
+        cue_id: 0,
+        leave: runtime::Leave {
+            exit: runtime::ExitAt::Now,
+            fade_out_ms: Some(0),
+            tail_ms: 0,
+            ..Default::default()
+        },
+    });
+    marker(&mut rig, 1, "hit", 200);
+    let stinger = add_cue(&mut rig, "Stinger", dc_clip(1, 500, 0.25), 500);
+    rig.send(EngineMessage::SetCueStinger {
+        bank_id: 0,
+        cue_id: stinger,
+        stinger: runtime::StingerSettings {
+            at: runtime::StingerAt::NextMarker {
+                named: Some("hit".into()),
+            },
+            not_within_ms: 0,
+        },
+    });
+    // Give Cue 0 a 100-frame tail (2 ms ≈ 96 frames) so slot 0 finishes partway through block 1.
+    rig.send(EngineMessage::SetCueLeave {
+        bank_id: 0,
+        cue_id: 0,
+        leave: runtime::Leave {
+            exit: runtime::ExitAt::Now,
+            fade_out_ms: Some(0),
+            tail_ms: 2,
+            ..Default::default()
+        },
+    });
+    rig.send(EngineMessage::Play);
+    rig.handle.transition_to(0, 1);
+    // Queue stinger on Cue 1 after Cue 1 takes MAIN_VOICE at frame 0? No, render 1 frame first?
+    // Wait: let's hand over at frame 0 of a tiny 10-frame block, then queue stinger on Cue 1!
+    let _ = rig.render(10);
+    assert_eq!(rig.handle.active_cue(), Some((0, 1)));
+    rig.handle.play_stinger(0, stinger);
+    // In this 512-frame block: slot 0 (tail) ends at ~86 frames; slot 1 (Cue 1, at playhead 10)
+    // hits marker "hit" at playhead 200 (190 frames into this block) and spawns stinger in slot 0.
+    let block = left(&rig.block());
+    // Cue 1 is a ramp (frame 200 ≈ 0.0004); stinger adds +0.25 starting at index 190.
+    assert!(block[189] < 0.05, "before stinger marker: {}", block[189]);
+    assert!(
+        block[200] > 0.2,
+        "stinger in reused slot 0 rendered in the same block: {}",
+        block[200]
+    );
+}
+
+#[test]
+fn transition_handover_copies_parameter_updates_made_while_waiting() {
+    let mut rig = Rig::new().with_element(ElementType::Sequential, 0, 10_000);
+    rig.add_clip(0, dc_clip(1, 10_000, 0.5));
+    marker(&mut rig, 0, "go", 2000);
+    transition(
+        &mut rig,
+        0,
+        runtime::ExitAt::NextMarker {
+            named: Some("go".into()),
+        },
+        runtime::EnterAt::Start,
+    );
+    // Cue 1 has a Conditional element choosing clip 0 (0.2) vs clip 1 (0.8) on `intensity > 0.5`.
+    rig.send(EngineMessage::CreateCue {
+        bank_id: 0,
+        name: "Second".into(),
+    });
+    rig.send(EngineMessage::AddLayerToCue {
+        bank_id: 0,
+        cue_id: 1,
+    });
+    rig.send(EngineMessage::AddElementToCue {
+        bank_id: 0,
+        cue_id: 1,
+        layer_id: 0,
+        element_type: ElementType::Conditional,
+        name: "cond".into(),
+        start_time_samples: 0,
+        duration_samples: 10_000,
+    });
+    rig.send(EngineMessage::AddClip {
+        bank_id: 0,
+        cue_id: 1,
+        element_id: 0,
+        clip: dc_clip(1, 10_000, 0.2),
+    });
+    rig.send(EngineMessage::AddClip {
+        bank_id: 0,
+        cue_id: 1,
+        element_id: 0,
+        clip: dc_clip(1, 10_000, 0.8),
+    });
+    rig.send(EngineMessage::SetElementBehaviorParams {
+        bank_id: 0,
+        cue_id: 1,
+        element_id: 0,
+        params: Some(serde_json::json!({
+            "strategy": "FirstMatch",
+            "default_clip": 0,
+            "rules": [{
+                "target_clip": 1,
+                "predicate": {
+                    "kind": "ExternalParamCmp",
+                    "key": "intensity",
+                    "op": "Gt",
+                    "value": 0.5
+                }
+            }]
+        })),
+    });
+    // Also read `intensity` on Cue 0 so the audio thread tracks it on Cue 0's graph.
+    rig.send(EngineMessage::SetLayerVolumeCurve {
+        bank_id: 0,
+        cue_id: 0,
+        layer_id: 0,
+        curve: Some(runtime::VolumeCurve::new(
+            "intensity",
+            [(0.0, 0.0), (1.0, 0.0)],
+        )),
+    });
+    rig.handle.set_parameter("intensity", 0.0);
+    rig.send(EngineMessage::Play);
+    rig.block(); // 0..512
+    // Queue transition while intensity == 0.0.
+    rig.handle.transition_to(0, 1);
+    rig.block(); // 512..1024
+    // Raise intensity to 1.0 BEFORE the exit marker at 2000.
+    rig.handle.set_parameter("intensity", 1.0);
+    let out = play_frames(&mut rig, 2000);
+    assert!(
+        (out[1200] - 0.8).abs() < 1e-3,
+        "entering cue received updated intensity=1.0: {}",
+        out[1200]
+    );
+}
+
+#[test]
+fn deleting_the_active_cue_cancels_an_entering_pickup_voice() {
+    let mut rig = two_cue_rig(0);
+    marker(&mut rig, 0, "exit", 4000);
+    marker(&mut rig, 1, "pickup", 0);
+    marker(&mut rig, 1, "entry", 2000);
+    rig.send(EngineMessage::SetCueLeave {
+        bank_id: 0,
+        cue_id: 0,
+        leave: runtime::Leave {
+            exit: runtime::ExitAt::NextMarker {
+                named: Some("exit".into()),
+            },
+            ..Default::default()
+        },
+    });
+    rig.send(EngineMessage::SetCueEnter {
+        bank_id: 0,
+        cue_id: 1,
+        enter: runtime::Enter {
+            entry: runtime::EnterAt::Marker("entry".into()),
+            pickup_from: Some("pickup".into()),
+            ..Default::default()
+        },
+    });
+    rig.send(EngineMessage::Play);
+    rig.handle.transition_to(0, 1);
+    // Advance into the pickup window (2000..4000): Cue 1 is now running as Role::Entering.
+    play_frames(&mut rig, 2560);
+    // Delete both cues so ClearGraph runs while Role::Entering is active.
+    rig.send(EngineMessage::DeleteCue {
+        bank_id: 0,
+        cue_id: 0,
+    });
+    rig.send(EngineMessage::DeleteCue {
+        bank_id: 0,
+        cue_id: 1,
+    });
+    let after = play_frames(&mut rig, 1024);
+    assert_eq!(
+        peak(&after),
+        0.0,
+        "pickup voice stopped with the cleared cue, not orphaned"
+    );
+}
+
+#[test]
+fn jump_region_starting_mid_block_still_jumps_in_that_block() {
+    let mut rig = Rig::new().with_element(ElementType::Sequential, 0, 10_000);
+    rig.add_clip(0, ramp_clip(10_000));
+    rig.send(EngineMessage::AddJump {
+        bank_id: 0,
+        cue_id: 0,
+        start: 100,
+        end: 300,
+    });
+    rig.send(EngineMessage::Play);
+    // One 512-frame block starting at 0 completely spans [100, 300): must jump at 300 -> 100.
+    let block = left(&rig.block());
+    assert_eq!(frame_of(block[299]), 299);
+    assert_eq!(
+        frame_of(block[300]),
+        100,
+        "jumped back to region start 100 within the same 512-frame block"
+    );
+}
+
+#[test]
+fn stop_followed_by_set_state_before_poll_events_keeps_new_bed_tracked() {
+    let mut rig = two_cue_rig(0);
+    let rain = add_cue(&mut rig, "Rain", dc_clip(1, 20_000, 0.25), 20_000);
+    rig.send(EngineMessage::AddStateGroup {
+        name: "Weather".into(),
+    });
+    rig.send(EngineMessage::SetStateGroup {
+        index: 0,
+        group: runtime::StateGroup {
+            name: "Weather".into(),
+            voice: runtime::StateVoice::Bed("weather".into()),
+            states: vec![
+                runtime::NamedState {
+                    name: "Rain".into(),
+                    cue: Some((0, rain)),
+                },
+                runtime::NamedState {
+                    name: "Off".into(),
+                    cue: None,
+                },
+            ],
+        },
+    });
+    rig.handle.set_state("Weather", "Rain");
+    play_frames(&mut rig, 512);
+    assert!(!rig.handle.voices().is_empty(), "bed is playing");
+
+    // Stop and immediately re-activate the bed BEFORE poll_events().
+    rig.handle.send(EngineMessage::Stop);
+    rig.handle.set_state("Weather", "Rain");
+    let during = play_frames(&mut rig, 512);
+    assert!((during[100] - 0.25).abs() < 1e-3, "new bed plays");
+
+    // Turning the bed Off must stop the new bed cleanly (not orphaned).
+    rig.handle.set_state("Weather", "Off");
+    let after = play_frames(&mut rig, 1024);
+    assert_eq!(peak(&after), 0.0, "bed stopped cleanly via set_state Off");
+}

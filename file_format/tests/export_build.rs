@@ -313,11 +313,97 @@ fn export_keeps_tempo_effects_and_random_settings_and_drops_links() {
     assert_eq!(tempo.len(), 1);
     assert_eq!(tempo[0].position, 24_000, "positions at the export's rate");
     assert_eq!((tempo[0].bpm, tempo[0].beats_per_bar), (133.5, 5));
-    assert_eq!(session.cues[0].layers[0].effects, vec![effect]);
+    assert_eq!(
+        session.cues[0].layers[0].effects,
+        vec![file_format::export::model::RuntimeEffect::from(&effect)]
+    );
+    let encoded = file_format::export::serialize::serialize_runtime(&session).expect("encode");
+    let decoded = file_format::export::serialize::deserialize_runtime(&encoded).expect("decode");
+    assert_eq!(
+        decoded.cues[0].layers[0].effects,
+        session.cues[0].layers[0].effects
+    );
     let params = session.cues[0].layers[0].elements[0]
         .params
         .clone()
         .unwrap();
     assert_eq!(params["shuffle"], true);
     assert_eq!(params["weights"][0], 3.0);
+}
+
+#[test]
+fn export_with_every_track_effect_round_trips_through_otex() {
+    use file_format::export::model::RuntimeEffect;
+    use file_format::export::serialize::{deserialize_runtime, serialize_runtime};
+
+    let mut project = demo_project();
+    let effects = vec![
+        TrackEffect {
+            kind: EffectSpec::LowPass {
+                cutoff_hz: 800.0,
+                q: 1.2,
+            },
+            enabled: true,
+            follow: Vec::new(),
+        },
+        TrackEffect {
+            kind: EffectSpec::HighPass {
+                cutoff_hz: 150.0,
+                q: 0.707,
+            },
+            enabled: false,
+            follow: vec![EffectFollow {
+                setting: "cutoff_hz".into(),
+                parameter: "wind".into(),
+                points: vec![(0.0, 100.0), (1.0, 1200.0)],
+            }],
+        },
+        TrackEffect {
+            kind: EffectSpec::Eq3 {
+                low_db: -3.0,
+                mid_db: 2.5,
+                mid_hz: 1200.0,
+                high_db: 4.0,
+            },
+            enabled: true,
+            follow: Vec::new(),
+        },
+        TrackEffect {
+            kind: EffectSpec::Delay {
+                time_ms: 375.0,
+                feedback: 0.35,
+                mix: 0.3,
+            },
+            enabled: true,
+            follow: vec![EffectFollow {
+                setting: "mix".into(),
+                parameter: "cave".into(),
+                points: vec![(0.0, 0.0), (1.0, 0.5)],
+            }],
+        },
+        TrackEffect {
+            kind: EffectSpec::Reverb {
+                size: 0.7,
+                damping: 0.4,
+                mix: 0.25,
+            },
+            enabled: false,
+            follow: Vec::new(),
+        },
+    ];
+    project.session.banks[0].cues[0].layers[0].effects = effects.clone();
+
+    let session = build_export(&project, &ExportOptions::default())
+        .expect("export")
+        .session;
+    let bytes = serialize_runtime(&session).expect("serialize");
+    let decoded = deserialize_runtime(&bytes).expect("deserialize");
+    let expected: Vec<RuntimeEffect> = effects.iter().map(RuntimeEffect::from).collect();
+    assert_eq!(decoded.cues[0].layers[0].effects, expected);
+    let back: Vec<TrackEffect> = decoded.cues[0].layers[0]
+        .effects
+        .iter()
+        .map(RuntimeEffect::to_track_effect)
+        .collect();
+    assert_eq!(back, effects);
 }

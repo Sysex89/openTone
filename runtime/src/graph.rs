@@ -518,12 +518,12 @@ impl CueGraph {
         }
     }
 
-    /// The first jump the playhead would make after `playhead`: among the regions holding it
-    /// whose condition holds now, the earliest point strictly after it.
+    /// The first jump the playhead would make after `playhead`: among the regions not yet
+    /// passed whose condition holds now, the earliest point strictly after `playhead`.
     pub(crate) fn next_jump(&self, playhead: u64) -> Option<JumpAhead> {
         self.jumps
             .iter()
-            .filter(|j| j.start <= playhead && playhead < j.end)
+            .filter(|j| playhead < j.end)
             .filter(|j| self.condition_holds(j))
             .filter_map(|j| {
                 let at = *j.points.iter().find(|&&p| p > playhead)?;

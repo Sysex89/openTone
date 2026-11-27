@@ -2,9 +2,9 @@ use crate::{
     behavior::{behavior_params, random_params, rescale_params},
     diagnostics::ExportDiagnostic,
     export::model::{
-        RuntimeAssetRef, RuntimeBank, RuntimeClip, RuntimeCue, RuntimeCueRule, RuntimeElement,
-        RuntimeLayer, RuntimeParameter, RuntimePlaybackMode, RuntimeSession, RuntimeStateGroup,
-        RuntimeVolumeCurve,
+        RuntimeAssetRef, RuntimeBank, RuntimeClip, RuntimeCue, RuntimeCueRule, RuntimeEffect,
+        RuntimeElement, RuntimeLayer, RuntimeParameter, RuntimePlaybackMode, RuntimeSession,
+        RuntimeStateGroup, RuntimeVolumeCurve,
     },
     keys::{AssetKey, ClipKey, CueKey, ElementKey, hash_str},
     project::model::{CueJump, CueMarker, CueTempo, ElementPlaybackMode, Project},
@@ -333,7 +333,7 @@ fn build_layers_for_cue(
                 parameter: c.parameter.clone(),
                 points: c.points_db().collect(),
             }),
-            effects: layer.effects.clone(),
+            effects: layer.effects.iter().map(RuntimeEffect::from).collect(),
         });
     }
     (layers_out, cue_max_len, diags)

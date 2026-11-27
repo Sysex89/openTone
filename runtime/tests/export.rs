@@ -299,6 +299,11 @@ fn missing_audio_and_bad_files_are_reported() {
     );
     let cue = loaded.session.get_bank(0).unwrap().get_cue(0).unwrap();
     assert_eq!(cue.layers.len(), 2, "the structure survives");
+    assert_eq!(
+        cue.layers[1].elements[0].clips.len(),
+        2,
+        "missing clips keep their slots so conditional indices stay valid"
+    );
 
     let not_export = dir.join("notes.otex");
     std::fs::write(&not_export, b"just some text").unwrap();
@@ -411,5 +416,60 @@ fn the_cue_handed_over_gets_its_bank_loaded() {
         handle.poll_events().for_each(drop);
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn missing_first_clip_in_essential_bank_keeps_conditional_indices_aligned() {
+    const SR: u32 = 48_000;
+    let dir = temp_dir("missing_index");
+    let mut proj = project(&dir, SR);
+    proj.session.fade_ms = 0;
+    let path = export(&proj, &dir);
+    // Remove only `a.wav` (clip 0 in the Conditional element); `b.wav` (clip 1) stays.
+    let asset_key = file_format::keys::AssetKey::from_path(&dir.join("a.wav").to_string_lossy());
+    std::fs::remove_file(
+        dir.join("out")
+            .join("music_assets")
+            .join(format!("{:016x}.wav", asset_key.0)),
+    )
+    .unwrap();
+
+    let (mut handle, mut engine) = create_engine(SR, 2);
+    let loaded = load_export(&path, &handle.loader()).unwrap();
+    assert_eq!(loaded.warnings.len(), 2, "{:?}", loaded.warnings);
+    let cue = loaded.cue("Music", "Theme");
+    let choice = &loaded
+        .session
+        .get_bank(0)
+        .unwrap()
+        .get_cue(0)
+        .unwrap()
+        .layers[1]
+        .elements[0];
+    assert_eq!(choice.clips.len(), 2);
+    assert!(choice.clips[0].data.is_none());
+    assert!(choice.clips[1].data.is_some());
+
+    handle.replace_session(loaded.session, cue);
+    handle.send(EngineMessage::Play);
+
+    // Default clip is 0 (missing): must play silence, not shift clip 1 into slot 0.
+    let mut buf = vec![0.0f32; 1024 * 2];
+    handle.poll_events().for_each(drop);
+    engine.process_block(&mut buf);
+    assert_eq!(buf[200], 0.0, "missing clip 0 plays silence");
+
+    // Raising tension > 0.5 selects target_clip 1 (`b.wav` = 0.25), still at index 1.
+    handle.send(EngineMessage::Stop);
+    handle.set_parameter("tension", 0.9);
+    handle.send(EngineMessage::Play);
+    handle.poll_events().for_each(drop);
+    engine.process_block(&mut buf);
+    assert!(
+        (buf[200] - 0.25).abs() < 1e-3,
+        "clip 1 still plays at index 1: {}",
+        buf[200]
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }

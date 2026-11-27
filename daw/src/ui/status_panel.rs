@@ -320,9 +320,7 @@ pub fn save_project(
     state.status_message = match save_project_logic(state, engine_handle, save_as) {
         Ok(Some(path)) => {
             state.saved_assets = state.imported_assets.clone();
-            if let Some(session) = &state.session {
-                state.saved_parameter_values = crate::project_util::parameter_values(session);
-            }
+            state.saved_parameter_values = engine_handle.parameters_set();
             remember_project(state, &path);
             Some(format!("Saved {}", path.display()))
         }
@@ -490,13 +488,19 @@ pub fn finish_project_load(state: &mut DawState, engine_handle: &mut runtime::Au
                 state.imported_assets.push(asset.path.clone());
             }
         }
-        // Bring the definitions of the parameters its rules read, unless already defined.
+        // Bring the definitions and labels of the parameters the bank reads, unless already
+        // defined in this session.
         for (name, definition) in loaded.session.parameters {
             if !engine_handle.session().parameters.contains_key(&name) {
                 engine_handle.send(EngineMessage::DefineParameter {
                     name,
                     definition: Some(definition),
                 });
+            }
+        }
+        for (name, labels) in loaded.session.parameter_labels {
+            if !engine_handle.session().parameter_labels.contains_key(&name) {
+                engine_handle.send(EngineMessage::SetParameterLabels { name, labels });
             }
         }
         let mut banks: Vec<runtime::Bank> = loaded.session.banks.into_values().collect();

@@ -5,9 +5,10 @@
 //! gone client never holds up the game.
 
 use std::io::{self, Write};
-use std::net::{TcpListener, TcpStream};
-use std::sync::mpsc;
-use std::sync::{Arc, Mutex};
+use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 pub use file_format::live::LiveSnapshot;
@@ -17,9 +18,13 @@ const INTERVAL: Duration = Duration::from_millis(50);
 
 /// The link's end in the handle.
 pub(crate) struct LiveLink {
-    lines: mpsc::Sender<String>,
+    lines: Option<mpsc::Sender<String>>,
     pub(crate) port: u16,
     last: Option<Instant>,
+    shutdown: Arc<AtomicBool>,
+    clients: Arc<Mutex<Vec<TcpStream>>>,
+    accept_thread: Option<JoinHandle<()>>,
+    write_thread: Option<JoinHandle<()>>,
 }
 
 impl LiveLink {
@@ -28,11 +33,16 @@ impl LiveLink {
         let listener = TcpListener::bind(("127.0.0.1", port))?;
         let port = listener.local_addr()?.port();
         let clients: Arc<Mutex<Vec<TcpStream>>> = Arc::default();
+        let shutdown = Arc::new(AtomicBool::new(false));
         let accepting = clients.clone();
-        std::thread::Builder::new()
+        let accept_stop = shutdown.clone();
+        let accept_thread = std::thread::Builder::new()
             .name("live link accept".into())
             .spawn(move || {
                 for stream in listener.incoming().flatten() {
+                    if accept_stop.load(Ordering::Acquire) {
+                        break;
+                    }
                     let _ = stream.set_nodelay(true);
                     let _ = stream.set_write_timeout(Some(Duration::from_millis(200)));
                     if let Ok(mut clients) = accepting.lock() {
@@ -41,20 +51,25 @@ impl LiveLink {
                 }
             })?;
         let (lines, receive) = mpsc::channel::<String>();
-        std::thread::Builder::new()
+        let writing = clients.clone();
+        let write_thread = std::thread::Builder::new()
             .name("live link write".into())
             .spawn(move || {
                 for line in receive {
-                    if let Ok(mut clients) = clients.lock() {
+                    if let Ok(mut clients) = writing.lock() {
                         // A client that cannot take the line is gone.
                         clients.retain_mut(|c| c.write_all(line.as_bytes()).is_ok());
                     }
                 }
             })?;
         Ok(Self {
-            lines,
+            lines: Some(lines),
             port,
             last: None,
+            shutdown,
+            clients,
+            accept_thread: Some(accept_thread),
+            write_thread: Some(write_thread),
         })
     }
 
@@ -73,9 +88,33 @@ impl LiveLink {
 
     /// Send a snapshot to every client.
     pub(crate) fn send(&self, snapshot: &LiveSnapshot) {
-        if let Ok(mut line) = serde_json::to_string(snapshot) {
+        if let Some(lines) = &self.lines
+            && let Ok(mut line) = serde_json::to_string(snapshot)
+        {
             line.push('\n');
-            let _ = self.lines.send(line);
+            let _ = lines.send(line);
+        }
+    }
+}
+
+impl Drop for LiveLink {
+    fn drop(&mut self) {
+        self.shutdown.store(true, Ordering::Release);
+        // Wake the blocking `accept()` so the accept thread exits and releases the port.
+        let addr = SocketAddr::from(([127, 0, 0, 1], self.port));
+        let _ = TcpStream::connect_timeout(&addr, Duration::from_millis(200));
+        if let Some(thread) = self.accept_thread.take() {
+            let _ = thread.join();
+        }
+        // Close the writer's channel, let it finish, and close every client socket.
+        self.lines.take();
+        if let Some(thread) = self.write_thread.take() {
+            let _ = thread.join();
+        }
+        if let Ok(mut clients) = self.clients.lock() {
+            for client in clients.drain(..) {
+                let _ = client.shutdown(Shutdown::Both);
+            }
         }
     }
 }

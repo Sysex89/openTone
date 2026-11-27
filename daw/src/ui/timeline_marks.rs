@@ -409,14 +409,20 @@ fn follow_drag(state: &mut DawState, engine: &mut AudioEngineHandle, ui: &egui::
         }
         MarkDrag::Jump { from, part, sent } => {
             let (start, end) = match part {
-                JumpPart::Start => (snap(from.start as i64 + delta).min(from.end - 1), from.end),
+                JumpPart::Start => (
+                    snap(from.start as i64 + delta).min(from.end.saturating_sub(1)),
+                    from.end,
+                ),
                 JumpPart::End => (
                     from.start,
-                    snap(from.end as i64 + delta).max(from.start + 1),
+                    snap(from.end as i64 + delta).max(from.start.saturating_add(1)),
                 ),
                 JumpPart::Body => {
                     let start = snap(from.start as i64 + delta);
-                    (start, start + (from.end - from.start))
+                    (
+                        start,
+                        start.saturating_add(from.end.saturating_sub(from.start)),
+                    )
                 }
             };
             if *sent == Some((start, end))

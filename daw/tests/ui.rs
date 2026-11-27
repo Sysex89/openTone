@@ -671,8 +671,17 @@ fn a_bank_file_is_imported_as_a_new_bank() {
     let cue = imported.cues.values().next().unwrap();
     assert_eq!(cue.layers[0].elements.len(), 2);
     assert_eq!(imported.memory_usage(), 480 * 4, "its audio was loaded");
-    let message = harness.state().state.status_message.clone().unwrap();
-    assert!(message.starts_with("Imported 1 bank(s)"), "{message}");
+    // The app's clips are made in memory, under paths that do not exist: imported, they are
+    // missing, and say so.
+    let missing = harness
+        .state()
+        .state
+        .session
+        .as_ref()
+        .unwrap()
+        .missing_files
+        .clone();
+    assert_eq!(missing, ["/audio/kick.wav", "/audio/snare.wav"]);
     assert!(harness.state().engine.can_undo(), "an import can be undone");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1390,6 +1399,43 @@ fn an_element_menu_acts_on_the_selection_it_belongs_to() {
         assert_eq!(element(&harness, id).element_type, ElementType::RoundRobin);
     }
     assert!(harness.query_by_label("Add Empty Element Here").is_none());
+}
+
+#[test]
+fn quantize_snaps_clips_where_they_sit_on_the_timeline() {
+    let mut harness = harness(app());
+    let ms = |ms: u64| SR as u64 * ms / 1000;
+    // Element 1 off the 100 ms grid at 1.04 s, holding a clip 0.22 s in (at 1.26 s).
+    let engine = &mut harness.state_mut().engine;
+    engine.send(EngineMessage::MoveElementInCue {
+        bank_id: 0,
+        cue_id: 0,
+        element_id: 1,
+        new_layer_id: 0,
+        new_start_time_samples: ms(1040),
+        new_duration_samples: SR as u64,
+    });
+    let mut late = clip("late.wav");
+    late.element_offset_samples = ms(220);
+    engine.send(EngineMessage::AddClip {
+        bank_id: 0,
+        cue_id: 0,
+        element_id: 1,
+        clip: late,
+    });
+    harness.state_mut().state.select_element(1);
+    harness.run_steps(2);
+    daw::ui::context_menu::ContextMenu::open(
+        &mut harness.state_mut().state,
+        egui::pos2(500.0, 400.0),
+        daw::state::MenuTarget::Element { element_id: 1 },
+    );
+    harness.run_steps(2);
+    click(&mut harness, "Quantize to Grid");
+    let quantized = element(&harness, 1);
+    assert_eq!(quantized.start_time_samples, ms(1000));
+    // The clip lands on 1.3 s, 0.3 s into the element that now starts at 1 s.
+    assert_eq!(quantized.clips[0].element_offset_samples, ms(300));
 }
 
 #[test]
@@ -2929,6 +2975,7 @@ fn rules_are_marked_with_how_they_stand_and_defined_parameters_have_sliders() {
             "holds, not played",
             "does not hold",
             "decided in play",
+            "never reached",
         ]
         .into_iter()
         .flat_map(|mark| {
@@ -2957,9 +3004,10 @@ fn rules_are_marked_with_how_they_stand_and_defined_parameters_have_sliders() {
         .set_value_accesskit(0.8);
     harness.run_steps(3);
     assert_eq!(harness.state().engine.parameter("tension"), 0.8);
+    // Rule 1 sure to play, the coin toss after it is never tossed.
     assert_eq!(
         marks(&harness),
-        ["plays now", "holds, not played", "decided in play"]
+        ["plays now", "holds, not played", "never reached"]
     );
 
     // Without its definition it is a number field again, taking any value.
@@ -3988,4 +4036,45 @@ fn switching_to_empty_bank_or_other_cue_clears_selection_and_active_cue() {
         2,
         "clips in previous bank untouched"
     );
+}
+
+#[test]
+fn a_drag_released_outside_the_window_ends() {
+    let mut harness = harness(app());
+    // The pointer is away (released outside the window): the drag is called off.
+    harness.state_mut().state.interaction.dragging_element = Some(daw::state::ElementDragState {
+        element_id: 1,
+        offset: egui::Vec2::ZERO,
+        original_layer_id: 0,
+    });
+    harness.run_steps(2);
+    assert!(harness.state().state.interaction.dragging_element.is_none());
+    assert_eq!(
+        element(&harness, 1).start_time_samples,
+        SR as u64,
+        "not moved"
+    );
+
+    // Back over the window with the button up, the release never seen: it ends there.
+    let pos = timeline_pos(&harness, 3.0, 70.0);
+    harness.state_mut().state.interaction.dragging_element = Some(daw::state::ElementDragState {
+        element_id: 1,
+        offset: egui::Vec2::ZERO,
+        original_layer_id: 0,
+    });
+    harness
+        .input_mut()
+        .events
+        .push(egui::Event::PointerMoved(pos));
+    harness.run_steps(2);
+    assert!(harness.state().state.interaction.dragging_element.is_none());
+}
+
+#[test]
+fn deleting_the_selected_track_drops_its_selection() {
+    let mut harness = harness(app());
+    harness.state_mut().state.selection.selected_layer_id = Some(0);
+    let app = harness.state_mut();
+    daw::handlers::commands::delete_track(&mut app.state, &mut app.engine, 0);
+    assert_eq!(harness.state().state.selection.selected_layer_id, None);
 }

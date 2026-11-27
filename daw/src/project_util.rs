@@ -440,7 +440,7 @@ pub fn build_session_from_project(
                     element.set_behavior_params(params);
                     element.link = pel.link;
                     if let Some(link) = pel.link {
-                        session.next_link_id = session.next_link_id.max(link + 1);
+                        session.next_link_id = session.next_link_id.max(link.saturating_add(1));
                     }
                     for pclip in &pel.clips {
                         let offset = scale(pclip.element_offset_samples);
@@ -491,9 +491,8 @@ pub fn build_session_from_project(
     // Rules name other cues: take them once every cue exists. A bank or cue name shared by
     // several finds the first.
     let find = |r: &CueRef| {
-        let bank = session.banks.values().find(|b| b.name == r.bank)?;
-        let cue = bank.cues.values().find(|c| c.name == r.cue)?;
-        Some((bank.id, cue.id))
+        let bank = session.find_bank_by_name(&r.bank)?;
+        Some((bank.id, bank.find_cue_by_name(&r.cue)?.id))
     };
     let mut rules = Vec::new();
     for (bank_index, pbank) in project.session.banks.iter().enumerate() {

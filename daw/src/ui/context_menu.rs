@@ -453,8 +453,9 @@ fn quantize_selection(state: &mut DawState, engine: &mut AudioEngineHandle) {
     for layer in &cue.layers {
         for element in &layer.elements {
             let element_selected = selected.contains(&element.id);
+            let mut start = element.start_time_samples;
             if element_selected {
-                let start = snap(element.start_time_samples);
+                start = snap(element.start_time_samples);
                 if start != element.start_time_samples {
                     engine.send(EngineMessage::MoveElementInCue {
                         bank_id,
@@ -468,7 +469,10 @@ fn quantize_selection(state: &mut DawState, engine: &mut AudioEngineHandle) {
             }
             for clip in &element.clips {
                 if element_selected || state.selection.selected_clip_id == Some(clip.id) {
-                    let offset = snap(clip.element_offset_samples);
+                    // Offsets are relative to the element: snap the clip's place on the
+                    // timeline, then measure it from the element's (possibly snapped) start.
+                    let at = element.start_time_samples + clip.element_offset_samples;
+                    let offset = snap(at).saturating_sub(start);
                     if offset != clip.element_offset_samples {
                         engine.send(EngineMessage::MoveClip {
                             clip_id: clip.id,

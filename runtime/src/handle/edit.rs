@@ -12,7 +12,7 @@ use super::{
 };
 use crate::cue::{CueRule, Jump, Marker, TempoMarker};
 use crate::element::{Clip, Element, ElementType};
-use crate::layer::Layer;
+use crate::layer::{Effect, EffectKind, Layer};
 use crate::{Bank, BankId, Cue, CueId, MAIN_VOICE, ParameterDef, Session, StateGroup};
 
 /// Tempo used in place of one that is not a positive number.
@@ -52,8 +52,13 @@ impl AudioEngineHandle {
                 mute,
                 solo,
             } => self.edit_layer(bank_id, cue_id, layer_id, |l| {
-                l.volume = volume.max(0.0);
-                l.pan = pan.clamp(-1.0, 1.0);
+                // Not a number: leave the setting as it was.
+                if !volume.is_nan() {
+                    l.volume = volume.max(0.0);
+                }
+                if !pan.is_nan() {
+                    l.pan = pan.clamp(-1.0, 1.0);
+                }
                 l.mute = mute;
                 l.solo = solo;
             }),
@@ -62,7 +67,9 @@ impl AudioEngineHandle {
                 cue_id,
                 layer_id,
                 effects,
-            } => self.edit_layer(bank_id, cue_id, layer_id, |l| l.effects = effects),
+            } => self.edit_layer(bank_id, cue_id, layer_id, |l| {
+                l.effects = effects.into_iter().map(finite_effect).collect();
+            }),
             M::SetLayerVolumeCurve {
                 bank_id,
                 cue_id,
@@ -333,7 +340,7 @@ impl AudioEngineHandle {
             M::AddBank(bank) => self.add_bank(*bank),
             M::LoadBank(bank_id) => self.load_bank(bank_id),
             M::UnloadBank(bank_id) => self.unload_bank(bank_id),
-            M::DeleteBank(bank_id) => self.delete_bank(bank_id),
+            M::DeleteBank(bank_id) => return self.delete_bank(bank_id),
             M::SetBankLoadPriority {
                 bank_id,
                 load_priority,
@@ -359,7 +366,7 @@ impl AudioEngineHandle {
                     b.add_cue(duplicate_cue(copy, id));
                 }
             }),
-            M::DeleteCue { bank_id, cue_id } => self.delete_cue(bank_id, cue_id),
+            M::DeleteCue { bank_id, cue_id } => return self.delete_cue(bank_id, cue_id),
 
             // Session settings.
             M::DefineParameter { name, definition } => match definition {
@@ -651,7 +658,13 @@ impl AudioEngineHandle {
                 });
             }
         }
+        let loaded = bank.is_loaded;
         self.session.add_bank(bank);
+        // Audio it lacks (missing where it came from) is looked for, and reported missing
+        // if it is not found.
+        if loaded {
+            self.request_bank_audio(new_id);
+        }
     }
 
     /// Unload a bank's audio, unless the active cue is in it.
@@ -670,12 +683,14 @@ impl AudioEngineHandle {
         self.ui_events.push_back(UIEvent::BankUnloaded(bank_id));
     }
 
-    /// Remove a bank, and every rule and state that leads to one of its cues.
-    fn delete_bank(&mut self, bank_id: BankId) {
-        if self.session.remove_bank(bank_id).is_ok() {
-            self.forget_bank_loads(bank_id);
-            self.forget_cues(|(b, _)| b == bank_id);
+    /// Remove a bank, and every rule and state that leads to one of its cues. Returns
+    /// whether playback must restart (see [`Self::forget_cues`]).
+    fn delete_bank(&mut self, bank_id: BankId) -> bool {
+        if self.session.remove_bank(bank_id).is_err() {
+            return false;
         }
+        self.forget_bank_loads(bank_id);
+        self.forget_cues(|(b, _)| b == bank_id)
     }
 
     /// Stop waiting for a bank's audio.
@@ -693,6 +708,7 @@ impl AudioEngineHandle {
         self.active_cue = Some((bank_id, cue_id));
         self.is_playing = false;
         self.pending_cue = None;
+        self.after_bridge.remove(&MAIN_VOICE);
         if self.session.get_bank(bank_id).is_some_and(|b| !b.is_loaded) {
             self.load_bank(bank_id);
         }
@@ -712,17 +728,20 @@ impl AudioEngineHandle {
         true
     }
 
-    /// Remove a cue, and every rule and state that leads to it.
-    fn delete_cue(&mut self, bank_id: BankId, cue_id: CueId) {
+    /// Remove a cue, and every rule and state that leads to it. Returns whether playback
+    /// must restart (see [`Self::forget_cues`]).
+    fn delete_cue(&mut self, bank_id: BankId, cue_id: CueId) -> bool {
         self.edit_bank(bank_id, |b| {
             b.remove_cue(cue_id);
         });
-        self.forget_cues(|key| key == (bank_id, cue_id));
+        self.forget_cues(|key| key == (bank_id, cue_id))
     }
 
     /// Cues for which `gone` holds were deleted: drop the rules that change to them, the
-    /// bridges and states that lead to them, and the active cue if it was one.
-    fn forget_cues(&mut self, gone: impl Fn((BankId, CueId)) -> bool) {
+    /// bridges and states that lead to them, the active cue if it was one, and a change of
+    /// cue under way to one. Returns true if the music, still on a cue that exists, was on
+    /// its way to one that does not: playback must restart to call the change off.
+    fn forget_cues(&mut self, gone: impl Fn((BankId, CueId)) -> bool) -> bool {
         for cue in self
             .session
             .banks
@@ -746,10 +765,29 @@ impl AudioEngineHandle {
                 state.cue = None;
             }
         }
+        let headed_for_gone = self.pending_cue.is_some_and(&gone)
+            || self
+                .after_bridge
+                .get(&MAIN_VOICE)
+                .is_some_and(|b| gone(b.bridge) || gone(b.then));
+        self.after_bridge
+            .retain(|_, b| !gone(b.bridge) && !gone(b.then));
+        if headed_for_gone {
+            self.pending_cue = None;
+            self.after_bridge.remove(&MAIN_VOICE);
+        }
         if self.active_cue.is_some_and(&gone) {
             self.active_cue = None;
             self.is_playing = false;
+            self.pending_cue = None;
+            self.after_bridge.remove(&MAIN_VOICE);
+            return false; // No cue to play: the music is cleared.
         }
+        if headed_for_gone && self.active_cue.is_some() {
+            self.is_playing = false;
+            return true;
+        }
+        false
     }
 
     /// Replace the whole session, unmodified, and restart. Returns true.
@@ -761,6 +799,30 @@ impl AudioEngineHandle {
         self.saved_version = self.version;
         self.restart()
     }
+}
+
+/// `effect` with settings that are not numbers put back to the kind's starting ones, and
+/// follow points that are not numbers dropped.
+fn finite_effect(mut effect: Effect) -> Effect {
+    let start = EffectKind::all()
+        .into_iter()
+        .find(|k| k.same_kind(&effect.kind))
+        .map_or([0.0; 4], |k| k.values());
+    let values = effect.kind.values();
+    let values = std::array::from_fn(|i| {
+        if values[i].is_finite() {
+            values[i]
+        } else {
+            start[i]
+        }
+    });
+    effect.kind = effect.kind.with_values(values);
+    for follow in &mut effect.follow {
+        follow
+            .points
+            .retain(|(x, y)| x.is_finite() && y.is_finite());
+    }
+    effect
 }
 
 /// `bpm` if it is a usable tempo: a positive number.

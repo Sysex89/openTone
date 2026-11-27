@@ -458,6 +458,10 @@ impl CueGraph {
                 },
             })
             .collect();
+        // Followed effect settings start where the parameters are, not at their base.
+        for effect in layers.iter_mut().flat_map(|l| l.effects.iter_mut()) {
+            effect.settle(&params);
+        }
         Box::new(Self {
             key,
             loop_range,
@@ -641,11 +645,14 @@ impl CueGraph {
     }
 
     /// Back to the start: every element forgets its passes, gains and parameters jump to
-    /// their targets.
+    /// their targets, and effects forget their tails.
     pub(crate) fn reset(&mut self) {
         self.settle_params(&mut |_, _, _| {});
         self.element_states.iter_mut().for_each(ElementState::reset);
         self.settle_gains();
+        for effect in self.layers.iter_mut().flat_map(|l| l.effects.iter_mut()) {
+            effect.reset(&self.params);
+        }
     }
 
     /// Jump layer gains to their targets. Gains only need to glide while audio is playing.
@@ -697,7 +704,7 @@ impl CueGraph {
             ..
         } = self;
         for (state, node) in element_states.iter_mut().zip(elements.iter()) {
-            state.reset_to_position(node, position);
+            state.land(node, position);
             // A jump: what was read for the pass no longer holds.
             node.latch_params(params, latched);
             let selection = state.select(node, position, params, latched);
@@ -705,11 +712,12 @@ impl CueGraph {
         }
     }
 
-    /// The loop wrapped to `position`: every element starts a new pass when next entered.
-    pub(crate) fn wrap(&mut self, position: u64) {
-        for (state, node) in self.element_states.iter_mut().zip(self.elements.iter()) {
-            state.reset_to_position(node, position);
+    /// The loop wrapped, or a jump region jumped: every element starts a new pass when next
+    /// entered (its first, if it has not played yet).
+    pub(crate) fn wrap(&mut self) {
+        for state in self.element_states.iter_mut() {
             state.pass_active = false;
+            state.jumped = false;
         }
     }
 
@@ -1093,6 +1101,19 @@ impl ActiveMix {
         true
     }
 
+    /// Add `weight` to clip `index`, adding the clip if it is not there yet; false if it is
+    /// not and there is no room. Keeps each clip once, so a fade between two mixes finds
+    /// its whole weight in each.
+    fn add(&mut self, index: usize, weight: f32) -> bool {
+        match self.entries[..self.len].iter_mut().find(|e| e.0 == index) {
+            Some(entry) => {
+                entry.1 += weight;
+                true
+            }
+            None => self.push(index, weight),
+        }
+    }
+
     /// The weight clip `k` plays at, if it plays.
     fn weight_of(&self, k: usize) -> Option<f32> {
         self.entries[..self.len]
@@ -1116,6 +1137,9 @@ pub(crate) struct ElementState {
     pass_active: bool,
     /// True once the element has played since the last reset.
     has_played: bool,
+    /// The playhead jumped (seek) into the current pass: it goes on with the same clip, but a
+    /// Conditional element chooses afresh with nothing to fade from.
+    jumped: bool,
     /// The activity last reported for the element.
     shown: ElementActivity,
     /// Seed of the element's random choices (Random elements, RandomChance rules). Each
@@ -1136,6 +1160,8 @@ enum Pass {
     Outside,
     /// It has just entered: a new pass starts.
     Started,
+    /// It jumped to somewhere else in the pass under way.
+    Resumed,
     Continues,
 }
 
@@ -1156,6 +1182,7 @@ impl ElementState {
             loop_count: 0,
             pass_active: false,
             has_played: false,
+            jumped: false,
             shown: ElementActivity { pass: 0, clips: 0 },
             rng: seed,
             chosen: ActiveMix::empty(),
@@ -1221,28 +1248,30 @@ impl ElementState {
         *self = Self::new(mix(self.rng, 0x5EED, 0));
     }
 
-    /// Update pass state for a seek. Landing inside the element counts as being in (and having
-    /// played) the current pass, so the clip choice does not change; landing outside means the
-    /// next entry starts a new pass.
-    fn reset_to_position(&mut self, node: &ElementNode, position: u64) {
-        if node.contains(position) {
-            self.pass_active = true;
-            self.has_played = true;
-        } else {
-            self.pass_active = false;
-        }
+    /// Update pass state for a seek. Landing inside an element that has played resumes its
+    /// current pass, so the clip choice does not change; landing inside one that has not
+    /// played starts its first pass; landing outside means the next entry starts a new pass.
+    fn land(&mut self, node: &ElementNode, position: u64) {
+        let resumes = node.contains(position) && self.has_played;
+        self.pass_active = resumes;
+        self.jumped = resumes;
     }
 
     /// Track entering/leaving the element.
     fn update_pass(&mut self, node: &ElementNode, playhead: u64) -> Pass {
         if !node.contains(playhead) {
             self.pass_active = false;
+            self.jumped = false;
             return Pass::Outside;
         }
         if self.pass_active {
+            if std::mem::take(&mut self.jumped) {
+                return Pass::Resumed;
+            }
             return Pass::Continues;
         }
         self.pass_active = true;
+        self.jumped = false;
         if self.has_played {
             self.loop_count = self.loop_count.wrapping_add(1);
             self.advance(node);
@@ -1338,13 +1367,15 @@ impl ElementState {
         match node.kind {
             ElementType::Crossfade if n >= 2 => Selection::Crossfade,
             ElementType::Conditional => {
-                if pass == Pass::Started {
+                // Entered or jumped into: nothing to fade from.
+                let fresh = pass != Pass::Continues;
+                if fresh {
                     node.latch_params(params, latched);
                 }
                 let now = self
                     .evaluate_conditional(node, playhead, params, &latched[node.latch.range()])
                     .unwrap_or_else(|| ActiveMix::single(0));
-                self.switch_to(node, now, playhead, pass == Pass::Started)
+                self.switch_to(node, now, playhead, fresh)
             }
             _ => Selection::Clips(ActiveMix::single(self.current_index.min(n - 1))),
         }
@@ -1440,10 +1471,10 @@ impl ElementState {
                         } else {
                             rule.weight.max(0.0)
                         };
-                        if !mix.push(rule.target_clip as usize, w) {
-                            break;
+                        // Past the active-clip limit, only clips already playing gain.
+                        if mix.add(rule.target_clip as usize, w) {
+                            total += w;
                         }
-                        total += w;
                     }
                 }
                 if mix.len == 0 {
@@ -1780,21 +1811,32 @@ mod tests {
 
     #[test]
     fn conditional_weighted_mixes_matching_rules() {
-        let rules: Vec<_> = (0..6)
-            .map(|i| json!({"target_clip": i % 3, "weight": 1.0, "predicate": {"kind": "Always"}}))
-            .collect();
-        let n = node(
-            ElementType::Conditional,
-            3,
-            Some(json!({"strategy": "Weighted", "rules": rules})),
-        );
-        let mut state = ElementState::new(1);
-        let Selection::Clips(mix) = state.select(&n, 0, &[], &mut []) else {
-            panic!()
+        let mix_of = |targets: &[u32]| {
+            let rules: Vec<_> = targets
+                .iter()
+                .map(|t| json!({"target_clip": t, "weight": 1.0, "predicate": {"kind": "Always"}}))
+                .collect();
+            let n = node(
+                ElementType::Conditional,
+                6,
+                Some(json!({"strategy": "Weighted", "rules": rules})),
+            );
+            let mut state = ElementState::new(1);
+            let Selection::Clips(mix) = state.select(&n, 0, &[], &mut []) else {
+                panic!()
+            };
+            let total: f32 = mix.entries[..mix.len].iter().map(|e| e.1).sum();
+            assert!((total - 1.0).abs() < 1e-6);
+            mix
         };
+        let mix = mix_of(&[0, 1, 2, 3, 4, 5]);
         assert_eq!(mix.len, MAX_ACTIVE_CLIPS, "capped at the active-clip limit");
-        let total: f32 = mix.entries.iter().map(|e| e.1).sum();
-        assert!((total - 1.0).abs() < 1e-6);
+        // Two rules for one clip: the clip once, with both weights, even past the limit.
+        let mix = mix_of(&[0, 1, 0, 2, 3, 4, 1]);
+        assert_eq!(mix.len, MAX_ACTIVE_CLIPS);
+        assert_eq!(mix.weight_of(0), Some(2.0 / 6.0));
+        assert_eq!(mix.weight_of(1), Some(2.0 / 6.0));
+        assert_eq!(mix.weight_of(4), None);
     }
 
     /// Clip chosen on each of `passes` passes by a FirstMatch element whose only rule is a
@@ -1954,14 +1996,16 @@ mod tests {
         assert_eq!(standings[..2], [R::Fails, R::PlaysUnlessEarlier]);
         assert_eq!(pick(250, 0.2), 2);
 
-        // A mix holds at most `MAX_ACTIVE_CLIPS`; with nothing holding, the fallback plays.
-        let always: Vec<_> = (0..6)
-            .map(|i| json!({"target_clip": i % 3, "predicate": {"kind": "Always"}}))
+        // A mix holds at most `MAX_ACTIVE_CLIPS` clips, though a rule for a clip already in
+        // it plays too; with nothing holding, the fallback plays.
+        let always: Vec<_> = [0, 1, 2, 3, 4, 0]
+            .iter()
+            .map(|i| json!({"target_clip": i, "predicate": {"kind": "Always"}}))
             .collect();
         let mix = crate::element::CompiledConditional::from_params(
             &json!({"strategy": "AllPass", "rules": always}),
         );
-        let (standings, fallback) = mix.standings(|_| 0.0, 3);
+        let (standings, fallback) = mix.standings(|_| 0.0, 6);
         assert_eq!(
             standings,
             [
@@ -1970,10 +2014,21 @@ mod tests {
                 R::Plays,
                 R::Plays,
                 R::Outranked,
-                R::Outranked
+                R::Plays
             ]
         );
         assert_eq!(fallback, F::Unused);
+        // After a rule sure to match comes first, nothing later can play; a remainder as
+        // large as its modulo never comes up.
+        let first = crate::element::CompiledConditional::from_params(&json!({"rules": [
+            {"target_clip": 0, "predicate": {"kind": "Always"}},
+            {"target_clip": 1, "predicate": {"kind": "PlayheadRange", "start": 0, "end": 200}},
+            {"target_clip": 2, "predicate": {"kind": "LoopCountModulo", "modulo": 3, "equals": 3}}
+        ]}));
+        assert_eq!(
+            first.standings(|_| 0.0, 3).0,
+            [R::Plays, R::Unreached, R::Fails]
+        );
         let none = crate::element::CompiledConditional::from_params(&json!({"rules": [
             {"target_clip": 1, "predicate": {"kind": "ExternalParamCmp", "key": "x", "op": "Gt", "value": 1.0}}
         ]}));
@@ -2106,7 +2161,7 @@ mod tests {
             play(&mut graph, 256, 2000).iter().all(|&s| s == 1.0),
             "held"
         );
-        graph.wrap(0);
+        graph.wrap();
         assert!(
             play(&mut graph, 0, 256).iter().all(|&s| s == 0.5),
             "heard next pass"
@@ -2119,6 +2174,64 @@ mod tests {
         play(&mut graph, 0, 256);
         graph.set_param(0, 1.0, true, &mut |_, _, _| {});
         assert!(play(&mut graph, 256, 256).iter().all(|&s| s == 0.5));
+    }
+
+    /// A one-layer cue holding a Sequential element (frames 1000 to 2000) with three
+    /// constant clips, 1.0, 0.5 and 0.25.
+    fn sequential_graph() -> Box<CueGraph> {
+        let mut cue = crate::Cue::new(0, "c".into(), 48_000);
+        let mut layer = crate::Layer::new(0, "l".into());
+        let mut element = Element::new(0, 0, ElementType::Sequential, "e".into(), 1000, 1000);
+        for level in [1.0, 0.5, 0.25] {
+            let data = AudioData::new("a", "a.wav", 48_000, vec![vec![level; 1000]]).unwrap();
+            element.add_clip(Clip::new(Arc::new(data), 0));
+        }
+        layer.add_element(element);
+        cue.add_layer(layer);
+        CueGraph::build((0, 0), &cue, 1, &mut |_| ParamSlot::new(0, 0.0))
+    }
+
+    #[test]
+    fn an_element_first_reached_after_a_wrap_or_seek_plays_its_first_clip() {
+        let mut graph = sequential_graph();
+        play(&mut graph, 0, 256);
+        graph.wrap();
+        assert_eq!(play(&mut graph, 1000, 8)[0], 1.0, "after a wrap");
+        let mut graph = sequential_graph();
+        let mut passes = Vec::new();
+        graph.seek(1500, &mut |_, activity| passes.push(activity.pass));
+        assert_eq!(play(&mut graph, 1500, 8)[0], 1.0, "after a seek");
+        assert_eq!(passes, [1], "the seek starts its first pass");
+        // Seeking within the pass keeps its clip; the next entry moves on.
+        graph.seek(1200, &mut |_, _| {});
+        assert_eq!(play(&mut graph, 1200, 8)[0], 1.0);
+        graph.seek(0, &mut |_, _| {});
+        assert_eq!(play(&mut graph, 1000, 8)[0], 0.5);
+    }
+
+    #[test]
+    fn a_seek_into_a_random_element_chooses_at_random() {
+        let n = node(ElementType::Random, 4, None);
+        let mut state = ElementState::new(1);
+        state.land(&n, 10);
+        state.select(&n, 10, &[], &mut []);
+        assert_eq!(state.history.recent_len, 1, "the first pass drew a clip");
+        assert_eq!(state.loop_count, 0);
+    }
+
+    #[test]
+    fn a_seek_into_a_conditional_element_cuts_to_its_choice() {
+        let mut graph = switching_graph(json!({"switch_fade_ms": 10, "switch_curve": "Linear"}));
+        graph.set_param(0, 1.0, true, &mut |_, _, _| {});
+        graph.seek(100, &mut |_, _| {});
+        assert!(
+            play(&mut graph, 100, 256).iter().all(|&s| s == 0.5),
+            "no fade in from silence"
+        );
+        // Seeking within the pass reads the parameter afresh, and cuts too.
+        graph.set_param(0, 0.0, true, &mut |_, _, _| {});
+        graph.seek(1000, &mut |_, _| {});
+        assert!(play(&mut graph, 1000, 256).iter().all(|&s| s == 1.0));
     }
 
     /// A cue with markers "a" at 100 and "b" at 400, and `setup` applied.

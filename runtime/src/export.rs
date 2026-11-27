@@ -201,7 +201,12 @@ pub fn session_from_export(
                                 });
                                 if essential {
                                     match loader.clip(&path, offset) {
-                                        Ok(clip) => (clip, None),
+                                        // The loader names the clip after its file, which
+                                        // in a bundle is the asset hash.
+                                        Ok(mut clip) => {
+                                            clip.name = name;
+                                            (clip, None)
+                                        }
                                         Err(e) => (
                                             Clip::missing(path, name, offset, length),
                                             Some(format!("{e:#}")),

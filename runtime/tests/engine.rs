@@ -4257,3 +4257,358 @@ fn stop_followed_by_set_state_before_poll_events_keeps_new_bed_tracked() {
     let after = play_frames(&mut rig, 1024);
     assert_eq!(peak(&after), 0.0, "bed stopped cleanly via set_state Off");
 }
+
+#[test]
+fn an_edit_of_the_cue_just_left_does_not_dip_the_music() {
+    let mut rig = two_cue_rig(10); // 480 frames
+    transition(&mut rig, 0, runtime::ExitAt::Now, runtime::EnterAt::Start);
+    rig.send(EngineMessage::Play);
+    rig.block();
+    rig.handle.transition_to(0, 1);
+    // The audio thread changes cue before the handle hears of it...
+    let mut buf = vec![0.0f32; BLOCK * 2];
+    rig.engine.process_block(&mut buf);
+    // ...so this edit is of the cue no longer playing, and is dropped.
+    rig.set_layer_mix(0, 0.9, 0.0, false, false);
+    let out = play_frames(&mut rig, 2 * BLOCK);
+    assert!(
+        out.iter().all(|&s| s > 0.0),
+        "the music faded out for an edit that does nothing"
+    );
+}
+
+#[test]
+fn a_waiting_stinger_starts_when_the_music_changes_cue_and_ends_when_it_stops() {
+    let mut rig = two_cue_rig(0);
+    marker(&mut rig, 0, "beat", 5000);
+    transition(&mut rig, 0, runtime::ExitAt::Now, runtime::EnterAt::Start);
+    let stinger = add_cue(&mut rig, "Hit", dc_clip(1, 500, 0.25), 500);
+    rig.send(EngineMessage::SetCueStinger {
+        bank_id: 0,
+        cue_id: stinger,
+        stinger: runtime::StingerSettings {
+            at: runtime::StingerAt::NextMarker {
+                named: Some("beat".into()),
+            },
+            not_within_ms: 0,
+        },
+    });
+    rig.send(EngineMessage::Play);
+    rig.block();
+    let voice = rig.handle.play_stinger(0, stinger);
+    rig.block();
+    rig.events.clear();
+    // The beat it waits for is the old cue's: it plays as the new cue starts.
+    rig.handle.transition_to(0, 1);
+    let out = play_frames(&mut rig, BLOCK);
+    let started = events_of(&rig, |e| match e {
+        UIEvent::VoiceStarted { voice: v, .. } if *v == voice => Some(()),
+        _ => None,
+    });
+    assert_eq!(started.len(), 1, "it started with the new cue");
+    assert!(out[100] > 0.25, "over the new cue: {}", out[100]);
+
+    // Stopping refuses one still waiting.
+    marker(&mut rig, 1, "beat", 50_000);
+    let waiting = rig.handle.play_stinger(0, stinger);
+    rig.block();
+    rig.send(EngineMessage::Stop);
+    rig.block();
+    let ended = events_of(&rig, |e| match e {
+        UIEvent::VoiceEnded { voice: v } if *v == waiting => Some(()),
+        _ => None,
+    });
+    assert_eq!(ended.len(), 1, "refused at the stop");
+}
+
+#[test]
+fn jump_conditions_count_as_parameters_read() {
+    let mut rig = Rig::new();
+    rig.send(EngineMessage::AddJump {
+        bank_id: 0,
+        cue_id: 0,
+        start: 1000,
+        end: 2000,
+    });
+    let mut jump = rig
+        .handle
+        .session()
+        .get_bank(0)
+        .unwrap()
+        .get_cue(0)
+        .unwrap()
+        .jumps[0]
+        .clone();
+    jump.condition = Some(runtime::ParamCondition {
+        key: "progress".into(),
+        op: runtime::CmpOp::Lt,
+        value: 1.0,
+    });
+    rig.send(EngineMessage::SetJump {
+        bank_id: 0,
+        cue_id: 0,
+        jump,
+    });
+    let session = rig.last_session().unwrap();
+    let progress = session.parameters.iter().find(|p| p.name == "progress");
+    assert!(
+        progress.is_some_and(|p| p.is_read),
+        "{:?}",
+        session.parameters
+    );
+    rig.handle.set_parameter("progress", 0.5);
+    assert_eq!(rig.handle.parameters_set().get("progress"), Some(&0.5));
+}
+
+#[test]
+fn a_glide_no_longer_read_does_not_stick() {
+    let mut rig = conditional_rig(serde_json::json!({
+        "default_clip": 0,
+        "rules": [{"target_clip": 1, "predicate":
+            {"kind": "ExternalParamCmp", "key": "tension", "op": "Gt", "value": 0.5}}]
+    }));
+    rig.send(EngineMessage::DefineParameter {
+        name: "tension".into(),
+        definition: Some(ParameterDef::new(0.0, 0.0, 1.0).with_speed(0.1, 0.1)),
+    });
+    rig.send(EngineMessage::Play);
+    rig.block();
+    rig.handle.set_parameter("tension", 0.8);
+    rig.block();
+    assert!(rig.handle.parameter_now("tension") < 0.8, "gliding");
+    // The rule goes: nothing reads the parameter, and nothing reports it again.
+    rig.send(EngineMessage::SetElementBehaviorParams {
+        bank_id: 0,
+        cue_id: 0,
+        element_id: 0,
+        params: Some(serde_json::json!({"default_clip": 0, "rules": []})),
+    });
+    rig.block();
+    assert_eq!(rig.handle.parameter_now("tension"), 0.8);
+}
+
+#[test]
+fn a_change_of_cue_called_off_is_not_believed_when_reported() {
+    let mut rig = two_cue_rig(0);
+    transition(&mut rig, 0, runtime::ExitAt::Now, runtime::EnterAt::Start);
+    rig.send(EngineMessage::CreateCue {
+        bank_id: 0,
+        name: "Third".into(),
+    });
+    rig.send(EngineMessage::Play);
+    rig.block();
+    rig.handle.transition_to(0, 1);
+    // The audio thread makes the change before the handle hears of it...
+    let mut buf = vec![0.0f32; BLOCK * 2];
+    rig.engine.process_block(&mut buf);
+    // ...and the editor selects another cue meanwhile.
+    rig.send(EngineMessage::SelectCue {
+        bank_id: 0,
+        cue_id: 2,
+    });
+    rig.block();
+    assert_eq!(rig.handle.active_cue(), Some((0, 2)));
+    assert!(!rig.handle.is_playing());
+    assert_eq!(rig.handle.pending_cue(), None);
+}
+
+#[test]
+fn stopping_after_a_change_the_handle_has_not_heard_of_stays_on_the_cue_edited() {
+    let mut rig = two_cue_rig(0);
+    transition(&mut rig, 0, runtime::ExitAt::Now, runtime::EnterAt::Start);
+    rig.send(EngineMessage::Play);
+    rig.block();
+    rig.handle.transition_to(0, 1);
+    let mut buf = vec![0.0f32; BLOCK * 2];
+    rig.engine.process_block(&mut buf);
+    rig.send(EngineMessage::Stop);
+    rig.block();
+    assert_eq!(rig.handle.active_cue(), Some((0, 0)));
+    assert!(!rig.handle.is_playing());
+    // Edits reach the audio thread: it plays the cue edited.
+    rig.send(EngineMessage::Play);
+    assert_eq!(left(&rig.block())[10], 0.5, "cue 0, not cue 1's ramp");
+}
+
+#[test]
+fn deleting_the_cue_a_change_heads_for_calls_the_change_off() {
+    let mut rig = two_cue_rig(0);
+    marker(&mut rig, 0, "exit", 40_000);
+    transition(
+        &mut rig,
+        0,
+        runtime::ExitAt::NextMarker { named: None },
+        runtime::EnterAt::Start,
+    );
+    rig.send(EngineMessage::Play);
+    rig.block();
+    rig.handle.transition_to(0, 1);
+    assert_eq!(rig.handle.pending_cue(), Some((0, 1)));
+    rig.send(EngineMessage::DeleteCue {
+        bank_id: 0,
+        cue_id: 1,
+    });
+    assert_eq!(rig.handle.pending_cue(), None);
+    assert_eq!(rig.handle.active_cue(), Some((0, 0)));
+    rig.send(EngineMessage::Play);
+    let out = play_frames(&mut rig, 41_000);
+    assert_eq!(out[40_500], 0.5, "no change at the marker");
+}
+
+#[test]
+fn an_edit_right_after_undo_is_a_step_of_its_own() {
+    let mut rig = Rig::new();
+    let layers = |rig: &Rig| {
+        rig.handle
+            .session()
+            .get_bank(0)
+            .unwrap()
+            .get_cue(0)
+            .unwrap()
+            .layers
+            .len()
+    };
+    rig.add_layer();
+    rig.block();
+    // In one frame: an edit, Undo, and another edit.
+    rig.add_layer();
+    rig.send(EngineMessage::Undo);
+    assert_eq!(layers(&rig), 1);
+    rig.add_layer();
+    assert_eq!(layers(&rig), 2);
+    rig.send(EngineMessage::Undo);
+    assert_eq!(layers(&rig), 1, "undoes the last edit only");
+}
+
+#[test]
+fn a_graph_sent_after_play_does_not_overtake_it() {
+    let mut rig = two_cue_rig(0);
+    // Hold the audio thread's command queue back: commands wait in the handle's outbox.
+    for _ in 0..2000 {
+        rig.handle.set_parameter("filler", 0.0);
+    }
+    rig.send(EngineMessage::SelectCue {
+        bank_id: 0,
+        cue_id: 0,
+    });
+    rig.send(EngineMessage::Play);
+    rig.send(EngineMessage::SelectCue {
+        bank_id: 0,
+        cue_id: 1,
+    });
+    for _ in 0..20 {
+        rig.block();
+    }
+    assert_eq!(rig.handle.active_cue(), Some((0, 1)));
+    let out = left(&rig.block());
+    assert!(
+        out.iter().all(|&s| s == 0.0),
+        "the cue selected after Play is stopped"
+    );
+}
+
+#[test]
+fn infinite_parameters_are_kept_finite() {
+    let mut rig = Rig::new();
+    rig.handle.set_parameter("anything", f32::INFINITY);
+    assert_eq!(rig.handle.parameter("anything"), f32::MAX);
+    rig.handle.set_parameter("anything", f32::NEG_INFINITY);
+    assert_eq!(rig.handle.parameter("anything"), f32::MIN);
+}
+
+#[test]
+fn a_new_session_is_not_ducked() {
+    let mut rig = Rig::new();
+    rig.handle.duck();
+    assert!(rig.handle.is_ducked());
+    rig.handle
+        .replace_session(Session::new("Next".into()), None);
+    assert!(!rig.handle.is_ducked());
+}
+
+#[test]
+fn settings_that_are_not_numbers_do_not_reach_the_mix() {
+    let mut rig = Rig::new();
+    rig.add_layer();
+    rig.set_layer_mix(0, 0.5, 0.25, false, false);
+    rig.set_layer_mix(0, f32::NAN, f32::NAN, false, false);
+    let layer = |rig: &Rig| {
+        rig.handle
+            .session()
+            .get_bank(0)
+            .unwrap()
+            .get_cue(0)
+            .unwrap()
+            .layers[0]
+            .clone()
+    };
+    assert_eq!((layer(&rig).volume, layer(&rig).pan), (0.5, 0.25));
+    let mut effect = runtime::Effect::new(runtime::EffectKind::Delay {
+        time_ms: f32::NAN,
+        feedback: 0.5,
+        mix: f32::INFINITY,
+    });
+    effect.follow.push(runtime::Follow {
+        setting: "mix".into(),
+        parameter: "wet".into(),
+        points: vec![(0.0, 0.0), (f32::NAN, 1.0), (1.0, 1.0)],
+    });
+    rig.send(EngineMessage::SetLayerEffects {
+        bank_id: 0,
+        cue_id: 0,
+        layer_id: 0,
+        effects: vec![effect],
+    });
+    let effect = &layer(&rig).effects[0];
+    assert!(
+        effect.kind.values().iter().all(|v| v.is_finite()),
+        "{effect:?}"
+    );
+    assert_eq!(effect.follow[0].points, [(0.0, 0.0), (1.0, 1.0)]);
+}
+
+#[test]
+fn an_imported_bank_reports_its_missing_audio() {
+    let mut rig = Rig::new();
+    let mut bank = runtime::Bank::new(7, "Imported".into(), LoadPriority::Essential);
+    let mut cue = runtime::Cue::new(0, "Cue".into(), SR);
+    let mut layer = runtime::Layer::new(0, "l".into());
+    let mut element = runtime::Element::new(0, 0, ElementType::Sequential, "e".into(), 0, 100);
+    element.add_clip(Clip::missing("/nowhere/gone.wav", "gone.wav", 0, 100));
+    layer.add_element(element);
+    cue.add_layer(layer);
+    bank.add_cue(cue);
+    bank.is_loaded = true;
+    rig.send(EngineMessage::AddBank(Box::new(bank)));
+    assert!(
+        wait_until(&mut rig, |events| events.iter().any(|e| matches!(
+            e,
+            UIEvent::SessionUpdated(s) if s.missing_files == ["/nowhere/gone.wav"]
+        ))),
+        "the Locate bar never heard of it"
+    );
+}
+
+#[test]
+fn the_live_snapshot_shows_paused_voices_paused() {
+    let mut rig = two_cue_rig(0);
+    rig.send(EngineMessage::Play);
+    let bed = rig.handle.play_alongside(0, 1);
+    rig.block();
+    rig.send(EngineMessage::Pause);
+    let later = rig.handle.play_alongside(0, 1);
+    rig.block();
+    let playing = |rig: &Rig, voice| {
+        rig.handle
+            .live_snapshot()
+            .voices
+            .iter()
+            .find(|v| v.voice == voice)
+            .map(|v| v.playing)
+    };
+    assert_eq!(playing(&rig, 0), Some(false), "the music");
+    assert_eq!(playing(&rig, bed), Some(false), "paused with the music");
+    assert_eq!(playing(&rig, later), Some(true), "started after the pause");
+    rig.send(EngineMessage::Play);
+    assert_eq!(playing(&rig, bed), Some(true));
+}

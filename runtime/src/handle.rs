@@ -2,7 +2,7 @@
 
 mod edit;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -695,6 +695,10 @@ pub struct AudioEngineHandle {
     active_cue: Option<(BankId, CueId)>,
     /// The cue a change of the music's cue is under way to, until the audio thread makes it.
     pending_cue: Option<(BankId, CueId)>,
+    /// The cues the music's changes of cue sent since its graph was last replaced head for,
+    /// oldest first. A change the audio thread reports is believed only if it is one of
+    /// these: any other was called off by a graph sent after it.
+    main_changes: VecDeque<(BankId, CueId)>,
     /// The voices playing besides the music, and their cues.
     voices: BTreeMap<VoiceId, (BankId, CueId)>,
     next_voice: VoiceId,
@@ -703,6 +707,9 @@ pub struct AudioEngineHandle {
     after_bridge: HashMap<VoiceId, Bridge>,
     /// Where each voice other than the music has got to, as last reported.
     voice_playheads: HashMap<VoiceId, u64>,
+    /// While the transport is paused: the voices it paused are those numbered below this
+    /// (every voice asked for before the pause); later ones play on.
+    paused_below: Option<VoiceId>,
     /// The voices of state groups' beds, by bed name.
     beds: HashMap<String, VoiceId>,
     /// Each state group's state, as last set.
@@ -765,10 +772,12 @@ impl AudioEngineHandle {
             session: default_session("Default Session".to_string(), sample_rate),
             active_cue: Some((0, 0)),
             pending_cue: None,
+            main_changes: VecDeque::new(),
             voices: BTreeMap::new(),
             next_voice: MAIN_VOICE + 1,
             after_bridge: HashMap::new(),
             voice_playheads: HashMap::new(),
+            paused_below: None,
             beds: HashMap::new(),
             states_now: BTreeMap::new(),
             duck_count: 0,
@@ -805,18 +814,25 @@ impl AudioEngineHandle {
         match message {
             EngineMessage::Play => {
                 self.is_playing = true;
+                self.paused_below = None;
                 self.outbox.push_back(Command::Play);
             }
             EngineMessage::Pause => {
                 self.is_playing = false;
+                self.paused_below.get_or_insert(self.next_voice);
                 self.outbox.push_back(Command::Pause);
             }
             EngineMessage::Stop => {
                 self.is_playing = false;
+                self.paused_below = None;
                 self.pending_cue = None;
                 self.beds.clear();
                 self.after_bridge.clear();
                 self.outbox.push_back(Command::Stop);
+                // A change of cue may have been made already: stop on the cue edited.
+                if !self.main_changes.is_empty() {
+                    self.publish(true);
+                }
             }
             EngineMessage::TransitionTo {
                 voice,
@@ -885,7 +901,8 @@ impl AudioEngineHandle {
                 let value = match self.session.parameters.get(&name) {
                     Some(def) => def.clamp(value),
                     None if value.is_nan() => 0.0,
-                    None => value,
+                    // Infinities do not survive JSON (the live link).
+                    None => value.clamp(f32::MIN, f32::MAX),
                 };
                 self.store_parameter(name, Some(value), immediate);
             }
@@ -986,30 +1003,28 @@ impl AudioEngineHandle {
             .collect()
     }
 
-    /// Names of the parameters read anywhere in the session: by conditional rules, or by
-    /// layers whose volume follows them.
+    /// Names of the parameters read anywhere in the session: by conditional rules, layers
+    /// whose volume or effects follow them, and jump regions' conditions.
     fn parameters_read(&self) -> BTreeSet<&str> {
-        let layers = self
-            .session
+        self.session
             .banks
             .values()
             .flat_map(|bank| bank.cues.values())
-            .flat_map(|cue| cue.layers.iter());
-        let curves = layers
-            .clone()
-            .filter_map(|layer| Some(layer.volume_curve.as_ref()?.parameter.as_str()));
-        let effects = layers.clone().flat_map(|layer| {
-            layer
-                .effects
-                .iter()
-                .flat_map(|e| e.follow.iter().map(|f| f.parameter.as_str()))
-        });
-        layers
-            .flat_map(|layer| layer.elements.iter())
-            .flat_map(|element| element.parameter_keys())
-            .chain(curves)
-            .chain(effects)
+            .flat_map(cue_parameters)
             .collect()
+    }
+
+    /// Forget the gliding values of parameters the music no longer reads: it reports
+    /// nothing more about them, so the value last reported would stick.
+    fn forget_glides_not_read(&mut self) {
+        let read: HashSet<u32> = self
+            .active_cue
+            .and_then(|(bank_id, cue_id)| self.session.get_bank(bank_id)?.get_cue(cue_id))
+            .into_iter()
+            .flat_map(cue_parameters)
+            .filter_map(|name| Some(self.params.get(name)?.0))
+            .collect();
+        self.params_gliding.retain(|id, _| read.contains(id));
     }
 
     /// The value the music reads for a parameter now: [`Self::parameter`], or on its way
@@ -1170,9 +1185,15 @@ impl AudioEngineHandle {
             .active_cue
             .filter(|&key| exists(&self.session, key))
             .or(snapshot_cue.filter(|&key| exists(&self.session, key)));
-        let reset = active != self.active_cue;
+        // A change of cue under way ends with a change of the cue edited, or of its target.
+        let reset = active != self.active_cue
+            || self
+                .pending_cue
+                .is_some_and(|key| !exists(&self.session, key));
         if reset {
             self.is_playing = false;
+            self.pending_cue = None;
+            self.after_bridge.remove(&MAIN_VOICE);
         }
         self.active_cue = active;
         if let Some((bank_id, _)) = active {
@@ -1191,6 +1212,8 @@ impl AudioEngineHandle {
         }
         self.last_edit = None;
         self.join_next_edit = false;
+        // The next edit is a step of its own, even in the same frame.
+        self.undo_step_open = false;
         self.publish(reset);
         self.session_updated();
     }
@@ -1454,12 +1477,20 @@ impl AudioEngineHandle {
                     position,
                 } => {
                     if voice == MAIN_VOICE {
+                        // A change called off since (stopped, another cue selected) was
+                        // made before the audio thread heard so: the graph sent after
+                        // it replaces it.
+                        let Some(i) = self.main_changes.iter().position(|&k| k == cue) else {
+                            continue;
+                        };
+                        self.main_changes.drain(..=i);
                         // The audio thread plays the new cue: edit it from now on.
                         if self.pending_cue == Some(cue) {
                             self.pending_cue = None;
                         }
                         self.active_cue = Some(cue);
                         self.is_playing = true;
+                        self.forget_glides_not_read();
                         self.session_updated();
                     } else {
                         self.voices.insert(voice, cue);
@@ -1665,6 +1696,12 @@ impl AudioEngineHandle {
         self.is_playing = false;
         self.pending_cue = None;
         self.after_bridge.clear();
+        self.params_gliding.clear();
+        // The old session's ducking ends with it.
+        if self.duck_count > 0 {
+            self.duck_count = 0;
+            self.outbox.push_back(Command::Duck(false));
+        }
         self.beds.clear();
         self.states_now.clear();
         // Beds and stingers of the old session end with it.
@@ -1741,9 +1778,10 @@ impl AudioEngineHandle {
     }
 
     /// Compile the active cue and queue it for the audio thread. If an earlier graph is still
-    /// waiting in the outbox it is replaced in place (only the latest matters), keeping its
-    /// position relative to transport commands.
+    /// waiting in the outbox with no transport command after it, it is replaced in place
+    /// (only the latest matters).
     fn publish(&mut self, reset: bool) {
+        self.forget_glides_not_read();
         // Forget the activity of elements that are gone (their IDs may come back after undo).
         let session = &self.session;
         self.activity.retain(|&(bank_id, cue_id, element_id), _| {
@@ -1765,10 +1803,19 @@ impl AudioEngineHandle {
             Some(graph) => Command::SetGraph { graph, reset },
             None => Command::ClearGraph,
         };
-        let queued = self
+        // A restart or no cue calls off every change of cue sent before.
+        if !matches!(command, Command::SetGraph { reset: false, .. }) {
+            self.main_changes.clear();
+        }
+        // The last graph waiting, if no transport command follows it: those act on the
+        // graph before them, so a newer one must come after them.
+        let last = self
             .outbox
-            .iter_mut()
-            .find(|c| matches!(c, Command::SetGraph { .. } | Command::ClearGraph));
+            .iter()
+            .rposition(|c| matches!(c, Command::SetGraph { .. } | Command::ClearGraph));
+        let queued = last
+            .filter(|&i| self.outbox.iter().skip(i + 1).all(Command::ignores_graph))
+            .and_then(|i| self.outbox.get_mut(i));
         match (queued, command) {
             (Some(slot), Command::SetGraph { graph, reset }) => {
                 // Restart if either asked to; a queued Clear also ends the old playback.
@@ -1948,7 +1995,7 @@ impl AudioEngineHandle {
                 bank,
                 cue,
                 playhead: self.voice_playheads.get(&voice).copied().unwrap_or(0),
-                playing: true,
+                playing: self.paused_below.is_none_or(|below| voice >= below),
             });
         }
         let read = self.parameters_read();
@@ -2457,6 +2504,7 @@ impl AudioEngineHandle {
         self.outbox.push_back(Command::Transition { voice, plan });
         if voice == MAIN_VOICE {
             self.pending_cue = Some(to);
+            self.main_changes.push_back(target);
             self.is_playing = true;
         }
     }
@@ -2727,4 +2775,26 @@ fn find_element_mut(cue: &mut Cue, element_id: u64) -> Option<&mut Element> {
         .iter_mut()
         .flat_map(|l| l.elements.iter_mut())
         .find(|e| e.id == element_id)
+}
+
+/// Names of the parameters `cue` reads: by conditional rules, layers whose volume or effects
+/// follow them, and jump regions' conditions. A name may come more than once.
+fn cue_parameters(cue: &Cue) -> impl Iterator<Item = &str> {
+    let jumps = cue
+        .jumps
+        .iter()
+        .filter_map(|j| Some(j.condition.as_ref()?.key.as_str()));
+    let layers = cue.layers.iter().flat_map(|layer| {
+        let curve = layer.volume_curve.iter().map(|c| c.parameter.as_str());
+        let effects = layer
+            .effects
+            .iter()
+            .flat_map(|e| e.follow.iter().map(|f| f.parameter.as_str()));
+        let elements = layer
+            .elements
+            .iter()
+            .flat_map(|element| element.parameter_keys());
+        elements.chain(curve).chain(effects)
+    });
+    layers.chain(jumps)
 }

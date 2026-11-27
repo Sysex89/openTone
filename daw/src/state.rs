@@ -422,11 +422,10 @@ impl DawState {
         self.pending_drops.clear();
         self.pending_project = None;
         self.clear_selection();
-        self.interaction.dragging_clip = None;
-        self.interaction.dragging_element = None;
-        self.interaction.resizing_element = None;
-        self.interaction.context_menu = None;
-        self.interaction.gain_drag = None;
+        self.selection.select_new_mark = None;
+        self.cancel_interactions();
+        // Its dialogs name banks and cues of the session just closed.
+        self.bank_browser_state = Default::default();
         // What was copied still pastes, but no longer links: its source IDs belonged to the
         // session just closed.
         for copied in &mut self.clipboard {
@@ -543,6 +542,19 @@ impl DawState {
     }
 
     /// Clear all selections
+    /// Call off every drag and close the context menu: what they act on is gone (another
+    /// cue or session).
+    pub fn cancel_interactions(&mut self) {
+        let interaction = &mut self.interaction;
+        interaction.dragging_clip = None;
+        interaction.dragging_element = None;
+        interaction.resizing_element = None;
+        interaction.context_menu = None;
+        interaction.gain_drag = None;
+        interaction.clip_edit = None;
+        interaction.mark_drag = None;
+    }
+
     pub fn clear_selection(&mut self) {
         self.selection.selected_element_ids.clear();
         self.selection.selected_clip_id = None;
@@ -604,10 +616,8 @@ impl DawState {
 
     /// Select an asset and clear other selections
     pub fn select_asset(&mut self, asset_id: String) {
-        self.selection.selected_element_ids.clear();
+        self.clear_selection();
         self.selection.selected_asset_id = Some(asset_id);
-        self.selection.selected_clip_id = None;
-        self.selection.selected_element_id = None;
     }
 
     /// The timeline's current view (scroll position, zoom) for a widget drawn in `rect`.
@@ -689,5 +699,38 @@ mod tests {
             !state.loop_enabled,
             "switching to a cue without a loop turns the loop off"
         );
+    }
+
+    #[test]
+    fn picking_an_asset_drops_the_ruler_and_track_selections() {
+        let mut state = DawState::new(48_000);
+        state.select_marker(3);
+        state.selection.selected_layer_id = Some(1);
+        state.select_asset("/a.wav".into());
+        assert_eq!(state.selection.selected_marker_id, None);
+        assert_eq!(state.selection.selected_layer_id, None);
+        assert_eq!(state.selection.selected_asset_id.as_deref(), Some("/a.wav"));
+    }
+
+    #[test]
+    fn a_new_session_leaves_no_drag_or_dialog_behind() {
+        let mut state = DawState::new(48_000);
+        state.interaction.mark_drag = Some(crate::ui::timeline_marks::MarkDrag::Marker {
+            id: 0,
+            name: "m".into(),
+            from: 0,
+            sent: None,
+        });
+        state.selection.select_new_mark = Some(crate::ui::timeline_marks::MarkKind::Marker);
+        state.bank_browser_state.show_rename_bank_dialog = Some(0);
+        state.bank_browser_state.show_rename_cue_dialog = Some((0, 0));
+        state.bank_browser_state.show_delete_bank_dialog = Some(0);
+        state.reset_for_new_session();
+        assert!(state.interaction.mark_drag.is_none());
+        assert!(state.selection.select_new_mark.is_none());
+        let dialogs = &state.bank_browser_state;
+        assert!(dialogs.show_rename_bank_dialog.is_none());
+        assert!(dialogs.show_rename_cue_dialog.is_none());
+        assert!(dialogs.show_delete_bank_dialog.is_none());
     }
 }

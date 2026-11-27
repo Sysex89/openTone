@@ -4,9 +4,9 @@
 //! at several block sizes, so that drawing a pixel column needs a handful of lookups at any
 //! zoom. [`Waveforms`] computes them on background threads, once per audio file.
 
-use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Weak};
 
 use runtime::AudioData;
 
@@ -100,20 +100,27 @@ fn merge((lo, hi): (f32, f32), &(l, h): &(f32, f32)) -> (f32, f32) {
 }
 
 /// Waveform overviews by audio file, computed in the background as clips need them.
+///
+/// Each is kept with the audio it was computed from: audio loaded afresh (the file changed
+/// on disk and was reloaded, another project opened) gets a new overview, and one whose
+/// audio nothing holds any more is let go.
 #[derive(Debug)]
 pub struct Waveforms {
-    ready: HashMap<String, Arc<Peaks>>,
-    pending: HashSet<String>,
-    done_tx: Sender<(String, Peaks)>,
-    done_rx: Receiver<(String, Peaks)>,
+    ready: HashMap<String, (Weak<AudioData>, Arc<Peaks>)>,
+    pending: HashMap<String, Weak<AudioData>>,
+    done_tx: Sender<Done>,
+    done_rx: Receiver<Done>,
 }
+
+/// A finished overview: the file, the audio it was computed from, and the overview.
+type Done = (String, Weak<AudioData>, Peaks);
 
 impl Default for Waveforms {
     fn default() -> Self {
         let (done_tx, done_rx) = channel();
         Self {
             ready: HashMap::new(),
-            pending: HashSet::new(),
+            pending: HashMap::new(),
             done_tx,
             done_rx,
         }
@@ -123,29 +130,43 @@ impl Default for Waveforms {
 impl Waveforms {
     /// The overview of an audio file, once it has been computed.
     pub fn get(&self, asset_id: &str) -> Option<&Arc<Peaks>> {
-        self.ready.get(asset_id)
+        self.ready.get(asset_id).map(|(_, peaks)| peaks)
     }
 
     /// Take in finished overviews, and start computing one for each audio file in `clips`
-    /// (asset ID and audio) that has none yet.
+    /// (asset ID and audio) that has none of that audio yet.
     pub fn update<'a>(&mut self, clips: impl IntoIterator<Item = (&'a str, &'a Arc<AudioData>)>) {
-        while let Ok((asset_id, peaks)) = self.done_rx.try_recv() {
-            self.pending.remove(&asset_id);
-            self.ready.insert(asset_id, Arc::new(peaks));
+        while let Ok((asset_id, audio, peaks)) = self.done_rx.try_recv() {
+            // Only the one still wanted: the audio may have been loaded afresh meanwhile.
+            if self
+                .pending
+                .get(&asset_id)
+                .is_some_and(|wanted| wanted.ptr_eq(&audio))
+            {
+                self.pending.remove(&asset_id);
+                self.ready.insert(asset_id, (audio, Arc::new(peaks)));
+            }
         }
+        self.ready.retain(|_, (audio, _)| audio.strong_count() > 0);
+        self.pending.retain(|_, audio| audio.strong_count() > 0);
         for (asset_id, audio) in clips {
-            if self.ready.contains_key(asset_id) || self.pending.contains(asset_id) {
+            let of_this = |held: &Weak<AudioData>| held.as_ptr() == Arc::as_ptr(audio);
+            if self.ready.get(asset_id).is_some_and(|(a, _)| of_this(a))
+                || self.pending.get(asset_id).is_some_and(of_this)
+            {
                 continue;
             }
             let (key, audio, done) = (asset_id.to_string(), audio.clone(), self.done_tx.clone());
+            let weak = Arc::downgrade(&audio);
             let spawned = std::thread::Builder::new()
                 .name("waveform".into())
                 .spawn(move || {
-                    let _ = done.send((key, Peaks::from_audio(&audio)));
+                    let peaks = Peaks::from_audio(&audio);
+                    let _ = done.send((key, Arc::downgrade(&audio), peaks));
                 });
             match spawned {
                 Ok(_) => {
-                    self.pending.insert(asset_id.to_string());
+                    self.pending.insert(asset_id.to_string(), weak);
                 }
                 // No thread to spare: try again next frame.
                 Err(_) => break,
@@ -251,5 +272,17 @@ mod tests {
             Some((-0.5, 0.75))
         );
         assert!(waveforms.pending.is_empty());
+
+        // The file changed on disk and was loaded again: a new overview.
+        let reloaded = Arc::new(audio(vec![vec![0.1, 0.2]]));
+        while waveforms.get("/t.wav").unwrap().frames() != 2 {
+            assert!(std::time::Instant::now() < deadline);
+            waveforms.update([("/t.wav", &reloaded)]);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        // Once nothing holds the audio, its overview goes.
+        drop((sound, reloaded));
+        waveforms.update([]);
+        assert!(waveforms.get("/t.wav").is_none());
     }
 }

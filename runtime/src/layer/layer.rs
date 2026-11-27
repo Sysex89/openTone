@@ -66,7 +66,7 @@ impl Layer {
     pub fn duration_samples(&self) -> u64 {
         self.elements
             .iter()
-            .map(|e| e.start_time_samples + e.duration_samples)
+            .map(|e| e.start_time_samples.saturating_add(e.duration_samples))
             .max()
             .unwrap_or(0)
     }

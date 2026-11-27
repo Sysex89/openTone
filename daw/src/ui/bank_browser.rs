@@ -456,10 +456,14 @@ impl BankBrowser {
                     });
 
                     ui.horizontal(|ui| {
-                        if ui.button("Rename").clicked() {
+                        let name = state.bank_browser_state.rename_bank_name.trim().to_string();
+                        if ui
+                            .add_enabled(!name.is_empty(), egui::Button::new("Rename"))
+                            .clicked()
+                        {
                             engine.send(runtime::EngineMessage::RenameBank {
                                 bank_id,
-                                new_name: state.bank_browser_state.rename_bank_name.clone(),
+                                new_name: name,
                             });
                             state.bank_browser_state.show_rename_bank_dialog = None;
                             state.bank_browser_state.rename_bank_name.clear();

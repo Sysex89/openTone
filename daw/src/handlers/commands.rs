@@ -367,6 +367,9 @@ pub fn delete_track(state: &mut DawState, engine: &mut AudioEngineHandle, layer_
 
 /// Drop whatever selection points into a layer about to be deleted.
 fn forget_selection_in(state: &mut DawState, layer_id: u64) {
+    if state.selection.selected_layer_id == Some(layer_id) {
+        state.selection.selected_layer_id = None;
+    }
     let Some(layer) = state
         .current_cue()
         .and_then(|c| c.layers.iter().find(|l| l.id == layer_id))
@@ -563,6 +566,9 @@ pub fn relink(
                 *asset = to.clone();
             }
         }
+        // Relinked to a file already listed: listed once.
+        let mut seen = std::collections::HashSet::new();
+        state.imported_assets.retain(|a| seen.insert(a.clone()));
         engine.send(EngineMessage::RelinkAudio {
             from: from.clone(),
             to,
@@ -681,5 +687,19 @@ mod tests {
         assert_eq!(paste_position(&tracks, &copied, 1, 120), 200);
         // Touching ends are not in the way.
         assert_eq!(paste_position(&tracks, &[(0, 0, 50)], 0, 100), 100);
+    }
+
+    #[test]
+    fn relinking_onto_a_listed_file_lists_it_once() {
+        let (mut engine, _audio) = runtime::create_engine(48_000, 2);
+        let mut state = crate::state::DawState::new(48_000);
+        state.imported_assets = vec!["/old/a.wav".into(), "/new/a.wav".into()];
+        super::relink(
+            &mut state,
+            &mut engine,
+            "/old/a.wav",
+            std::path::Path::new("/new/a.wav"),
+        );
+        assert_eq!(state.imported_assets, ["/new/a.wav"]);
     }
 }

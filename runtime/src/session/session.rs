@@ -138,7 +138,11 @@ impl Session {
 
     /// Find a bank by name
     pub fn find_bank_by_name(&self, name: &str) -> Option<&Bank> {
-        self.banks.values().find(|bank| bank.name == name)
+        // Several of that name: the first (lowest ID), whatever the map's order.
+        self.banks
+            .values()
+            .filter(|bank| bank.name == name)
+            .min_by_key(|bank| bank.id)
     }
 
     /// List all loaded banks

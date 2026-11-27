@@ -178,7 +178,12 @@ pub fn relist_used_assets(state: &mut DawState, session: &runtime::Session) -> b
             .partition(|path| usage.contains_key(path.as_str()));
     state.removed_assets = still_removed;
     let relisted = !back.is_empty();
-    state.imported_assets.extend(back);
+    // One listed again (imported anew, say) stays listed once.
+    for path in back {
+        if !state.imported_assets.contains(&path) {
+            state.imported_assets.push(path);
+        }
+    }
     relisted
 }
 
@@ -460,6 +465,27 @@ fn in_use_text(used: Option<AssetUsage>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_asset_relisted_while_listed_is_listed_once() {
+        let mut state = DawState::new(48_000);
+        let mut session = runtime::Session::new("s".into());
+        let mut bank = runtime::Bank::new(0, "b".into(), runtime::LoadPriority::Essential);
+        let mut cue = runtime::Cue::new(0, "c".into(), 48_000);
+        let mut layer = runtime::Layer::new(0, "l".into());
+        let mut element =
+            runtime::Element::new(0, 0, runtime::ElementType::Sequential, "e".into(), 0, 10);
+        element.add_clip(runtime::Clip::missing("/a.wav", "a.wav", 0, 10));
+        layer.add_element(element);
+        cue.add_layer(layer);
+        bank.add_cue(cue);
+        session.add_bank(bank);
+        // Removed, imported again, then the removal undone: back in use, and listed.
+        state.removed_assets = vec!["/a.wav".into()];
+        state.imported_assets = vec!["/a.wav".into()];
+        assert!(relist_used_assets(&mut state, &session));
+        assert_eq!(state.imported_assets, ["/a.wav"]);
+    }
 
     #[test]
     fn import_accepts_wav_rejects_others_and_skips_duplicates() {

@@ -140,6 +140,11 @@ impl Biquad {
             }
         }
     }
+
+    /// Forget the signal: silence in, silence out.
+    pub(crate) fn clear(&mut self) {
+        self.z = [[0.0; 2]; 2];
+    }
 }
 
 /// Longest delay a delay effect holds, in seconds.
@@ -155,11 +160,18 @@ pub(crate) struct DelayLine {
 
 impl DelayLine {
     pub(crate) fn new(rate: u32) -> Self {
-        let frames = (MAX_DELAY_SECONDS * rate as f32) as usize + 1;
+        // At least two frames, so there is always a delay of one frame to clamp to.
+        let frames = ((MAX_DELAY_SECONDS * rate as f32) as usize + 1).max(2);
         Self {
             buffer: vec![0.0; frames * 2].into(),
             at: 0,
         }
+    }
+
+    /// Forget the echoes.
+    pub(crate) fn clear(&mut self) {
+        self.buffer.fill(0.0);
+        self.at = 0;
     }
 
     /// Echo interleaved stereo `frames` in place: `delay` frames back, fed back by
@@ -254,6 +266,19 @@ impl Reverb {
         }
     }
 
+    /// Forget the tail.
+    pub(crate) fn clear(&mut self) {
+        for comb in self.combs.iter_mut().flatten() {
+            comb.buffer.fill(0.0);
+            comb.at = 0;
+            comb.store = 0.0;
+        }
+        for allpass in self.allpasses.iter_mut().flatten() {
+            allpass.buffer.fill(0.0);
+            allpass.at = 0;
+        }
+    }
+
     /// Reverberate interleaved stereo `frames` in place: `size` and `damping` from 0 to 1,
     /// `mix` 0 dry to 1 wet.
     pub(crate) fn process(&mut self, frames: &mut [f32], size: f32, damping: f32, mix: f32) {
@@ -296,6 +321,14 @@ mod tests {
         biquad.process(&mut frames);
         let tail = &frames[frames.len() / 2..];
         (tail.iter().map(|s| s * s).sum::<f32>() / tail.len() as f32).sqrt()
+    }
+
+    #[test]
+    fn a_delay_line_at_no_rate_still_works() {
+        let mut line = DelayLine::new(0);
+        let mut frames = [1.0, 1.0, 0.0, 0.0];
+        line.process(&mut frames, 0, 0.5, 1.0);
+        assert_eq!(frames, [0.0, 0.0, 1.0, 1.0]);
     }
 
     #[test]

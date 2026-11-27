@@ -68,3 +68,48 @@ fn cue_duration_propagates_from_layers() {
     cue.add_layer(layer2);
     assert_eq!(cue.duration_samples(), 1500);
 }
+
+#[test]
+fn the_beat_horizon_covers_jump_regions_and_never_overflows() {
+    let mut cue = Cue::new(0, "c".into(), 48_000);
+    let mut layer = Layer::new(0, "l".into());
+    layer.add_element(Element::new(
+        0,
+        0,
+        ElementType::Sequential,
+        "e".into(),
+        0,
+        1000,
+    ));
+    cue.add_layer(layer);
+    cue.jumps.push(runtime::Jump::new(0, 5000, 9000));
+    assert_eq!(cue.beat_horizon(), 9001, "past the jump region");
+
+    let mut layer = Layer::new(1, "far".into());
+    layer.add_element(Element::new(
+        1,
+        1,
+        ElementType::Sequential,
+        "far".into(),
+        u64::MAX - 10,
+        100,
+    ));
+    assert_eq!(layer.duration_samples(), u64::MAX);
+    cue.add_layer(layer);
+    assert_eq!(cue.beat_horizon(), u64::MAX);
+}
+
+#[test]
+fn a_name_shared_by_several_finds_the_first() {
+    let mut session = Session::new("s".into());
+    for id in (0..32).rev() {
+        let mut bank = Bank::new(id, "Same".into(), LoadPriority::OnDemand);
+        for cue_id in (0..32).rev() {
+            bank.add_cue(Cue::new(cue_id, "Twin".into(), 48_000));
+        }
+        session.add_bank(bank);
+    }
+    let bank = session.find_bank_by_name("Same").unwrap();
+    assert_eq!(bank.id, 0);
+    assert_eq!(bank.find_cue_by_name("Twin").unwrap().id, 0);
+}

@@ -94,7 +94,8 @@ impl RecentProjects {
     }
 
     fn write(&self) -> std::io::Result<()> {
-        if let Some(dir) = self.file.parent() {
+        // A bare file name has the current directory as its parent: "", nothing to create.
+        if let Some(dir) = self.file.parent().filter(|d| !d.as_os_str().is_empty()) {
             std::fs::create_dir_all(dir)?;
         }
         let text = serde_json::to_string_pretty(&self.stored).map_err(std::io::Error::other)?;

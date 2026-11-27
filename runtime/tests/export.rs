@@ -210,6 +210,8 @@ fn an_export_loads_and_plays_after_being_moved() {
         })
         .collect();
     assert_eq!(names, [("Low", vec!["Late"]), ("Layer 1", vec!["Choice"])]);
+    // Clips keep their original file names, not the bundle's hashed ones.
+    assert_eq!(theme.layers[0].elements[0].clips[0].name, "a.wav");
     // Markers, jump regions and change-of-cue settings come through.
     assert_eq!(
         theme

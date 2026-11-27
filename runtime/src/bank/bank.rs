@@ -70,7 +70,11 @@ impl Bank {
 
     /// Find a cue by name
     pub fn find_cue_by_name(&self, name: &str) -> Option<&Cue> {
-        self.cues.values().find(|cue| cue.name == name)
+        // Several of that name: the first (lowest ID), whatever the map's order.
+        self.cues
+            .values()
+            .filter(|cue| cue.name == name)
+            .min_by_key(|cue| cue.id)
     }
 
     fn clips(&self) -> impl Iterator<Item = &Clip> {

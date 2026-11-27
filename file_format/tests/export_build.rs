@@ -407,3 +407,33 @@ fn export_with_every_track_effect_round_trips_through_otex() {
         .collect();
     assert_eq!(back, effects);
 }
+
+#[test]
+fn an_empty_loop_is_no_loop_and_past_end_clips_add_no_length() {
+    let mut project = demo_project();
+    let cue = &mut project.session.banks[0].cues[0];
+    cue.loop_enabled = Some(true);
+    // A clip starting past its element's end (48000) plays nothing.
+    let mut late = cue.layers[0].elements[0].clips[0].clone();
+    late.element_offset_samples = 90_000;
+    cue.layers[0].elements[0].clips.push(late);
+    let mut empty = cue.clone();
+    empty.name = "Empty".into();
+    empty.layers.clear();
+    project.session.banks[0].cues.push(empty);
+    let session = build_export(&project, &ExportOptions::default())
+        .expect("export")
+        .session;
+    let cue = &session.cues[0];
+    assert_eq!(cue.max_length_samples, 48_000);
+    assert_eq!(
+        (cue.loop_enabled, cue.loop_start, cue.loop_end),
+        (true, 0, 48_000)
+    );
+    let empty = &session.cues[1];
+    assert_eq!(
+        (empty.loop_enabled, empty.loop_start, empty.loop_end),
+        (false, 0, 0),
+        "no one-sample loop made up"
+    );
+}

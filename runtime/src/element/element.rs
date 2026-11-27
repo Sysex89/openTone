@@ -656,6 +656,9 @@ pub enum RuleStanding {
     /// It holds, but another rule plays instead: one tried before it (first match), or the
     /// mix is full.
     Outranked,
+    /// Whether it holds is decided as the element plays, but a rule tried before it is sure
+    /// to hold, so it never gets the chance (first match).
+    Unreached,
     /// It does not hold.
     Fails,
     /// Whether it holds is decided as the element plays.
@@ -685,32 +688,36 @@ impl CompiledConditional {
     ) -> (Vec<RuleStanding>, FallbackStanding) {
         let first_match = self.strategy == ConditionalStrategy::FirstMatch;
         let mut standings = vec![RuleStanding::Fails; self.rules.len()];
-        let (mut playing, mut undecided_before) = (0, false);
+        // The clips sure to play, each once (rules for a clip already playing add weight).
+        let mut playing: Vec<u32> = Vec::new();
+        let mut undecided_before = false;
         for rule in &self.rules {
+            let full = if first_match {
+                !playing.is_empty()
+            } else {
+                !playing.contains(&rule.target_clip)
+                    && playing.len() >= crate::graph::MAX_ACTIVE_CLIPS
+            };
             let standing = if rule.target_clip as usize >= clips {
                 RuleStanding::NoClip
             } else {
                 match rule.predicate.holds_now(&param) {
+                    Some(false) => RuleStanding::Fails,
+                    // Whatever it decides in play, an earlier rule sure to match wins.
+                    None if first_match && full => RuleStanding::Unreached,
                     None => {
                         undecided_before = true;
                         RuleStanding::DecidedInPlay
                     }
-                    Some(false) => RuleStanding::Fails,
+                    Some(true) if full => RuleStanding::Outranked,
                     Some(true) => {
-                        let full = if first_match {
-                            playing > 0
+                        if !playing.contains(&rule.target_clip) {
+                            playing.push(rule.target_clip);
+                        }
+                        if first_match && undecided_before {
+                            RuleStanding::PlaysUnlessEarlier
                         } else {
-                            playing >= crate::graph::MAX_ACTIVE_CLIPS
-                        };
-                        if full {
-                            RuleStanding::Outranked
-                        } else {
-                            playing += 1;
-                            if first_match && undecided_before {
-                                RuleStanding::PlaysUnlessEarlier
-                            } else {
-                                RuleStanding::Plays
-                            }
+                            RuleStanding::Plays
                         }
                     }
                 }
@@ -719,7 +726,7 @@ impl CompiledConditional {
                 *slot = standing;
             }
         }
-        let fallback = if playing > 0 {
+        let fallback = if !playing.is_empty() {
             FallbackStanding::Unused
         } else if undecided_before {
             FallbackStanding::DecidedInPlay
@@ -739,8 +746,9 @@ impl CompiledPredicate {
             Self::ExternalParamCmp { key, op, value } => Some(op.compare(param(key), *value)),
             Self::RandomChance { probability } if *probability <= 0.0 => Some(false),
             Self::RandomChance { probability } if *probability >= 1.0 => Some(true),
-            Self::LoopCountModulo { modulo: 0, .. } => Some(false),
-            Self::LoopCountModulo { modulo: 1, equals } => Some(*equals == 0),
+            // A remainder never reaches the modulo (nor anything, modulo 0).
+            Self::LoopCountModulo { modulo, equals } if equals >= modulo => Some(false),
+            Self::LoopCountModulo { modulo: 1, .. } => Some(true),
             Self::PlayheadRange { start, end } if start >= end => Some(false),
             _ => None,
         }

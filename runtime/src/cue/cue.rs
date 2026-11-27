@@ -108,9 +108,14 @@ impl Cue {
         crate::cue::timeline::beats(&self.tempo, self.sample_rate, end)
     }
 
-    /// How far its beats are worth laying out: past its end and its loop.
+    /// How far its beats are worth laying out: past its end, its loop and its jump regions
+    /// (which may jump on a beat).
     pub fn beat_horizon(&self) -> u64 {
-        self.duration_samples().max(self.loop_end) + 1
+        let jumps = self.jumps.iter().map(|j| j.end).max().unwrap_or(0);
+        self.duration_samples()
+            .max(self.loop_end)
+            .max(jumps)
+            .saturating_add(1)
     }
 
     /// Position of the earliest marker named `name`, if any.

@@ -175,7 +175,8 @@ pub(crate) fn sorted_points(points: &[(f32, f32)]) -> Vec<(f32, f32)> {
 /// the ends. Allocates nothing: the audio thread calls it.
 pub(crate) fn follow_value(points: &[(f32, f32)], x: f32) -> Option<f32> {
     let (first, last) = (*points.first()?, *points.last()?);
-    if x <= first.0 {
+    // A parameter that is not a number reads as the low end.
+    if x.is_nan() || x <= first.0 {
         return Some(first.1);
     }
     if x >= last.0 {

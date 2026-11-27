@@ -39,6 +39,7 @@ pub fn handle_engine_events(state: &mut DawState, engine_handle: &mut AudioEngin
                 state.current_bank_id = Some(bank_id);
                 state.current_cue_id = Some(cue_id);
                 state.clear_selection();
+                state.cancel_interactions();
                 state.sync_loop_from_current_cue();
                 state.playhead_position = position;
             }

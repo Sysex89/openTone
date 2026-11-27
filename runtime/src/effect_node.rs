@@ -71,6 +71,23 @@ impl EffectNode {
         }
     }
 
+    /// Jump the settings to where `params` put them, with no glide (a new graph, or a fresh
+    /// start).
+    pub(crate) fn settle(&mut self, params: &[ParamSlot]) {
+        self.now = self.targets(params);
+    }
+
+    /// Back to the start: settings settled, and no tail left from before.
+    pub(crate) fn reset(&mut self, params: &[ParamSlot]) {
+        self.settle(params);
+        match &mut self.state {
+            State::Filter(filter) => filter.clear(),
+            State::Eq(bands) => bands.iter_mut().for_each(Biquad::clear),
+            State::Delay(line) => line.clear(),
+            State::Reverb(reverb) => reverb.clear(),
+        }
+    }
+
     /// The settings it heads for, with followed settings read from `params`.
     fn targets(&self, params: &[ParamSlot]) -> [f32; 4] {
         let mut values = self.kind.values();
@@ -124,5 +141,56 @@ impl EffectNode {
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::layer::Follow;
+
+    fn delay() -> Effect {
+        Effect::new(EffectKind::Delay {
+            time_ms: 1.0,
+            feedback: 0.9,
+            mix: 1.0,
+        })
+    }
+
+    #[test]
+    fn a_reset_forgets_the_tail() {
+        let mut node = EffectNode::build(&delay(), 48_000, &mut |_| 0);
+        let mut bus = vec![0.0; 512];
+        bus[0] = 1.0;
+        node.process(&mut bus, &[], 48_000);
+        node.reset(&[]);
+        let mut after = vec![0.0; 512];
+        node.process(&mut after, &[], 48_000);
+        assert!(after.iter().all(|&s| s == 0.0), "the echo rang on");
+    }
+
+    #[test]
+    fn followed_settings_start_where_the_parameter_is() {
+        let mut effect = delay();
+        effect.follow.push(Follow {
+            setting: "mix".into(),
+            parameter: "wet".into(),
+            points: vec![(0.0, 0.0), (1.0, 1.0)],
+        });
+        let params = [ParamSlot::new(0, 0.25)];
+        let mut node = EffectNode::build(&effect, 48_000, &mut |_| 0);
+        node.settle(&params);
+        assert_eq!(node.now[2], 0.25);
+    }
+
+    #[test]
+    fn a_one_point_curve_holds_for_any_value() {
+        let follow = Follow {
+            setting: "mix".into(),
+            parameter: "wet".into(),
+            points: vec![(0.5, 0.75)],
+        };
+        assert_eq!(follow.value(f32::NAN), Some(0.75));
+        assert_eq!(follow.value(2.0), Some(0.75));
     }
 }

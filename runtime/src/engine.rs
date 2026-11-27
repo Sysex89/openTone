@@ -144,6 +144,22 @@ pub(crate) enum Command {
     Duck(bool),
 }
 
+impl Command {
+    /// Whether it does the same whichever graph the music has: a newer graph may then be
+    /// moved ahead of it.
+    pub(crate) fn ignores_graph(&self) -> bool {
+        matches!(
+            self,
+            Command::SetParam { .. }
+                | Command::SetOutput { .. }
+                | Command::Duck(_)
+                | Command::StartPreview { .. }
+                | Command::StopPreview
+                | Command::StopVoice { .. }
+        )
+    }
+}
+
 /// What the audio thread is done with, sent back to be freed by the handle.
 pub(crate) enum Garbage {
     Graph(#[allow(dead_code)] Box<CueGraph>),
@@ -502,12 +518,16 @@ impl AudioEngine {
 
     /// Whether `command` would cut off music that is sounding, so must wait for it to fade.
     fn fades_out(&self, command: &Command) -> bool {
-        let Some(current) = self.main().filter(|v| v.playing && self.fade_frames > 0) else {
+        if !self
+            .main()
+            .is_some_and(|v| v.playing && self.fade_frames > 0)
+        {
             return false;
-        };
+        }
         match command {
             Command::Stop | Command::Pause | Command::ClearGraph => true,
-            Command::SetGraph { graph, reset } => *reset || graph.key != current.graph.key,
+            // A graph of another cue without a reset is stale and will be dropped.
+            Command::SetGraph { reset, .. } => *reset,
             _ => false,
         }
     }
@@ -614,6 +634,7 @@ impl AudioEngine {
         }
         let mut moved = false;
         if reset || !same_cue {
+            self.refuse_stinger();
             self.cancel_pending(slot);
             self.forget_activity(slot);
             self.settle_params(slot);
@@ -728,13 +749,35 @@ impl AudioEngine {
             .is_some_and(|v| reaches(&plan.points, &v.graph, v.playhead));
         if !waits {
             self.start_stinger(plan, 0);
-        } else if let Some(old) = self.stinger.replace(plan) {
-            self.drop_stinger(old);
+        } else {
+            // A newer stinger replaces an older one still waiting.
+            self.refuse_stinger();
+            self.stinger = Some(plan);
         }
+    }
+
+    /// Refuse the waiting stinger, if any: the music it was waiting on has stopped.
+    fn refuse_stinger(&mut self) {
+        if let Some(plan) = self.stinger.take() {
+            report(
+                &mut self.events,
+                EngineEvent::VoiceEnded { voice: plan.voice },
+            );
+            self.drop_stinger(plan);
+        }
+    }
+
+    /// The music has changed cue: the waiting stinger's moments were the old cue's, so it
+    /// starts now (`at` frames into the block), as it would with nothing to wait for.
+    /// Returns the slot it started in, if it did.
+    fn release_stinger(&mut self, at: usize) -> Option<usize> {
+        let plan = self.stinger.take()?;
+        self.start_stinger(plan, at)
     }
 
     /// No cue is active: the music ends.
     fn clear_graph(&mut self) {
+        self.refuse_stinger();
         if let Some(slot) = self.slot_of(MAIN_VOICE) {
             self.cancel_pending(slot);
             self.forget_activity(slot);
@@ -783,9 +826,7 @@ impl AudioEngine {
 
     /// Pause and rewind the music to the start; every other voice ends.
     fn stop(&mut self) {
-        if let Some(old) = self.stinger.take() {
-            self.drop_stinger(old);
-        }
+        self.refuse_stinger();
         for slot in 0..MAX_VOICES {
             let Some(voice) = &self.voices[slot] else {
                 continue;
@@ -928,6 +969,7 @@ impl AudioEngine {
         self.install(slot, voice);
         if id == MAIN_VOICE {
             self.fade_gain = 1.0;
+            self.release_stinger(0);
         }
         self.retire_plan(plan);
         report(
@@ -1200,7 +1242,16 @@ impl AudioEngine {
                     plan,
                 } => {
                     self.retire_plan(plan);
+                    let was_main = self.voices[slot]
+                        .as_ref()
+                        .is_some_and(|v| v.id == Some(MAIN_VOICE));
                     if let Some(installed) = self.hand_over(slot, entering, voice, position)
+                        && installed != slot
+                    {
+                        rendered[installed] = false;
+                    }
+                    if was_main
+                        && let Some(installed) = self.release_stinger(at)
                         && installed != slot
                     {
                         rendered[installed] = false;

@@ -932,8 +932,9 @@ impl Timeline {
         ui: &mut egui::Ui,
         timeline_rect: egui::Rect,
     ) {
+        let interact_pos = ui.input(|i| i.pointer.interact_pos());
         // Draw drag preview
-        if let Some(pointer_pos) = ui.input(|i| i.pointer.interact_pos()) {
+        if let Some(pointer_pos) = interact_pos {
             DragDropHandler::draw_drag_preview(state, ui, pointer_pos, timeline_rect);
 
             Self::send_gain_drag(state, engine_handle);
@@ -945,34 +946,39 @@ impl Timeline {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
                 clip_edit::send(state, engine_handle);
             }
+        }
 
-            // Complete drag or resize on mouse release
-            if ui.input(|i| i.pointer.any_released()) {
-                state.interaction.gain_drag = None;
-                state.interaction.clip_edit = None;
-                if state.interaction.dragging_clip.is_some() {
-                    DragDropHandler::complete_clip_drag(
-                        state,
-                        engine_handle,
-                        pointer_pos,
-                        timeline_rect,
-                    );
-                } else if state.interaction.dragging_element.is_some() {
-                    DragDropHandler::complete_element_drag(
-                        state,
-                        engine_handle,
-                        pointer_pos,
-                        timeline_rect,
-                    );
-                } else if state.interaction.resizing_element.is_some() {
-                    DragDropHandler::complete_element_resize(
-                        state,
-                        engine_handle,
-                        pointer_pos,
-                        timeline_rect,
-                    );
-                }
-            }
+        // Complete drag or resize on mouse release. Released outside the window, the release
+        // itself may never arrive: the button no longer being down ends the drag too.
+        let released = ui.input(|i| i.pointer.any_released() || !i.pointer.primary_down());
+        if !released {
+            return;
+        }
+        state.interaction.gain_drag = None;
+        state.interaction.clip_edit = None;
+        let Some(pointer_pos) = interact_pos else {
+            // Nowhere to drop it: the drag is called off.
+            state.interaction.dragging_clip = None;
+            state.interaction.dragging_element = None;
+            state.interaction.resizing_element = None;
+            return;
+        };
+        if state.interaction.dragging_clip.is_some() {
+            DragDropHandler::complete_clip_drag(state, engine_handle, pointer_pos, timeline_rect);
+        } else if state.interaction.dragging_element.is_some() {
+            DragDropHandler::complete_element_drag(
+                state,
+                engine_handle,
+                pointer_pos,
+                timeline_rect,
+            );
+        } else if state.interaction.resizing_element.is_some() {
+            DragDropHandler::complete_element_resize(
+                state,
+                engine_handle,
+                pointer_pos,
+                timeline_rect,
+            );
         }
     }
 

@@ -98,14 +98,13 @@ pub fn build_export(project: &Project, opts: &ExportOptions) -> Result<ExportArt
                 ));
             }
             let rates = (project.session.sample_rate, opts.target_sample_rate);
-            let loop_enabled = cue.loop_enabled.unwrap_or(false);
             let loop_start = cue.loop_start.map_or(0, |s| rescale(s, rates));
-            let loop_end = cue.loop_end.map_or(max_len, |s| rescale(s, rates));
-            let sanitized_end = if loop_end <= loop_start {
-                loop_start + 1
-            } else {
-                loop_end
-            };
+            let loop_end = cue
+                .loop_end
+                .map_or(max_len, |s| rescale(s, rates))
+                .max(loop_start);
+            // A loop with nothing in it (an empty cue, an end before the start) is no loop.
+            let loop_enabled = cue.loop_enabled.unwrap_or(false) && loop_end > loop_start;
             runtime_cues.push(RuntimeCue {
                 key: cue_key,
                 name: opts.include_debug_names.then(|| cue.name.clone()),
@@ -113,7 +112,7 @@ pub fn build_export(project: &Project, opts: &ExportOptions) -> Result<ExportArt
                 max_length_samples: max_len,
                 loop_enabled,
                 loop_start,
-                loop_end: sanitized_end,
+                loop_end,
                 markers: cue
                     .markers
                     .iter()
@@ -280,7 +279,13 @@ fn build_layers_for_cue(
                         ),
                     ));
                 }
-                cue_max_len = cue_max_len.max(element_start + offset + used_length);
+                // A clip starting past its element's end plays nothing.
+                if used_length > 0 {
+                    let end = element_start
+                        .saturating_add(offset)
+                        .saturating_add(used_length);
+                    cue_max_len = cue_max_len.max(end);
+                }
                 clips_out.push(RuntimeClip {
                     key: clip_key,
                     asset_key: AssetKey::from_path(&clip.asset_path),

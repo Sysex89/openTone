@@ -1,7 +1,7 @@
 //! The editor's end of a game's live link: a thread reading the game's snapshots (one JSON
 //! line each) from `127.0.0.1`, keeping the newest for the Game panel and the timeline.
 
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::net::{SocketAddr, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -11,6 +11,9 @@ use file_format::live::LiveSnapshot;
 
 /// Port the editor offers to connect to, unless told otherwise.
 pub const DEFAULT_PORT: u16 = 7400;
+
+/// Longest line read as a snapshot; longer ones are dropped.
+const MAX_LINE: u64 = 16 << 20;
 
 /// A connection to a running game's live link.
 pub struct LiveClient {
@@ -43,17 +46,28 @@ impl LiveClient {
             .name("live link client".into())
             .spawn(move || {
                 let mut reader = BufReader::new(stream);
-                let mut line = String::new();
+                // Bytes, not text: a read that times out may stop inside a character.
+                let mut line = Vec::new();
+                // Dropping a line too long to be a snapshot, up to its end.
+                let mut skipping = false;
                 while !stopping.load(Ordering::Relaxed) {
-                    match reader.read_line(&mut line) {
+                    let room = MAX_LINE - line.len() as u64;
+                    match (&mut reader).take(room).read_until(b'\n', &mut line) {
                         Ok(0) => break, // the game closed the link
                         Ok(_) => {
-                            if let Ok(snapshot) = serde_json::from_str(&line)
-                                && let Ok(mut latest) = into.lock()
-                            {
-                                *latest = Some(snapshot);
+                            if line.last() == Some(&b'\n') {
+                                if !skipping
+                                    && let Ok(snapshot) = serde_json::from_slice(&line)
+                                    && let Ok(mut latest) = into.lock()
+                                {
+                                    *latest = Some(snapshot);
+                                }
+                                skipping = false;
+                                line.clear();
+                            } else if line.len() as u64 >= MAX_LINE {
+                                skipping = true;
+                                line.clear();
                             }
-                            line.clear();
                         }
                         // Timed out waiting: look at `stop` and read on. A partial line read
                         // so far stays in `line`.
@@ -89,5 +103,67 @@ impl LiveClient {
 impl Drop for LiveClient {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use std::net::TcpListener;
+    use std::time::Instant;
+
+    fn wait_for(client: &LiveClient, pred: impl Fn(&LiveClient) -> bool) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if pred(client) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        false
+    }
+
+    #[test]
+    fn a_character_split_across_a_pause_does_not_drop_the_link() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let client = LiveClient::connect(port).unwrap();
+        let (mut game, _) = listener.accept().unwrap();
+        let snapshot = LiveSnapshot {
+            session: "Café".into(),
+            ..Default::default()
+        };
+        let mut line = serde_json::to_vec(&snapshot).unwrap();
+        line.push(b'\n');
+        // Stop inside the two bytes of "é", for longer than the client's read timeout.
+        let split = line.windows(2).position(|w| w == "é".as_bytes()).unwrap() + 1;
+        game.write_all(&line[..split]).unwrap();
+        game.flush().unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        game.write_all(&line[split..]).unwrap();
+        assert!(wait_for(&client, |c| c.snapshot().is_some()));
+        assert_eq!(client.snapshot().unwrap().session, "Café");
+        assert!(client.is_connected());
+    }
+
+    #[test]
+    fn a_line_too_long_is_dropped_and_the_next_read() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let client = LiveClient::connect(port).unwrap();
+        let (mut game, _) = listener.accept().unwrap();
+        let junk = vec![b'x'; MAX_LINE as usize + 10];
+        game.write_all(&junk).unwrap();
+        game.write_all(b"\n").unwrap();
+        let mut line = serde_json::to_vec(&LiveSnapshot {
+            session: "next".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        line.push(b'\n');
+        game.write_all(&line).unwrap();
+        assert!(wait_for(&client, |c| c.snapshot().is_some()));
+        assert_eq!(client.snapshot().unwrap().session, "next");
     }
 }

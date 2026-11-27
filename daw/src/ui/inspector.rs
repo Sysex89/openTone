@@ -1750,6 +1750,11 @@ fn standing_label(
             weak,
             "It holds, but a rule tried before it plays (or the mix is full)",
         ),
+        RuleStanding::Unreached => (
+            "never reached",
+            weak,
+            "A rule tried before it always holds, so it is never tried",
+        ),
         RuleStanding::Fails => ("does not hold", weak, "It does not hold with these values"),
         RuleStanding::DecidedInPlay => (
             "decided in play",

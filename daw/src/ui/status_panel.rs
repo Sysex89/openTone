@@ -527,9 +527,14 @@ pub fn finish_project_load(state: &mut DawState, engine_handle: &mut runtime::Au
             state.snap_enabled = snap;
         }
         if let Some(interval) = ui.snap_interval_samples {
-            let project_rate = project.session.sample_rate.max(1) as u64;
-            state.snap_interval_samples =
-                (interval * state.sample_rate as u64 / project_rate).max(1);
+            // A project with no rate is taken to be at the engine's.
+            let project_rate = match project.session.sample_rate {
+                0 => state.sample_rate,
+                rate => rate,
+            };
+            let rescaled =
+                interval as u128 * state.sample_rate as u128 / project_rate.max(1) as u128;
+            state.snap_interval_samples = u64::try_from(rescaled).unwrap_or(u64::MAX).max(1);
         }
     }
     state.viewport.view_offset_samples = 0;

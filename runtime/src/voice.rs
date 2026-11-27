@@ -519,7 +519,7 @@ impl Voice {
             self.report_markers_at(ctx, playhead);
             self.jumped(jump.to);
             self.landed = Some(jump.to);
-            self.graph.wrap(jump.to);
+            self.graph.wrap();
             if let Some(id) = self.id {
                 report(
                     ctx.events,
@@ -538,7 +538,7 @@ impl Voice {
             && playhead >= end
         {
             self.jumped(start);
-            self.graph.wrap(start);
+            self.graph.wrap();
             if let Some(id) = self.id {
                 report(
                     ctx.events,

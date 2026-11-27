@@ -1,0 +1,782 @@
+//! Edits of the session: what each [`EngineMessage`] that changes the session does to it.
+//!
+//! [`AudioEngineHandle::apply_edit`] only routes a message to its edit. Edits of one cue are
+//! functions of that cue; edits that reach further (other banks, loads, undo history, the
+//! transport) are methods of the handle.
+
+use std::collections::HashMap;
+
+use super::{
+    AudioEngineHandle, EngineMessage, MAX_CLIP_GAIN_DB, PastedElement, PendingLoad, UIEvent,
+    cue_mut, default_session, find_element_mut, move_target,
+};
+use crate::cue::{CueRule, Jump, Marker, TempoMarker};
+use crate::element::{Clip, Element, ElementType};
+use crate::layer::Layer;
+use crate::{Bank, BankId, Cue, CueId, ParameterDef, Session, StateGroup};
+
+/// Tempo used in place of one that is not a positive number.
+const FALLBACK_BPM: f64 = 120.0;
+
+impl AudioEngineHandle {
+    /// Apply an edit to the session. Returns true if playback must restart from the top
+    /// (a different session or cue).
+    pub(super) fn apply_edit(&mut self, message: EngineMessage) -> bool {
+        use EngineMessage as M;
+        match message {
+            // Tracks.
+            M::AddLayerToCue { bank_id, cue_id } => self.edit_cue(bank_id, cue_id, add_layer),
+            M::RenameLayer {
+                bank_id,
+                cue_id,
+                layer_id,
+                new_name,
+            } => self.edit_layer(bank_id, cue_id, layer_id, |l| l.name = new_name),
+            M::DeleteLayer {
+                bank_id,
+                cue_id,
+                layer_id,
+            } => self.edit_cue(bank_id, cue_id, |c| c.layers.retain(|l| l.id != layer_id)),
+            M::MoveLayer {
+                bank_id,
+                cue_id,
+                layer_id,
+                new_index,
+            } => self.edit_cue(bank_id, cue_id, |c| move_layer(c, layer_id, new_index)),
+            M::SetLayerMix {
+                bank_id,
+                cue_id,
+                layer_id,
+                volume,
+                pan,
+                mute,
+                solo,
+            } => self.edit_layer(bank_id, cue_id, layer_id, |l| {
+                l.volume = volume.max(0.0);
+                l.pan = pan.clamp(-1.0, 1.0);
+                l.mute = mute;
+                l.solo = solo;
+            }),
+            M::SetLayerEffects {
+                bank_id,
+                cue_id,
+                layer_id,
+                effects,
+            } => self.edit_layer(bank_id, cue_id, layer_id, |l| l.effects = effects),
+            M::SetLayerVolumeCurve {
+                bank_id,
+                cue_id,
+                layer_id,
+                curve,
+            } => self.edit_layer(bank_id, cue_id, layer_id, |l| l.volume_curve = curve),
+
+            // Markers, tempo and jumps.
+            M::AddMarker {
+                bank_id,
+                cue_id,
+                name,
+                position,
+            } => self.edit_cue(bank_id, cue_id, |c| {
+                let id = c.next_marker_id();
+                c.markers.push(Marker { id, name, position });
+            }),
+            M::SetMarker {
+                bank_id,
+                cue_id,
+                marker_id,
+                name,
+                position,
+            } => self.edit_cue(bank_id, cue_id, |c| {
+                if let Some(marker) = c.markers.iter_mut().find(|m| m.id == marker_id) {
+                    marker.name = name;
+                    marker.position = position;
+                }
+            }),
+            M::DeleteMarker {
+                bank_id,
+                cue_id,
+                marker_id,
+            } => self.edit_cue(bank_id, cue_id, |c| c.markers.retain(|m| m.id != marker_id)),
+            M::AddTempoMarker {
+                bank_id,
+                cue_id,
+                position,
+                bpm,
+                beats_per_bar,
+                beat_unit,
+            } => self.edit_cue(bank_id, cue_id, |c| {
+                let id = c.next_tempo_id();
+                c.tempo.push(TempoMarker {
+                    id,
+                    position,
+                    bpm: valid_bpm(bpm).unwrap_or(FALLBACK_BPM),
+                    beats_per_bar: beats_per_bar.max(1),
+                    beat_unit: beat_unit.max(1),
+                });
+            }),
+            M::SetTempoMarker {
+                bank_id,
+                cue_id,
+                tempo,
+            } => self.edit_cue(bank_id, cue_id, |c| set_tempo_marker(c, tempo)),
+            M::DeleteTempoMarker {
+                bank_id,
+                cue_id,
+                tempo_id,
+            } => self.edit_cue(bank_id, cue_id, |c| c.tempo.retain(|t| t.id != tempo_id)),
+            M::AddJump {
+                bank_id,
+                cue_id,
+                start,
+                end,
+            } => self.edit_cue(bank_id, cue_id, |c| {
+                let id = c.next_jump_id();
+                c.jumps.push(Jump::new(id, start, end));
+            }),
+            M::SetJump {
+                bank_id,
+                cue_id,
+                jump,
+            } => self.edit_cue(bank_id, cue_id, |c| set_jump(c, jump)),
+            M::DeleteJump {
+                bank_id,
+                cue_id,
+                jump_id,
+            } => self.edit_cue(bank_id, cue_id, |c| c.jumps.retain(|j| j.id != jump_id)),
+
+            // Changes of cue.
+            M::SetCueLeave {
+                bank_id,
+                cue_id,
+                leave,
+            } => self.edit_cue(bank_id, cue_id, |c| c.leave = leave),
+            M::SetCueEnter {
+                bank_id,
+                cue_id,
+                enter,
+            } => self.edit_cue(bank_id, cue_id, |c| c.enter = enter),
+            M::SetCueStinger {
+                bank_id,
+                cue_id,
+                stinger,
+            } => self.edit_cue(bank_id, cue_id, |c| c.stinger = stinger),
+            M::AddCueRule {
+                bank_id,
+                cue_id,
+                to,
+            } => self.edit_cue(bank_id, cue_id, |c| {
+                c.rules.push(CueRule {
+                    to,
+                    leave: None,
+                    enter: None,
+                    bridge: None,
+                });
+            }),
+            M::SetCueRule {
+                bank_id,
+                cue_id,
+                index,
+                rule,
+            } => self.edit_cue(bank_id, cue_id, |c| {
+                if let Some(slot) = c.rules.get_mut(index) {
+                    *slot = rule;
+                }
+            }),
+            M::DeleteCueRule {
+                bank_id,
+                cue_id,
+                index,
+            } => self.edit_cue(bank_id, cue_id, |c| {
+                if index < c.rules.len() {
+                    c.rules.remove(index);
+                }
+            }),
+
+            // Elements.
+            M::AddElementToCue {
+                bank_id,
+                cue_id,
+                layer_id,
+                element_type,
+                name,
+                start_time_samples,
+                duration_samples,
+            } => self.edit_cue(bank_id, cue_id, |c| {
+                let place = (start_time_samples, duration_samples);
+                add_element(c, layer_id, element_type, name, place);
+            }),
+            M::MoveElementInCue {
+                bank_id,
+                cue_id,
+                element_id,
+                new_layer_id,
+                new_start_time_samples,
+                new_duration_samples,
+            } => self.edit_cue(bank_id, cue_id, |c| {
+                let place = (new_start_time_samples, new_duration_samples);
+                move_element(c, element_id, new_layer_id, place);
+            }),
+            M::SetElementTypeInCue {
+                bank_id,
+                cue_id,
+                element_id,
+                element_type,
+            } => self.edit_element(bank_id, cue_id, element_id, |e| {
+                e.element_type = element_type;
+            }),
+            M::RenameElementInCue {
+                bank_id,
+                cue_id,
+                element_id,
+                new_name,
+            } => self.edit_element(bank_id, cue_id, element_id, |e| e.name = new_name),
+            M::SetElementBehaviorParams {
+                bank_id,
+                cue_id,
+                element_id,
+                params,
+            } => self.edit_element(bank_id, cue_id, element_id, |e| {
+                e.set_behavior_params(params);
+            }),
+            M::DeleteElementInCue {
+                bank_id,
+                cue_id,
+                element_id,
+            } => self.edit_cue(bank_id, cue_id, |c| {
+                for layer in &mut c.layers {
+                    layer.elements.retain(|e| e.id != element_id);
+                }
+            }),
+            M::UnlinkElement {
+                bank_id,
+                cue_id,
+                element_id,
+            } => {
+                self.edit_element(bank_id, cue_id, element_id, |e| e.link = None);
+                self.tidy_links();
+            }
+            M::DuplicateElementInCue {
+                bank_id,
+                cue_id,
+                element_id,
+                offset_samples,
+                linked,
+            } => self.duplicate_element(bank_id, cue_id, element_id, offset_samples, linked),
+            M::PasteElements {
+                bank_id,
+                cue_id,
+                elements,
+            } => self.paste_elements(bank_id, cue_id, elements),
+
+            // Clips.
+            M::SetClipGain { clip_id, gain_db } => self.edit_clip(clip_id, |c| {
+                c.set_gain_db(if gain_db.is_nan() {
+                    0.0
+                } else {
+                    gain_db.min(MAX_CLIP_GAIN_DB)
+                });
+            }),
+            M::SetClipTrim {
+                clip_id,
+                element_offset_samples,
+                source_offset_samples,
+                length_samples,
+            } => self.edit_clip(clip_id, |c| {
+                c.element_offset_samples = element_offset_samples;
+                c.set_trim(source_offset_samples, length_samples);
+            }),
+            M::SetClipFades {
+                clip_id,
+                fade_in_samples,
+                fade_out_samples,
+                curve,
+            } => self.edit_clip(clip_id, |c| {
+                c.set_fades(fade_in_samples, fade_out_samples);
+                c.fade_curve = curve;
+            }),
+            M::AddClip {
+                bank_id,
+                cue_id,
+                element_id,
+                mut clip,
+            } => {
+                self.add_clip(bank_id, cue_id, element_id, &mut clip);
+            }
+            M::MoveClip {
+                clip_id,
+                new_element_offset_samples,
+                new_element_id,
+            } => {
+                if let Some(cue) = self.active_cue_mut() {
+                    move_clip(cue, clip_id, new_element_id, new_element_offset_samples);
+                }
+            }
+            M::DeleteClip(clip_id) => {
+                if let Some(cue) = self.active_cue_mut() {
+                    for element in cue.layers.iter_mut().flat_map(|l| l.elements.iter_mut()) {
+                        element.remove_clip(clip_id);
+                    }
+                }
+            }
+            M::RelinkAudio { from, to } => self.relink_audio(&from, &to),
+
+            // Banks and cues.
+            M::CreateBank {
+                name,
+                load_priority,
+            } => {
+                let id = self.session.allocate_bank_id();
+                self.session.add_bank(Bank::new(id, name, load_priority));
+                // An empty bank has nothing to load.
+                let _ = self.session.load_bank(id);
+            }
+            M::AddBank(bank) => self.add_bank(*bank),
+            M::LoadBank(bank_id) => self.load_bank(bank_id),
+            M::UnloadBank(bank_id) => self.unload_bank(bank_id),
+            M::DeleteBank(bank_id) => self.delete_bank(bank_id),
+            M::SetBankLoadPriority {
+                bank_id,
+                load_priority,
+            } => self.edit_bank(bank_id, |b| b.load_priority = load_priority),
+            M::RenameBank { bank_id, new_name } => self.edit_bank(bank_id, |b| b.name = new_name),
+            M::CreateCue { bank_id, name } => {
+                let sample_rate = self.sample_rate;
+                self.edit_bank(bank_id, |b| {
+                    let id = b.allocate_cue_id();
+                    b.add_cue(Cue::new(id, name, sample_rate));
+                });
+            }
+            M::SelectCue { bank_id, cue_id } => return self.select_cue(bank_id, cue_id),
+            M::RenameCue {
+                bank_id,
+                cue_id,
+                new_name,
+            } => self.edit_cue(bank_id, cue_id, |c| c.name = new_name),
+            M::DuplicateCue { bank_id, cue_id } => self.edit_bank(bank_id, |b| {
+                if let Some(mut copy) = b.get_cue(cue_id).cloned() {
+                    copy.id = b.allocate_cue_id();
+                    copy.name = format!("{} Copy", copy.name);
+                    b.add_cue(copy);
+                }
+            }),
+            M::DeleteCue { bank_id, cue_id } => self.delete_cue(bank_id, cue_id),
+
+            // Session settings.
+            M::DefineParameter { name, definition } => match definition {
+                Some(def) => {
+                    let def = ParameterDef::new(def.default, def.min, def.max)
+                        .with_speed(def.rise, def.fall);
+                    self.session.parameters.insert(name, def);
+                }
+                None => {
+                    self.session.parameters.remove(&name);
+                }
+            },
+            M::SetParameterLabels { name, labels } => {
+                if labels.is_empty() {
+                    self.session.parameter_labels.remove(&name);
+                } else {
+                    self.session.parameter_labels.insert(name, labels);
+                }
+            }
+            M::SetMasterVolume { volume } => {
+                self.session.global_settings.master_volume = if volume.is_nan() {
+                    1.0
+                } else {
+                    volume.max(0.0)
+                };
+            }
+            M::SetFadeTime { ms } => self.session.global_settings.fade_ms = ms,
+            M::SetDucking { duck } => self.session.global_settings.duck = duck,
+            M::AddStateGroup { name } => self.session.state_groups.push(StateGroup::new(name)),
+            M::SetStateGroup { index, group } => {
+                if let Some(slot) = self.session.state_groups.get_mut(index) {
+                    *slot = group;
+                }
+            }
+            M::DeleteStateGroup { index } => {
+                if index < self.session.state_groups.len() {
+                    self.session.state_groups.remove(index);
+                }
+            }
+
+            // Whole sessions.
+            M::SaveProject { path } => {
+                self.session.project_path = Some(path);
+                self.saved_version = self.version;
+            }
+            M::ReplaceSession {
+                session,
+                active_cue,
+            } => return self.install_session(*session, active_cue),
+            M::NewProject { name, sample_rate } => {
+                let rate = sample_rate.unwrap_or(self.sample_rate);
+                let session = default_session(name, rate);
+                return self.install_session(session, Some((0, 0)));
+            }
+
+            // Not edits: the transport, the game's side and undo are handled elsewhere.
+            M::Play
+            | M::Pause
+            | M::Stop
+            | M::Seek(_)
+            | M::NextPass
+            | M::SetLoopEnabled { .. }
+            | M::SetLoopRange { .. }
+            | M::SetParameter { .. }
+            | M::ResetParameter { .. }
+            | M::TransitionTo { .. }
+            | M::PlayAlongside { .. }
+            | M::PlayStinger { .. }
+            | M::StopVoice { .. }
+            | M::SetState { .. }
+            | M::SetParameterLabel { .. }
+            | M::Duck(_)
+            | M::Undo
+            | M::Redo => {}
+        }
+        false
+    }
+
+    /// Apply `edit` to a cue, if there is one at `bank_id`, `cue_id`.
+    fn edit_cue(&mut self, bank_id: BankId, cue_id: CueId, edit: impl FnOnce(&mut Cue)) {
+        if let Some(cue) = cue_mut(&mut self.session, bank_id, cue_id) {
+            edit(cue);
+        }
+    }
+
+    /// Apply `edit` to a layer of a cue, if there is one.
+    fn edit_layer(
+        &mut self,
+        bank_id: BankId,
+        cue_id: CueId,
+        layer_id: u64,
+        edit: impl FnOnce(&mut Layer),
+    ) {
+        self.edit_cue(bank_id, cue_id, |c| {
+            if let Some(layer) = c.get_layer_mut(layer_id) {
+                edit(layer);
+            }
+        });
+    }
+
+    /// Apply `edit` to an element of a cue, if there is one.
+    fn edit_element(
+        &mut self,
+        bank_id: BankId,
+        cue_id: CueId,
+        element_id: u64,
+        edit: impl FnOnce(&mut Element),
+    ) {
+        self.edit_cue(bank_id, cue_id, |c| {
+            if let Some(element) = find_element_mut(c, element_id) {
+                edit(element);
+            }
+        });
+    }
+
+    /// Apply `edit` to a clip of the active cue, if there is one.
+    fn edit_clip(&mut self, clip_id: u64, edit: impl FnOnce(&mut Clip)) {
+        if let Some(clip) = self.active_clip_mut(clip_id) {
+            edit(clip);
+        }
+    }
+
+    /// Apply `edit` to a bank, if there is one.
+    fn edit_bank(&mut self, bank_id: BankId, edit: impl FnOnce(&mut Bank)) {
+        if let Some(bank) = self.session.get_bank_mut(bank_id) {
+            edit(bank);
+        }
+    }
+
+    /// A copy of an element after it on its track (or `offset_samples` after its start),
+    /// sharing its link if `linked`.
+    fn duplicate_element(
+        &mut self,
+        bank_id: BankId,
+        cue_id: CueId,
+        element_id: u64,
+        offset_samples: Option<u64>,
+        linked: bool,
+    ) {
+        // Before the cue is borrowed: an original with no link is given one here.
+        let link = if linked {
+            self.link_of((bank_id, cue_id, element_id))
+        } else {
+            None
+        };
+        let Some(cue) = cue_mut(&mut self.session, bank_id, cue_id) else {
+            return;
+        };
+        let Some(original) = cue
+            .layers
+            .iter()
+            .flat_map(|l| l.elements.iter())
+            .find(|e| e.id == element_id)
+            .cloned()
+        else {
+            return;
+        };
+        let id = cue.next_element_id();
+        let mut copy =
+            original.duplicate(id, format!("{} Copy", original.name), || cue.next_clip_id());
+        copy.start_time_samples = original
+            .start_time_samples
+            .saturating_add(offset_samples.unwrap_or(original.duration_samples));
+        copy.link = link;
+        if copy.link.is_some() {
+            copy.name = original.name.clone();
+        }
+        if let Some(layer) = cue.get_layer_mut(original.layer_id) {
+            layer.elements.push(copy);
+        }
+    }
+
+    /// Paste elements into a cue, adding tracks for them if it has too few.
+    fn paste_elements(&mut self, bank_id: BankId, cue_id: CueId, elements: Vec<PastedElement>) {
+        // Linked pastes share their originals' link (given one if they have none).
+        let links: Vec<Option<u64>> = elements
+            .iter()
+            .map(|p| p.link_to.and_then(|key| self.link_of(key)))
+            .collect();
+        let sources: Vec<(BankId, CueId, u64)> =
+            elements.iter().filter_map(|p| p.link_to).collect();
+        if let Some(cue) = cue_mut(&mut self.session, bank_id, cue_id) {
+            let tracks = elements.iter().map(|e| e.track + 1).max().unwrap_or(0);
+            while cue.layers.len() < tracks {
+                add_layer(cue);
+            }
+            for (pasted, link) in elements.into_iter().zip(links) {
+                let id = cue.next_element_id();
+                let source = &pasted.element;
+                let mut copy = source.duplicate(id, source.name.clone(), || cue.next_clip_id());
+                let layer = &mut cue.layers[pasted.track];
+                copy.layer_id = layer.id;
+                copy.start_time_samples = pasted.start_time_samples;
+                copy.link = link;
+                layer.elements.push(copy);
+            }
+        }
+        // The links take their originals' contents as they are now.
+        for source in sources {
+            self.sync_links(source);
+        }
+    }
+
+    /// Point every clip that plays the file `from` at the file `to`, and load it.
+    fn relink_audio(&mut self, from: &str, to: &str) {
+        let name = std::path::Path::new(to)
+            .file_name()
+            .map_or_else(|| to.to_string(), |n| n.to_string_lossy().into_owned());
+        for bank in self.session.banks.values_mut() {
+            bank.relink_audio(from, to, &name);
+        }
+        self.missing_files.remove(from);
+        let loaded: Vec<BankId> = self.session.loaded_banks().to_vec();
+        for bank_id in loaded {
+            self.request_bank_audio(bank_id);
+        }
+    }
+
+    /// Add a bank under a new ID.
+    fn add_bank(&mut self, mut bank: Bank) {
+        bank.id = self.session.allocate_bank_id();
+        // Its links are its own: new IDs, so none joins an element of another bank.
+        let mut renumbered: HashMap<u64, u64> = HashMap::new();
+        let elements = bank
+            .cues
+            .values_mut()
+            .flat_map(|c| c.layers.iter_mut())
+            .flat_map(|l| l.elements.iter_mut());
+        for element in elements {
+            if let Some(link) = &mut element.link {
+                *link = *renumbered.entry(*link).or_insert_with(|| {
+                    self.session.next_link_id += 1;
+                    self.session.next_link_id - 1
+                });
+            }
+        }
+        self.session.add_bank(bank);
+    }
+
+    /// Unload a bank's audio, unless the active cue is in it.
+    fn unload_bank(&mut self, bank_id: BankId) {
+        let active = matches!(self.active_cue, Some((b, _)) if b == bank_id);
+        if active || self.session.unload_bank(bank_id).is_err() {
+            return;
+        }
+        // Undo history must not keep the audio alive either.
+        for snapshot in self.undo.iter_mut().chain(self.redo.iter_mut()) {
+            if let Some(bank) = snapshot.session.get_bank_mut(bank_id) {
+                bank.release_audio();
+            }
+        }
+        self.pending_loads.retain(
+            |_, load| !matches!(load, PendingLoad::BankAudio { bank_id: b } if *b == bank_id),
+        );
+        self.ui_events.push_back(UIEvent::BankUnloaded(bank_id));
+    }
+
+    /// Remove a bank; if the active cue was in it, there is no active cue.
+    fn delete_bank(&mut self, bank_id: BankId) {
+        if self.session.remove_bank(bank_id).is_ok()
+            && matches!(self.active_cue, Some((b, _)) if b == bank_id)
+        {
+            self.active_cue = None;
+            self.is_playing = false;
+        }
+    }
+
+    /// Make a cue the active one, loading its bank if needed. Returns whether it changed.
+    fn select_cue(&mut self, bank_id: BankId, cue_id: CueId) -> bool {
+        if self.active_cue == Some((bank_id, cue_id)) {
+            return false;
+        }
+        self.active_cue = Some((bank_id, cue_id));
+        self.is_playing = false;
+        self.pending_cue = None;
+        if self.session.get_bank(bank_id).is_some_and(|b| !b.is_loaded) {
+            self.load_bank(bank_id);
+        }
+        true
+    }
+
+    /// Remove a cue, and every rule and state that leads to it.
+    fn delete_cue(&mut self, bank_id: BankId, cue_id: CueId) {
+        self.edit_bank(bank_id, |b| {
+            b.remove_cue(cue_id);
+        });
+        self.forget_cues_in_rules(|key| key == (bank_id, cue_id));
+        for group in &mut self.session.state_groups {
+            for state in &mut group.states {
+                if state.cue == Some((bank_id, cue_id)) {
+                    state.cue = None;
+                }
+            }
+        }
+        if self.active_cue == Some((bank_id, cue_id)) {
+            self.active_cue = None;
+            self.is_playing = false;
+        }
+    }
+
+    /// Replace the whole session, unmodified, and restart. Returns true.
+    fn install_session(&mut self, session: Session, active_cue: Option<(BankId, CueId)>) -> bool {
+        self.session = session;
+        self.active_cue = active_cue;
+        self.unset_parameters();
+        self.new_version();
+        self.saved_version = self.version;
+        self.restart()
+    }
+}
+
+/// `bpm` if it is a usable tempo: a positive number.
+fn valid_bpm(bpm: f64) -> Option<f64> {
+    (bpm.is_finite() && bpm > 0.0).then_some(bpm)
+}
+
+/// Add an empty layer at the bottom of a cue.
+fn add_layer(cue: &mut Cue) {
+    let id = cue.next_layer_id();
+    let name = format!("Layer {}", cue.layers.len());
+    cue.layers.push(Layer::new(id, name));
+}
+
+/// Move a layer to `new_index` (or the bottom, if past it).
+fn move_layer(cue: &mut Cue, layer_id: u64, new_index: usize) {
+    if let Some(index) = cue.layers.iter().position(|l| l.id == layer_id) {
+        let layer = cue.layers.remove(index);
+        let new_index = new_index.min(cue.layers.len());
+        cue.layers.insert(new_index, layer);
+    }
+}
+
+/// Replace the tempo marker with `tempo`'s ID by `tempo`, keeping its old tempo if the new
+/// one is not usable.
+fn set_tempo_marker(cue: &mut Cue, tempo: TempoMarker) {
+    if let Some(slot) = cue.tempo.iter_mut().find(|t| t.id == tempo.id) {
+        *slot = TempoMarker {
+            bpm: valid_bpm(tempo.bpm).unwrap_or(slot.bpm),
+            beats_per_bar: tempo.beats_per_bar.max(1),
+            beat_unit: tempo.beat_unit.max(1),
+            ..tempo
+        };
+    }
+}
+
+/// Replace the jump with `jump`'s ID by `jump`, its start and end in order.
+fn set_jump(cue: &mut Cue, jump: Jump) {
+    if let Some(slot) = cue.jumps.iter_mut().find(|j| j.id == jump.id) {
+        let (start, end) = (jump.start.min(jump.end), jump.start.max(jump.end));
+        *slot = Jump { start, end, ..jump };
+    }
+}
+
+/// Add an element to a layer, at `(start, duration)` in samples.
+fn add_element(
+    cue: &mut Cue,
+    layer_id: u64,
+    element_type: ElementType,
+    name: String,
+    (start, duration): (u64, u64),
+) {
+    // No ID is used up for a layer that is not there.
+    if cue.get_layer(layer_id).is_none() {
+        return;
+    }
+    let id = cue.next_element_id();
+    if let Some(layer) = cue.get_layer_mut(layer_id) {
+        let element = Element::new(id, layer_id, element_type, name, start, duration);
+        layer.elements.push(element);
+    }
+}
+
+/// Move an element to `(start, duration)` in samples on layer `new_layer_id`, or on its own
+/// layer if that is not there.
+fn move_element(cue: &mut Cue, element_id: u64, new_layer_id: u64, (start, duration): (u64, u64)) {
+    let target_exists = cue.get_layer(new_layer_id).is_some();
+    let found = cue.layers.iter_mut().find_map(|l| {
+        let pos = l.elements.iter().position(|e| e.id == element_id)?;
+        Some((l.id, l.elements.remove(pos)))
+    });
+    let Some((old_layer_id, mut element)) = found else {
+        return;
+    };
+    let layer_id = if target_exists {
+        new_layer_id
+    } else {
+        old_layer_id
+    };
+    element.layer_id = layer_id;
+    element.start_time_samples = start;
+    element.duration_samples = duration;
+    if let Some(layer) = cue.get_layer_mut(layer_id) {
+        layer.elements.push(element);
+    }
+}
+
+/// Move a clip into element `new_element_id` at `offset` samples into it (see
+/// [`move_target`]); if that element is not there, the clip stays where it was.
+fn move_clip(cue: &mut Cue, clip_id: u64, new_element_id: u64, offset: u64) {
+    let new_element_id = move_target(cue, clip_id, new_element_id);
+    let target_exists = find_element_mut(cue, new_element_id).is_some();
+    let removed = cue
+        .layers
+        .iter_mut()
+        .flat_map(|l| l.elements.iter_mut())
+        .find_map(|e| e.remove_clip(clip_id));
+    let Some(mut clip) = removed else {
+        return;
+    };
+    let element_id = if target_exists {
+        clip.element_offset_samples = offset;
+        new_element_id
+    } else {
+        clip.element_id
+    };
+    if let Some(element) = find_element_mut(cue, element_id) {
+        clip.element_id = element_id;
+        element.add_clip(clip);
+    }
+}

@@ -27,6 +27,14 @@ pub const MIN_CLIP_GAIN_DB: f32 = -60.0;
 /// try them out while playing.
 pub struct Inspector;
 
+/// The cue the inspector shows, and the engine its sections send their edits to.
+struct CueCtx<'a> {
+    engine: &'a mut AudioEngineHandle,
+    state: &'a DawState,
+    bank_id: u64,
+    cue_id: u64,
+}
+
 impl Inspector {
     pub fn show(state: &mut DawState, engine: &mut AudioEngineHandle, parent: &mut egui::Ui) {
         egui::Panel::right("inspector")
@@ -56,12 +64,18 @@ impl Inspector {
                             .find(|l| l.id == id)
                             .cloned()
                     });
+                    let mut ctx = CueCtx {
+                        engine: &mut *engine,
+                        state: &*state,
+                        bank_id,
+                        cue_id,
+                    };
                     if let Some(clip) = &selected_clip {
                         clip_section(ui, engine, clip, state.sample_rate);
                     } else if let Some(element) = &selected_element {
-                        element_section(ui, engine, state, (bank_id, cue_id), element);
+                        element_section(ui, &mut ctx, element);
                     } else if let Some(layer) = &selected_layer {
-                        track_section(ui, engine, state, (bank_id, cue_id), layer);
+                        track_section(ui, &mut ctx, layer);
                     } else if let Some(marker) = state.selection.selected_marker_id.and_then(|id| {
                         state
                             .current_cue()?
@@ -70,7 +84,7 @@ impl Inspector {
                             .find(|m| m.id == id)
                             .cloned()
                     }) {
-                        marker_section(ui, engine, state, (bank_id, cue_id), &marker);
+                        marker_section(ui, &mut ctx, &marker);
                     } else if let Some(jump) = state.selection.selected_jump_id.and_then(|id| {
                         state
                             .current_cue()?
@@ -79,7 +93,7 @@ impl Inspector {
                             .find(|j| j.id == id)
                             .cloned()
                     }) {
-                        jump_section(ui, engine, state, (bank_id, cue_id), &jump);
+                        jump_section(ui, &mut ctx, &jump);
                     } else if let Some(tempo) = state.selection.selected_tempo_id.and_then(|id| {
                         state
                             .current_cue()?
@@ -88,7 +102,7 @@ impl Inspector {
                             .find(|t| t.id == id)
                             .cloned()
                     }) {
-                        tempo_section(ui, engine, state, (bank_id, cue_id), &tempo);
+                        tempo_section(ui, &mut ctx, &tempo);
                     } else {
                         ui.label(
                             "Select an element, a clip or a track (by its header) to edit its \
@@ -96,7 +110,7 @@ impl Inspector {
                         );
                         if let Some(cue) = state.current_cue().cloned() {
                             ui.separator();
-                            cue_section(ui, engine, state, (bank_id, cue_id), &cue);
+                            cue_section(ui, &mut ctx, &cue);
                         }
                     }
                     parameters_section(ui, engine, state);
@@ -127,13 +141,14 @@ fn seconds_field(ui: &mut egui::Ui, name: &str, samples: &mut u64, rate: u32) ->
 }
 
 /// A marker: its name and position.
-fn marker_section(
-    ui: &mut egui::Ui,
-    engine: &mut AudioEngineHandle,
-    state: &DawState,
-    (bank_id, cue_id): (u64, u64),
-    marker: &Marker,
-) {
+fn marker_section(ui: &mut egui::Ui, ctx: &mut CueCtx<'_>, marker: &Marker) {
+    let CueCtx {
+        state,
+        bank_id,
+        cue_id,
+        ..
+    } = *ctx;
+    let engine = &mut *ctx.engine;
     ui.strong(format!("Marker: {}", marker.name));
     let send = |engine: &mut AudioEngineHandle, name: String, position: u64| {
         engine.send(EngineMessage::SetMarker {
@@ -165,13 +180,14 @@ fn marker_section(
 }
 
 /// A tempo marker: where, the tempo and the metre.
-fn tempo_section(
-    ui: &mut egui::Ui,
-    engine: &mut AudioEngineHandle,
-    state: &DawState,
-    (bank_id, cue_id): (u64, u64),
-    tempo: &TempoMarker,
-) {
+fn tempo_section(ui: &mut egui::Ui, ctx: &mut CueCtx<'_>, tempo: &TempoMarker) {
+    let CueCtx {
+        state,
+        bank_id,
+        cue_id,
+        ..
+    } = *ctx;
+    let engine = &mut *ctx.engine;
     ui.strong(format!(
         "Tempo marker: {}",
         crate::ui::timeline_marks::tempo_text(tempo)
@@ -267,13 +283,14 @@ fn marker_filter(ui: &mut egui::Ui, named: &mut Option<String>, label: &str) -> 
 }
 
 /// A jump region: where it is, when it jumps, where to.
-fn jump_section(
-    ui: &mut egui::Ui,
-    engine: &mut AudioEngineHandle,
-    state: &DawState,
-    (bank_id, cue_id): (u64, u64),
-    jump: &Jump,
-) {
+fn jump_section(ui: &mut egui::Ui, ctx: &mut CueCtx<'_>, jump: &Jump) {
+    let CueCtx {
+        state,
+        bank_id,
+        cue_id,
+        ..
+    } = *ctx;
+    let engine = &mut *ctx.engine;
     ui.strong("Jump region");
     ui.small(
         "While its condition holds, the playhead jumps when it reaches the region's end or \
@@ -585,13 +602,14 @@ fn enter_editor(ui: &mut egui::Ui, enter: &mut Enter, markers: &[Marker]) -> boo
 
 /// How a change of cue leaves this cue and enters it, how it plays as a stinger, and rules
 /// for changes to particular cues.
-fn cue_section(
-    ui: &mut egui::Ui,
-    engine: &mut AudioEngineHandle,
-    state: &DawState,
-    (bank_id, cue_id): (u64, u64),
-    cue: &runtime::CueInfo,
-) {
+fn cue_section(ui: &mut egui::Ui, ctx: &mut CueCtx<'_>, cue: &runtime::CueInfo) {
+    let CueCtx {
+        state,
+        bank_id,
+        cue_id,
+        ..
+    } = *ctx;
+    let engine = &mut *ctx.engine;
     ui.strong(format!("Cue: {}", cue.name));
     ui.small(
         "When a game changes cue (transition_to), the cue playing carries on to its exit \
@@ -783,17 +801,11 @@ fn cue_section(
 }
 
 /// A track's settings: whether its volume follows a parameter, and along what curve.
-fn track_section(
-    ui: &mut egui::Ui,
-    engine: &mut AudioEngineHandle,
-    state: &DawState,
-    key: (u64, u64),
-    layer: &LayerInfo,
-) {
+fn track_section(ui: &mut egui::Ui, ctx: &mut CueCtx<'_>, layer: &LayerInfo) {
     ui.strong(format!("Track: {}", layer.name));
-    track_volume(ui, engine, state, key, layer);
+    track_volume(ui, ctx, layer);
     ui.separator();
-    effects_section(ui, engine, state, key, layer);
+    effects_section(ui, ctx, layer);
 }
 
 /// Display names and ranges of an effect's settings, in the order of
@@ -825,13 +837,14 @@ fn setting_ranges(kind: &EffectKind) -> &'static [(&'static str, &'static str, f
 
 /// The track's effects: add, remove, reorder, switch off, and each setting either fixed or
 /// following a parameter.
-fn effects_section(
-    ui: &mut egui::Ui,
-    engine: &mut AudioEngineHandle,
-    state: &DawState,
-    (bank_id, cue_id): (u64, u64),
-    layer: &LayerInfo,
-) {
+fn effects_section(ui: &mut egui::Ui, ctx: &mut CueCtx<'_>, layer: &LayerInfo) {
+    let CueCtx {
+        state,
+        bank_id,
+        cue_id,
+        ..
+    } = *ctx;
+    let engine = &mut *ctx.engine;
     ui.strong("Effects");
     let mut effects = layer.effects.clone();
     let mut changed = false;
@@ -1005,13 +1018,14 @@ fn effects_section(
 }
 
 /// The track's volume following a parameter.
-fn track_volume(
-    ui: &mut egui::Ui,
-    engine: &mut AudioEngineHandle,
-    state: &DawState,
-    (bank_id, cue_id): (u64, u64),
-    layer: &LayerInfo,
-) {
+fn track_volume(ui: &mut egui::Ui, ctx: &mut CueCtx<'_>, layer: &LayerInfo) {
+    let CueCtx {
+        state,
+        bank_id,
+        cue_id,
+        ..
+    } = *ctx;
+    let engine = &mut *ctx.engine;
     let send = |engine: &mut AudioEngineHandle, curve: Option<VolumeCurve>| {
         engine.send(EngineMessage::SetLayerVolumeCurve {
             bank_id,
@@ -1241,13 +1255,13 @@ fn clip_trim_fields(
     }
 }
 
-fn element_section(
-    ui: &mut egui::Ui,
-    engine: &mut AudioEngineHandle,
-    state: &DawState,
-    (bank_id, cue_id): (u64, u64),
-    element: &ElementInfo,
-) {
+fn element_section(ui: &mut egui::Ui, ctx: &mut CueCtx<'_>, element: &ElementInfo) {
+    let CueCtx {
+        state,
+        bank_id,
+        cue_id,
+        ..
+    } = *ctx;
     ui.strong(format!("Element: {}", element.name));
     // What playback is doing with it: the pass and the clips chosen.
     match state.element_activity.get(&element.id) {
@@ -1276,7 +1290,7 @@ fn element_section(
         let (field, renamed) = name_field(ui, id, &element.name, 180.0);
         field.labelled_by(label.id);
         if let Some(new_name) = renamed {
-            engine.send(EngineMessage::RenameElementInCue {
+            ctx.engine.send(EngineMessage::RenameElementInCue {
                 bank_id,
                 cue_id,
                 element_id: element.id,
@@ -1284,8 +1298,8 @@ fn element_section(
             });
         }
     });
-    link_status(ui, engine, state, (bank_id, cue_id), element);
-    timing_fields(ui, engine, state, (bank_id, cue_id), element);
+    link_status(ui, ctx, element);
+    timing_fields(ui, ctx, element);
     let mut element_type = element.element_type;
     egui::ComboBox::from_label("Type")
         .selected_text(element_type.name())
@@ -1295,7 +1309,7 @@ fn element_section(
             }
         });
     if element_type != element.element_type {
-        engine.send(EngineMessage::SetElementTypeInCue {
+        ctx.engine.send(EngineMessage::SetElementTypeInCue {
             bank_id,
             cue_id,
             element_id: element.id,
@@ -1309,7 +1323,7 @@ fn element_section(
         ElementType::Random => {
             let mut spec = random_spec(element.behavior_params.as_ref()).unwrap_or_default();
             if random_editor(ui, &mut spec, &element.clips) {
-                engine.send(EngineMessage::SetElementBehaviorParams {
+                ctx.engine.send(EngineMessage::SetElementBehaviorParams {
                     bank_id,
                     cue_id,
                     element_id: element.id,
@@ -1330,13 +1344,13 @@ fn element_section(
     let changed = match &mut mode {
         ElementPlaybackMode::Crossfade(spec) => crossfade_editor(ui, spec),
         ElementPlaybackMode::Conditional(spec) => {
-            let param = |name: &str| engine.parameter(name);
+            let param = |name: &str| ctx.engine.parameter(name);
             conditional_editor(ui, spec, element, state.sample_rate, &param)
         }
         _ => false,
     };
     if changed {
-        engine.send(EngineMessage::SetElementBehaviorParams {
+        ctx.engine.send(EngineMessage::SetElementBehaviorParams {
             bank_id,
             cue_id,
             element_id: element.id,
@@ -1346,13 +1360,14 @@ fn element_section(
 }
 
 /// Whether the element shares its contents with others, and a way to stop it.
-fn link_status(
-    ui: &mut egui::Ui,
-    engine: &mut AudioEngineHandle,
-    state: &DawState,
-    (bank_id, cue_id): (u64, u64),
-    element: &ElementInfo,
-) {
+fn link_status(ui: &mut egui::Ui, ctx: &mut CueCtx<'_>, element: &ElementInfo) {
+    let CueCtx {
+        state,
+        bank_id,
+        cue_id,
+        ..
+    } = *ctx;
+    let engine = &mut *ctx.engine;
     let Some(link) = element.link else {
         return;
     };
@@ -2147,13 +2162,14 @@ const MIN_ELEMENT_SECONDS: f64 = 0.01;
 
 /// The element's start and length in seconds, editable. Dragging a field moves the element
 /// continuously, as one undo step.
-fn timing_fields(
-    ui: &mut egui::Ui,
-    engine: &mut AudioEngineHandle,
-    state: &DawState,
-    (bank_id, cue_id): (u64, u64),
-    element: &ElementInfo,
-) {
+fn timing_fields(ui: &mut egui::Ui, ctx: &mut CueCtx<'_>, element: &ElementInfo) {
+    let CueCtx {
+        state,
+        bank_id,
+        cue_id,
+        ..
+    } = *ctx;
+    let engine = &mut *ctx.engine;
     let rate = state.sample_rate as f64;
     let mut start = element.start_time_samples as f64 / rate;
     let mut length = element.duration_samples as f64 / rate;

@@ -511,239 +511,54 @@ impl AudioEngine {
 
     /// Carry out a command now. Returns whether the playhead moved.
     fn execute(&mut self, command: Command) -> bool {
-        let mut moved = false;
         match command {
-            Command::SetGraph { mut graph, reset } => {
-                let Some(slot) = self.slot_of(MAIN_VOICE) else {
-                    // The first graph: the music, stopped at the start.
-                    match self.free_slot() {
-                        Some(slot) => {
-                            let mut voice = Voice::new(
-                                Some(MAIN_VOICE),
-                                Role::Cue,
-                                graph,
-                                0,
-                                0,
-                                CrossfadeCurve::Linear,
-                            );
-                            voice.playing = false;
-                            self.install(slot, voice);
-                        }
-                        None => self.retire(graph),
-                    }
-                    return true;
-                };
-                let same_cue = self.voices[slot]
-                    .as_ref()
-                    .is_some_and(|v| v.graph.key == graph.key);
-                if !reset && !same_cue {
-                    // An edit of the cue played before a change of cue, sent before the
-                    // handle heard of the change: it no longer applies.
-                    self.retire(graph);
-                    return false;
-                }
-                if reset || !same_cue {
-                    self.cancel_pending(slot);
-                    self.forget_activity(slot);
-                    self.settle_params(slot);
-                    graph.reset();
-                    // What the graph it replaces played first, for the new one to carry on.
-                    if let Some(old) = &self.voices[slot] {
-                        self.histories.save(&old.graph);
-                    }
-                    self.histories.restore(&mut graph);
-                    let voice = self.voices[slot].as_mut().expect("main voice");
-                    voice.playing = false;
-                    voice.jumped(0);
-                    moved = true;
-                } else if let Some(voice) = &mut self.voices[slot] {
-                    graph.adopt_state(&mut voice.graph);
-                    if !voice.playing {
-                        graph.settle_gains();
-                    }
-                }
-                let voice = self.voices[slot].as_mut().expect("main voice");
-                let old = std::mem::replace(&mut voice.graph, graph);
-                self.retire(old);
-            }
-            Command::Transition { voice: id, plan } => {
-                match self.slot_of(id).filter(|&i| {
-                    self.voices[i]
-                        .as_ref()
-                        .is_some_and(|v| v.playing && v.role == Role::Cue)
-                }) {
-                    Some(slot) => {
-                        // Wait for the exit point; a newer change replaces an older one.
-                        self.cancel_pending(slot);
-                        if let Some(voice) = self.voices[slot].as_mut() {
-                            voice.pending = Some(plan);
-                        }
-                    }
-                    None => {
-                        // Not playing: start the cue at its entry, as the voice.
-                        moved |= self.start_now(id, plan);
-                    }
-                }
-            }
+            Command::SetGraph { graph, reset } => self.set_graph(graph, reset),
+            Command::Transition { voice, plan } => self.transition(voice, plan),
             Command::StartVoice {
-                voice: id,
+                voice,
                 graph,
                 position,
                 fade_in,
                 curve,
-            } => match self.free_slot() {
-                Some(slot) => {
-                    let key = graph.key;
-                    let mut voice =
-                        Voice::new(Some(id), Role::Cue, graph, position, fade_in, curve);
-                    self.copy_params(&mut voice);
-                    self.install(slot, voice);
-                    report(
-                        &mut self.events,
-                        EngineEvent::VoiceStarted {
-                            voice: id,
-                            cue: key,
-                        },
-                    );
-                }
-                None => {
-                    self.retire(graph);
-                    report(&mut self.events, EngineEvent::VoiceEnded { voice: id });
-                }
-            },
-            Command::StopVoice {
-                voice: id,
-                fade,
-                curve,
             } => {
-                if let Some(slot) = self.slot_of(id) {
-                    self.cancel_pending(slot);
-                    if let Some(voice) = self.voices[slot].as_mut() {
-                        voice.release(fade, curve);
-                    }
-                    if self.voices[slot].as_ref().is_some_and(|v| v.finished()) {
-                        self.end_voice(slot);
-                    }
-                }
+                self.start_voice(voice, graph, position, fade_in, curve);
+                false
+            }
+            Command::StopVoice { voice, fade, curve } => {
+                self.stop_voice(voice, fade, curve);
+                false
             }
             Command::PlayStinger(plan) => {
-                // It waits for the music's next moment for it, if the music will reach one.
-                let waits = self
-                    .main()
-                    .filter(|v| v.playing)
-                    .is_some_and(|v| reaches(&plan.points, &v.graph, v.playhead));
-                if waits {
-                    if let Some(old) = self.stinger.replace(plan) {
-                        self.drop_stinger(old);
-                    }
-                } else {
-                    self.start_stinger(plan, 0);
-                }
+                self.queue_stinger(plan);
+                false
             }
             Command::ClearGraph => {
-                if let Some(slot) = self.slot_of(MAIN_VOICE) {
-                    self.forget_activity(slot);
-                    self.settle_params(slot);
-                    self.remove_voice(slot);
-                }
-                moved = true;
+                self.clear_graph();
+                true
             }
             Command::Play => {
-                let music = self.slot_of(MAIN_VOICE);
-                let stopped = music
-                    .and_then(|i| self.voices[i].as_ref())
-                    .is_some_and(|v| !v.playing);
-                if let Some(slot) = music.filter(|_| stopped) {
-                    // Mix and parameter changes made while stopped take effect at once, not
-                    // as a fade or a glide.
-                    if let Some(voice) = self.voices[slot].as_mut() {
-                        voice.graph.settle_gains();
-                    }
-                    self.settle_params(slot);
-                    // Resuming partway through fades in; starting from the top keeps the
-                    // opening attack.
-                    let at_start = self.voices[slot].as_ref().is_some_and(|v| v.playhead == 0);
-                    self.fade_gain = if self.fade_frames > 0 && !at_start {
-                        0.0
-                    } else {
-                        1.0
-                    };
-                    if let Some(voice) = self.voices[slot].as_mut() {
-                        voice.playing = true;
-                    }
-                }
-                // Voices the transport paused go on too.
-                for voice in self.voices.iter_mut().flatten().filter(|v| v.paused) {
-                    voice.paused = false;
-                    voice.playing = true;
-                }
+                self.play();
+                false
             }
             Command::Pause => {
-                for voice in self.voices.iter_mut().flatten().filter(|v| v.playing) {
-                    voice.playing = false;
-                    voice.paused = voice.id != Some(MAIN_VOICE);
-                }
+                self.pause();
+                false
             }
             Command::Stop => {
-                if let Some(old) = self.stinger.take() {
-                    self.drop_stinger(old);
-                }
-                for slot in 0..MAX_VOICES {
-                    let is_music = self.voices[slot]
-                        .as_ref()
-                        .is_some_and(|v| v.id == Some(MAIN_VOICE));
-                    if self.voices[slot].is_none() {
-                        continue;
-                    }
-                    if is_music {
-                        self.cancel_pending(slot);
-                        self.forget_activity(slot);
-                        self.settle_params(slot);
-                        if let Some(voice) = self.voices[slot].as_mut() {
-                            voice.playing = false;
-                            voice.jumped(0);
-                            // Remembering elements carry on from where they were.
-                            self.histories.save(&voice.graph);
-                            voice.graph.reset();
-                            self.histories.restore(&mut voice.graph);
-                        }
-                    } else {
-                        self.end_voice(slot);
-                    }
-                }
-                moved = true;
+                self.stop();
+                true
             }
             Command::Seek(position) => {
-                if let Some(slot) = self.slot_of(MAIN_VOICE)
-                    && let Some(voice) = self.voices[slot].as_mut()
-                {
-                    voice.jumped(position);
-                    let key = voice.graph.key;
-                    let events = &mut self.events;
-                    voice.graph.seek(position, &mut |element, activity| {
-                        report_activity(events, key, element, activity)
-                    });
-                }
-                moved = true;
+                self.seek(position);
+                true
             }
             Command::SetParam {
                 id,
                 value,
                 immediate,
             } => {
-                // Every voice reads the same parameters; only the music reports them.
-                for voice in self.voices.iter_mut().flatten() {
-                    let is_music = voice.id == Some(MAIN_VOICE);
-                    let at_once = immediate || !voice.playing;
-                    let events = &mut self.events;
-                    voice
-                        .graph
-                        .set_param(id, value, at_once, &mut |id, value, moving| {
-                            if is_music {
-                                report_param(events, id, value, moving)
-                            }
-                        });
-                }
+                self.set_param(id, value, immediate);
+                false
             }
             Command::StartPreview { id, audio } => {
                 self.end_preview();
@@ -752,43 +567,306 @@ impl AudioEngine {
                     audio,
                     position: 0,
                 });
+                false
             }
-            Command::StopPreview => self.end_preview(),
+            Command::StopPreview => {
+                self.end_preview();
+                false
+            }
             Command::SetOutput {
                 master_volume,
                 fade_ms,
                 duck,
             } => {
-                self.master_target = master_volume.max(0.0);
-                self.fade_frames = (fade_ms as u64 * self.sample_rate as u64 / 1000) as u32;
-                let rate = self.sample_rate as u64;
-                let frames = |ms: u32| (ms as u64 * rate / 1000).max(1) as f32;
-                let depth = 10f32.powf(duck.depth_db.min(0.0) / 20.0);
-                self.duck_down_step = (1.0 - depth) / frames(duck.attack_ms);
-                self.duck_up_step = (1.0 - depth) / frames(duck.release_ms);
-                if self.duck_target < 1.0 {
-                    self.duck_target = depth;
-                }
-                self.duck_depth = depth;
+                self.set_output(master_volume, fade_ms, duck);
+                false
             }
             Command::Duck(on) => {
                 self.duck_target = if on { self.duck_depth } else { 1.0 };
+                false
             }
             Command::NextPass => {
-                if let Some(slot) = self.slot_of(MAIN_VOICE)
-                    && let Some(voice) = self.voices[slot].as_mut()
-                {
-                    let key = voice.graph.key;
-                    let events = &mut self.events;
-                    voice
-                        .graph
-                        .next_pass(voice.playhead, &mut |element, activity| {
-                            report_activity(events, key, element, activity)
-                        });
-                }
+                self.next_pass();
+                false
             }
         }
+    }
+
+    /// Put `graph` on the main voice (see [`Command::SetGraph`]). Returns whether the
+    /// playhead moved.
+    fn set_graph(&mut self, mut graph: Box<CueGraph>, reset: bool) -> bool {
+        let Some(slot) = self.slot_of(MAIN_VOICE) else {
+            self.first_graph(graph);
+            return true;
+        };
+        let same_cue = self.voices[slot]
+            .as_ref()
+            .is_some_and(|v| v.graph.key == graph.key);
+        if !reset && !same_cue {
+            // An edit of the cue played before a change of cue, sent before the
+            // handle heard of the change: it no longer applies.
+            self.retire(graph);
+            return false;
+        }
+        let mut moved = false;
+        if reset || !same_cue {
+            self.cancel_pending(slot);
+            self.forget_activity(slot);
+            self.settle_params(slot);
+            graph.reset();
+            // What the graph it replaces played first, for the new one to carry on.
+            if let Some(old) = &self.voices[slot] {
+                self.histories.save(&old.graph);
+            }
+            self.histories.restore(&mut graph);
+            let voice = self.voices[slot].as_mut().expect("main voice");
+            voice.playing = false;
+            voice.jumped(0);
+            moved = true;
+        } else if let Some(voice) = &mut self.voices[slot] {
+            graph.adopt_state(&mut voice.graph);
+            if !voice.playing {
+                graph.settle_gains();
+            }
+        }
+        let voice = self.voices[slot].as_mut().expect("main voice");
+        let old = std::mem::replace(&mut voice.graph, graph);
+        self.retire(old);
         moved
+    }
+
+    /// The first graph: the music, stopped at the start.
+    fn first_graph(&mut self, graph: Box<CueGraph>) {
+        match self.free_slot() {
+            Some(slot) => {
+                let mut voice = Voice::new(
+                    Some(MAIN_VOICE),
+                    Role::Cue,
+                    graph,
+                    0,
+                    0,
+                    CrossfadeCurve::Linear,
+                );
+                voice.playing = false;
+                self.install(slot, voice);
+            }
+            None => self.retire(graph),
+        }
+    }
+
+    /// Change voice `id`'s cue at its exit point, or now if it is not playing. Returns
+    /// whether the playhead moved.
+    fn transition(&mut self, id: VoiceId, plan: Box<Plan>) -> bool {
+        let playing = self.slot_of(id).filter(|&i| {
+            self.voices[i]
+                .as_ref()
+                .is_some_and(|v| v.playing && v.role == Role::Cue)
+        });
+        let Some(slot) = playing else {
+            // Not playing: start the cue at its entry, as the voice.
+            return self.start_now(id, plan);
+        };
+        // Wait for the exit point; a newer change replaces an older one.
+        self.cancel_pending(slot);
+        if let Some(voice) = self.voices[slot].as_mut() {
+            voice.pending = Some(plan);
+        }
+        false
+    }
+
+    /// Start voice `id` playing `graph` alongside the others, if there is a free slot.
+    fn start_voice(
+        &mut self,
+        id: VoiceId,
+        graph: Box<CueGraph>,
+        position: u64,
+        fade_in: u64,
+        curve: CrossfadeCurve,
+    ) {
+        let Some(slot) = self.free_slot() else {
+            self.retire(graph);
+            report(&mut self.events, EngineEvent::VoiceEnded { voice: id });
+            return;
+        };
+        let key = graph.key;
+        let mut voice = Voice::new(Some(id), Role::Cue, graph, position, fade_in, curve);
+        self.copy_params(&mut voice);
+        self.install(slot, voice);
+        report(
+            &mut self.events,
+            EngineEvent::VoiceStarted {
+                voice: id,
+                cue: key,
+            },
+        );
+    }
+
+    /// Fade voice `id` out over `fade` frames and end it.
+    fn stop_voice(&mut self, id: VoiceId, fade: u64, curve: CrossfadeCurve) {
+        let Some(slot) = self.slot_of(id) else {
+            return;
+        };
+        self.cancel_pending(slot);
+        if let Some(voice) = self.voices[slot].as_mut() {
+            voice.release(fade, curve);
+        }
+        if self.voices[slot].as_ref().is_some_and(|v| v.finished()) {
+            self.end_voice(slot);
+        }
+    }
+
+    /// Play a stinger at the music's next moment for it, or now if the music will reach
+    /// none.
+    fn queue_stinger(&mut self, plan: Box<StingerPlan>) {
+        let waits = self
+            .main()
+            .filter(|v| v.playing)
+            .is_some_and(|v| reaches(&plan.points, &v.graph, v.playhead));
+        if !waits {
+            self.start_stinger(plan, 0);
+        } else if let Some(old) = self.stinger.replace(plan) {
+            self.drop_stinger(old);
+        }
+    }
+
+    /// No cue is active: the music ends.
+    fn clear_graph(&mut self) {
+        if let Some(slot) = self.slot_of(MAIN_VOICE) {
+            self.forget_activity(slot);
+            self.settle_params(slot);
+            self.remove_voice(slot);
+        }
+    }
+
+    fn play(&mut self) {
+        let music = self.slot_of(MAIN_VOICE);
+        let stopped = music
+            .and_then(|i| self.voices[i].as_ref())
+            .is_some_and(|v| !v.playing);
+        if let Some(slot) = music.filter(|_| stopped) {
+            // Mix and parameter changes made while stopped take effect at once, not
+            // as a fade or a glide.
+            if let Some(voice) = self.voices[slot].as_mut() {
+                voice.graph.settle_gains();
+            }
+            self.settle_params(slot);
+            // Resuming partway through fades in; starting from the top keeps the
+            // opening attack.
+            let at_start = self.voices[slot].as_ref().is_some_and(|v| v.playhead == 0);
+            self.fade_gain = if self.fade_frames > 0 && !at_start {
+                0.0
+            } else {
+                1.0
+            };
+            if let Some(voice) = self.voices[slot].as_mut() {
+                voice.playing = true;
+            }
+        }
+        // Voices the transport paused go on too.
+        for voice in self.voices.iter_mut().flatten().filter(|v| v.paused) {
+            voice.paused = false;
+            voice.playing = true;
+        }
+    }
+
+    fn pause(&mut self) {
+        for voice in self.voices.iter_mut().flatten().filter(|v| v.playing) {
+            voice.playing = false;
+            voice.paused = voice.id != Some(MAIN_VOICE);
+        }
+    }
+
+    /// Pause and rewind the music to the start; every other voice ends.
+    fn stop(&mut self) {
+        if let Some(old) = self.stinger.take() {
+            self.drop_stinger(old);
+        }
+        for slot in 0..MAX_VOICES {
+            let Some(voice) = &self.voices[slot] else {
+                continue;
+            };
+            if voice.id == Some(MAIN_VOICE) {
+                self.rewind_music(slot);
+            } else {
+                self.end_voice(slot);
+            }
+        }
+    }
+
+    /// Stop the music in `slot` and put it back at the start.
+    fn rewind_music(&mut self, slot: usize) {
+        self.cancel_pending(slot);
+        self.forget_activity(slot);
+        self.settle_params(slot);
+        if let Some(voice) = self.voices[slot].as_mut() {
+            voice.playing = false;
+            voice.jumped(0);
+            // Remembering elements carry on from where they were.
+            self.histories.save(&voice.graph);
+            voice.graph.reset();
+            self.histories.restore(&mut voice.graph);
+        }
+    }
+
+    /// Move the music's playhead to `position`.
+    fn seek(&mut self, position: u64) {
+        if let Some(slot) = self.slot_of(MAIN_VOICE)
+            && let Some(voice) = self.voices[slot].as_mut()
+        {
+            voice.jumped(position);
+            let key = voice.graph.key;
+            let events = &mut self.events;
+            voice.graph.seek(position, &mut |element, activity| {
+                report_activity(events, key, element, activity)
+            });
+        }
+    }
+
+    /// Set an engine parameter on every voice.
+    fn set_param(&mut self, id: u32, value: f32, immediate: bool) {
+        // Every voice reads the same parameters; only the music reports them.
+        for voice in self.voices.iter_mut().flatten() {
+            let is_music = voice.id == Some(MAIN_VOICE);
+            let at_once = immediate || !voice.playing;
+            let events = &mut self.events;
+            voice
+                .graph
+                .set_param(id, value, at_once, &mut |id, value, moving| {
+                    if is_music {
+                        report_param(events, id, value, moving)
+                    }
+                });
+        }
+    }
+
+    /// Take on the session's output settings.
+    fn set_output(&mut self, master_volume: f32, fade_ms: u32, duck: crate::session::Ducking) {
+        self.master_target = master_volume.max(0.0);
+        self.fade_frames = (fade_ms as u64 * self.sample_rate as u64 / 1000) as u32;
+        let rate = self.sample_rate as u64;
+        let frames = |ms: u32| (ms as u64 * rate / 1000).max(1) as f32;
+        let depth = 10f32.powf(duck.depth_db.min(0.0) / 20.0);
+        self.duck_down_step = (1.0 - depth) / frames(duck.attack_ms);
+        self.duck_up_step = (1.0 - depth) / frames(duck.release_ms);
+        if self.duck_target < 1.0 {
+            self.duck_target = depth;
+        }
+        self.duck_depth = depth;
+    }
+
+    /// Start a new pass of every element of the music now.
+    fn next_pass(&mut self) {
+        if let Some(slot) = self.slot_of(MAIN_VOICE)
+            && let Some(voice) = self.voices[slot].as_mut()
+        {
+            let key = voice.graph.key;
+            let events = &mut self.events;
+            voice
+                .graph
+                .next_pass(voice.playhead, &mut |element, activity| {
+                    report_activity(events, key, element, activity)
+                });
+        }
     }
 
     /// Start a change of cue's cue at once as voice `id` (which is not playing), in place of

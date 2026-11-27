@@ -2435,20 +2435,6 @@ impl AudioEngineHandle {
             })));
     }
 
-    /// Drop rules changing to cues that `gone` matches, and bridges through them.
-    fn forget_cues_in_rules(&mut self, gone: impl Fn((BankId, CueId)) -> bool) {
-        for bank in self.session.banks.values_mut() {
-            for cue in bank.cues.values_mut() {
-                cue.rules.retain(|r| !gone(r.to));
-                for rule in &mut cue.rules {
-                    if rule.bridge.is_some_and(&gone) {
-                        rule.bridge = None;
-                    }
-                }
-            }
-        }
-    }
-
     /// The cue a change of cue is under way to, if one is waiting for its exit point.
     pub fn pending_cue(&self) -> Option<(BankId, CueId)> {
         self.pending_cue

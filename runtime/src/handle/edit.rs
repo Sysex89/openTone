@@ -353,10 +353,9 @@ impl AudioEngineHandle {
                 new_name,
             } => self.edit_cue(bank_id, cue_id, |c| c.name = new_name),
             M::DuplicateCue { bank_id, cue_id } => self.edit_bank(bank_id, |b| {
-                if let Some(mut copy) = b.get_cue(cue_id).cloned() {
-                    copy.id = b.allocate_cue_id();
-                    copy.name = format!("{} Copy", copy.name);
-                    b.add_cue(copy);
+                if let Some(copy) = b.get_cue(cue_id).cloned() {
+                    let id = b.allocate_cue_id();
+                    b.add_cue(duplicate_cue(copy, id));
                 }
             }),
             M::DeleteCue { bank_id, cue_id } => self.delete_cue(bank_id, cue_id),
@@ -611,20 +610,23 @@ impl AudioEngineHandle {
                 bank.release_audio();
             }
         }
-        self.pending_loads.retain(
-            |_, load| !matches!(load, PendingLoad::BankAudio { bank_id: b } if *b == bank_id),
-        );
+        self.forget_bank_loads(bank_id);
         self.ui_events.push_back(UIEvent::BankUnloaded(bank_id));
     }
 
-    /// Remove a bank; if the active cue was in it, there is no active cue.
+    /// Remove a bank, and every rule and state that leads to one of its cues.
     fn delete_bank(&mut self, bank_id: BankId) {
-        if self.session.remove_bank(bank_id).is_ok()
-            && matches!(self.active_cue, Some((b, _)) if b == bank_id)
-        {
-            self.active_cue = None;
-            self.is_playing = false;
+        if self.session.remove_bank(bank_id).is_ok() {
+            self.forget_bank_loads(bank_id);
+            self.forget_cues(|(b, _)| b == bank_id);
         }
+    }
+
+    /// Stop waiting for a bank's audio.
+    fn forget_bank_loads(&mut self, bank_id: BankId) {
+        self.pending_loads.retain(
+            |_, load| !matches!(load, PendingLoad::BankAudio { bank_id: b } if *b == bank_id),
+        );
     }
 
     /// Make a cue the active one, loading its bank if needed. Returns whether it changed.
@@ -646,15 +648,36 @@ impl AudioEngineHandle {
         self.edit_bank(bank_id, |b| {
             b.remove_cue(cue_id);
         });
-        self.forget_cues_in_rules(|key| key == (bank_id, cue_id));
-        for group in &mut self.session.state_groups {
-            for state in &mut group.states {
-                if state.cue == Some((bank_id, cue_id)) {
-                    state.cue = None;
+        self.forget_cues(|key| key == (bank_id, cue_id));
+    }
+
+    /// Cues for which `gone` holds were deleted: drop the rules that change to them, the
+    /// bridges and states that lead to them, and the active cue if it was one.
+    fn forget_cues(&mut self, gone: impl Fn((BankId, CueId)) -> bool) {
+        for cue in self
+            .session
+            .banks
+            .values_mut()
+            .flat_map(|b| b.cues.values_mut())
+        {
+            cue.rules.retain(|r| !gone(r.to));
+            for rule in &mut cue.rules {
+                if rule.bridge.is_some_and(&gone) {
+                    rule.bridge = None;
                 }
             }
         }
-        if self.active_cue == Some((bank_id, cue_id)) {
+        let states = self
+            .session
+            .state_groups
+            .iter_mut()
+            .flat_map(|g| g.states.iter_mut());
+        for state in states {
+            if state.cue.is_some_and(&gone) {
+                state.cue = None;
+            }
+        }
+        if self.active_cue.is_some_and(&gone) {
             self.active_cue = None;
             self.is_playing = false;
         }
@@ -674,6 +697,17 @@ impl AudioEngineHandle {
 /// `bpm` if it is a usable tempo: a positive number.
 fn valid_bpm(bpm: f64) -> Option<f64> {
     (bpm.is_finite() && bpm > 0.0).then_some(bpm)
+}
+
+/// A copy of `cue` under ID `id`. Its elements are its own: none stays linked to the
+/// original's (as with a plain duplicate of an element).
+fn duplicate_cue(mut cue: Cue, id: CueId) -> Cue {
+    cue.id = id;
+    cue.name = format!("{} Copy", cue.name);
+    for element in cue.layers.iter_mut().flat_map(|l| l.elements.iter_mut()) {
+        element.link = None;
+    }
+    cue
 }
 
 /// Add an empty layer at the bottom of a cue.

@@ -534,6 +534,116 @@ fn bank_and_cue_ids_are_not_reused() {
 }
 
 #[test]
+fn deleting_a_bank_forgets_the_rules_and_states_leading_into_it() {
+    let mut rig = two_cue_rig(0);
+    rig.send(EngineMessage::CreateBank {
+        name: "Bridges".into(),
+        load_priority: LoadPriority::Essential,
+    });
+    rig.send(EngineMessage::CreateCue {
+        bank_id: 1,
+        name: "Bridge".into(),
+    });
+    // Cue 0 changes to cue 1 through a bridge in bank 1, and a state plays the bridge.
+    rig.send(EngineMessage::AddCueRule {
+        bank_id: 0,
+        cue_id: 0,
+        to: (0, 1),
+    });
+    rig.send(EngineMessage::AddCueRule {
+        bank_id: 0,
+        cue_id: 0,
+        to: (1, 0),
+    });
+    rig.send(EngineMessage::SetCueRule {
+        bank_id: 0,
+        cue_id: 0,
+        index: 0,
+        rule: runtime::CueRule {
+            to: (0, 1),
+            leave: None,
+            enter: None,
+            bridge: Some((1, 0)),
+        },
+    });
+    let mut group = runtime::StateGroup::new("Mood");
+    group.states.push(runtime::NamedState {
+        name: "Bridging".into(),
+        cue: Some((1, 0)),
+    });
+    rig.send(EngineMessage::AddStateGroup {
+        name: "Mood".into(),
+    });
+    rig.send(EngineMessage::SetStateGroup { index: 0, group });
+
+    rig.send(EngineMessage::DeleteBank(1));
+    let session = rig.handle.session();
+    let rules = &session.get_bank(0).unwrap().get_cue(0).unwrap().rules;
+    assert_eq!(
+        rules.len(),
+        1,
+        "the rule changing to the bank's cue is gone"
+    );
+    assert_eq!(rules[0].to, (0, 1));
+    assert_eq!(rules[0].bridge, None, "the bridge through it is gone");
+    assert_eq!(session.state_groups[0].states[0].cue, None);
+
+    // The change of cue happens, straight to its cue.
+    rig.send(EngineMessage::Play);
+    rig.block();
+    rig.handle.transition_to(0, 1);
+    play_frames(&mut rig, 2048);
+    assert_eq!(rig.handle.active_cue(), Some((0, 1)));
+}
+
+#[test]
+fn a_duplicated_cue_is_not_linked_to_the_original() {
+    let mut rig = Rig::new().with_element(ElementType::Sequential, 0, 1000);
+    rig.send(EngineMessage::DuplicateElementInCue {
+        bank_id: 0,
+        cue_id: 0,
+        element_id: 0,
+        offset_samples: None,
+        linked: true,
+    });
+    rig.send(EngineMessage::DuplicateCue {
+        bank_id: 0,
+        cue_id: 0,
+    });
+    rig.send(EngineMessage::RenameElementInCue {
+        bank_id: 0,
+        cue_id: 1,
+        element_id: 0,
+        new_name: "Renamed".into(),
+    });
+    let elements = |cue_id| {
+        rig.handle
+            .session()
+            .get_bank(0)
+            .unwrap()
+            .get_cue(cue_id)
+            .unwrap()
+            .layers[0]
+            .elements
+            .iter()
+            .map(|e| (e.name.clone(), e.link))
+            .collect::<Vec<_>>()
+    };
+    let (original, copy) = (elements(0), elements(1));
+    assert!(
+        original[0].1.is_some(),
+        "the original's elements stay linked"
+    );
+    assert_eq!(original[0].1, original[1].1);
+    assert_ne!(
+        original[0].0, "Renamed",
+        "an edit of the copy stays in the copy"
+    );
+    assert_eq!(copy[0], ("Renamed".to_string(), None));
+    assert_eq!(copy[1].1, None);
+}
+
+#[test]
 fn deleting_the_active_cue_stops_playback() {
     let mut rig = Rig::new().with_element(ElementType::Sequential, 0, SR as u64);
     rig.add_clip(0, dc_clip(1, SR as usize, 0.5));

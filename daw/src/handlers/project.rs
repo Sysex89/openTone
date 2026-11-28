@@ -319,9 +319,8 @@ fn import_loaded_banks(
     let mut banks: Vec<runtime::Bank> = loaded.session.banks.into_values().collect();
     banks.sort_by_key(|b| b.id);
     let count = banks.len();
-    for bank in banks {
-        engine.send(EngineMessage::AddBank(Box::new(bank)));
-    }
+    // Together, so the rules, bridges and links between them are kept.
+    engine.send(EngineMessage::AddBanks(banks));
     count
 }
 

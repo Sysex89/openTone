@@ -7,6 +7,7 @@ use runtime::{AudioEngineHandle, Ducking, StateGroup, StateVoice};
 use crate::handlers::session;
 use crate::state::DawState;
 use crate::ui::icons::Icon;
+use crate::ui::name_field::name_field;
 
 /// How far the music and beds dip while the game asks, and a toggle to hear it.
 pub fn ducking_section(ui: &mut egui::Ui, engine: &mut AudioEngineHandle, duck: Ducking) {
@@ -125,8 +126,14 @@ fn group_editor(
     let mut removed = false;
     ui.horizontal(|ui| {
         let label = ui.label("Group");
-        let field = egui::TextEdit::singleline(&mut edited.name).desired_width(90.0);
-        changed |= ui.add(field).labelled_by(label.id).changed();
+        // A name is sent once typed (Enter, or the field let go): the engine numbers one
+        // another group has, which it would do to every keystroke on the way.
+        let (field, renamed) = name_field(ui, ui.scope_id().with("name"), &group.name, 90.0);
+        field.labelled_by(label.id);
+        if let Some(name) = renamed {
+            edited.name = name;
+            changed = true;
+        }
         removed = ui
             .add(Icon::Delete.button(ui, "Remove group").small())
             .on_hover_text("Remove group")
@@ -218,9 +225,10 @@ fn state_row(
         {
             engine.set_state(group_name, &named.name);
         }
-        changed |= ui
-            .add(egui::TextEdit::singleline(&mut named.name).desired_width(70.0))
-            .changed();
+        if let Some(name) = name_field(ui, ui.scope_id().with("name"), &named.name, 70.0).1 {
+            named.name = name;
+            changed = true;
+        }
         egui::ComboBox::new("state_cue", "cue")
             .selected_text(cue_name(named.cue))
             .show_ui(ui, |ui| {

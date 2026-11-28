@@ -33,7 +33,7 @@ pub use handle::{AudioEngineHandle, EngineMessage, PastedElement, UIEvent};
 pub use layer::{Effect, EffectKind, Follow, Layer, LayerId, LayerInfo, VolumeCurve};
 pub use session::{
     Ducking, GlobalSettings, NamedState, ParameterDef, ParameterInfo, Session, SessionId,
-    SessionInfo, StateGroup, StateVoice,
+    SessionInfo, StateGroup, StateVoice, unique_name,
 };
 pub use voice::{MAIN_VOICE, VoiceId};
 

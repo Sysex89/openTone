@@ -13,7 +13,7 @@ use super::{
 use crate::cue::{CueRule, Jump, Marker, TempoMarker};
 use crate::element::{Clip, Element, ElementType};
 use crate::layer::{Effect, EffectKind, Layer};
-use crate::{Bank, BankId, Cue, CueId, MAIN_VOICE, ParameterDef, Session, StateGroup};
+use crate::{Bank, BankId, Cue, CueId, MAIN_VOICE, ParameterDef, Session, StateGroup, unique_name};
 
 /// Tempo used in place of one that is not a positive number.
 const FALLBACK_BPM: f64 = 120.0;
@@ -332,12 +332,14 @@ impl AudioEngineHandle {
                 name,
                 load_priority,
             } => {
+                let name = self.free_bank_name(&name, None);
                 let id = self.session.allocate_bank_id();
                 self.session.add_bank(Bank::new(id, name, load_priority));
                 // An empty bank has nothing to load.
                 let _ = self.session.load_bank(id);
             }
-            M::AddBank(bank) => self.add_bank(*bank),
+            M::AddBank(bank) => self.add_banks(vec![*bank]),
+            M::AddBanks(banks) => self.add_banks(banks),
             M::LoadBank(bank_id) => self.load_bank(bank_id),
             M::UnloadBank(bank_id) => self.unload_bank(bank_id),
             M::DeleteBank(bank_id) => return self.delete_bank(bank_id),
@@ -345,11 +347,15 @@ impl AudioEngineHandle {
                 bank_id,
                 load_priority,
             } => self.edit_bank(bank_id, |b| b.load_priority = load_priority),
-            M::RenameBank { bank_id, new_name } => self.edit_bank(bank_id, |b| b.name = new_name),
+            M::RenameBank { bank_id, new_name } => {
+                let new_name = self.free_bank_name(&new_name, Some(bank_id));
+                self.edit_bank(bank_id, |b| b.name = new_name)
+            }
             M::CreateCue { bank_id, name } => {
                 let sample_rate = self.sample_rate;
                 self.edit_bank(bank_id, |b| {
                     let id = b.allocate_cue_id();
+                    let name = free_cue_name(b, &name, None);
                     b.add_cue(Cue::new(id, name, sample_rate));
                 });
             }
@@ -359,11 +365,18 @@ impl AudioEngineHandle {
                 bank_id,
                 cue_id,
                 new_name,
-            } => self.edit_cue(bank_id, cue_id, |c| c.name = new_name),
+            } => self.edit_bank(bank_id, |b| {
+                let new_name = free_cue_name(b, &new_name, Some(cue_id));
+                if let Some(cue) = b.get_cue_mut(cue_id) {
+                    cue.name = new_name;
+                }
+            }),
             M::DuplicateCue { bank_id, cue_id } => self.edit_bank(bank_id, |b| {
                 if let Some(copy) = b.get_cue(cue_id).cloned() {
                     let id = b.allocate_cue_id();
-                    b.add_cue(duplicate_cue(copy, id));
+                    let mut copy = duplicate_cue(copy, id);
+                    copy.name = free_cue_name(b, &copy.name, None);
+                    b.add_cue(copy);
                 }
             }),
             M::DeleteCue { bank_id, cue_id } => return self.delete_cue(bank_id, cue_id),
@@ -414,15 +427,26 @@ impl AudioEngineHandle {
                 };
                 self.session.global_settings.duck = duck;
             }
-            M::AddStateGroup { name } => self.session.state_groups.push(StateGroup::new(name)),
-            M::SetStateGroup { index, group } => {
+            M::AddStateGroup { name } => {
+                let groups = &self.session.state_groups;
+                let name = unique_name(&name, |n| groups.iter().any(|g| g.name == n));
+                self.session.state_groups.push(StateGroup::new(name));
+            }
+            M::SetStateGroup { index, mut group } => {
+                distinct_names(&mut group, &self.session.state_groups, index);
                 if let Some(slot) = self.session.state_groups.get_mut(index) {
+                    if let Some(now) = self.states_now.remove(&slot.name)
+                        && let Some(state) = state_after_edit(slot, &group, &now)
+                    {
+                        self.states_now.insert(group.name.clone(), state);
+                    }
                     *slot = group;
                 }
             }
             M::DeleteStateGroup { index } => {
                 if index < self.session.state_groups.len() {
-                    self.session.state_groups.remove(index);
+                    let group = self.session.state_groups.remove(index);
+                    self.states_now.remove(&group.name);
                 }
             }
 
@@ -620,50 +644,63 @@ impl AudioEngineHandle {
         }
     }
 
-    /// Add a bank under a new ID.
-    fn add_bank(&mut self, mut bank: Bank) {
-        let old_id = bank.id;
-        let new_id = self.session.allocate_bank_id();
-        bank.id = new_id;
-        // Remap intra-bank cue rules to the new bank ID and drop rules whose target bank
-        // belonged to another session.
-        for cue in bank.cues.values_mut() {
-            cue.rules.retain_mut(|rule| {
-                if rule.to.0 != old_id {
-                    return false;
-                }
-                rule.to.0 = new_id;
-                if let Some((bridge_bank, _)) = &mut rule.bridge {
-                    if *bridge_bank == old_id {
-                        *bridge_bank = new_id;
-                    } else {
-                        rule.bridge = None;
-                    }
-                }
-                true
-            });
-        }
-        // Its links are its own: new IDs, so none joins an element of another bank.
-        let mut renumbered: HashMap<u64, u64> = HashMap::new();
-        let elements = bank
-            .cues
-            .values_mut()
-            .flat_map(|c| c.layers.iter_mut())
-            .flat_map(|l| l.elements.iter_mut());
-        for element in elements {
-            if let Some(link) = &mut element.link {
-                *link = *renumbered.entry(*link).or_insert_with(|| {
-                    self.session.next_link_id += 1;
-                    self.session.next_link_id - 1
+    /// `wanted`, numbered if another bank (not `except`) has it (see [`unique_name`]).
+    fn free_bank_name(&self, wanted: &str, except: Option<BankId>) -> String {
+        let banks = &self.session.banks;
+        unique_name(wanted, |name| {
+            banks
+                .values()
+                .any(|b| Some(b.id) != except && b.name == name)
+        })
+    }
+
+    /// Add banks under new IDs, as one import. Rules and bridges from one of them to a cue
+    /// of another (or of itself) are kept, pointed at the new IDs; those to a bank not among
+    /// them, which belonged to another session, are dropped. Elements linked within the
+    /// import stay linked, under new link IDs, so none joins an element already here.
+    fn add_banks(&mut self, mut banks: Vec<Bank>) {
+        let ids: HashMap<BankId, BankId> = banks
+            .iter()
+            .map(|b| (b.id, self.session.allocate_bank_id()))
+            .collect();
+        let mut links: HashMap<u64, u64> = HashMap::new();
+        for bank in &mut banks {
+            bank.id = ids[&bank.id];
+            for cue in bank.cues.values_mut() {
+                cue.rules.retain_mut(|rule| {
+                    let Some(&to) = ids.get(&rule.to.0) else {
+                        return false;
+                    };
+                    rule.to.0 = to;
+                    rule.bridge = rule
+                        .bridge
+                        .and_then(|(bank, cue)| ids.get(&bank).map(|&bank| (bank, cue)));
+                    true
                 });
             }
+            let elements = bank
+                .cues
+                .values_mut()
+                .flat_map(|c| c.layers.iter_mut())
+                .flat_map(|l| l.elements.iter_mut());
+            for element in elements {
+                if let Some(link) = &mut element.link {
+                    *link = *links.entry(*link).or_insert_with(|| {
+                        self.session.next_link_id += 1;
+                        self.session.next_link_id - 1
+                    });
+                }
+            }
         }
-        let loaded = bank.is_loaded;
-        self.session.add_bank(bank);
-        // Audio it lacks (missing where it came from) is looked for, and reported missing
-        // if it is not found.
-        if loaded {
-            self.request_bank_audio(new_id);
+        for mut bank in banks {
+            bank.name = self.free_bank_name(&bank.name, None);
+            let (id, loaded) = (bank.id, bank.is_loaded);
+            self.session.add_bank(bank);
+            // Audio it lacks (missing where it came from) is looked for, and reported
+            // missing if it is not found.
+            if loaded {
+                self.request_bank_audio(id);
+            }
         }
     }
 
@@ -765,6 +802,26 @@ impl AudioEngineHandle {
                 state.cue = None;
             }
         }
+        // Voices besides the music on a deleted cue, or starting or changing to one, stop:
+        // the audio thread would play it on, and the voices list it under a cue gone.
+        let doomed: Vec<crate::VoiceId> = self
+            .voices
+            .iter()
+            .chain(self.voice_changes.iter())
+            .filter(|&(_, &cue)| gone(cue))
+            .map(|(&voice, _)| voice)
+            .collect();
+        let fade = self.frames(self.session.global_settings.fade_ms);
+        for voice in doomed {
+            self.voices.remove(&voice);
+            self.voice_changes.remove(&voice);
+            self.after_bridge.remove(&voice);
+            self.beds.retain(|_, v| *v != voice);
+            let curve = crate::element::CrossfadeCurve::Linear;
+            self.outbox
+                .push_back(Command::StopVoice { voice, fade, curve });
+            self.ui_events.push_back(UIEvent::VoiceEnded { voice });
+        }
         let headed_for_gone = self.pending_cue.is_some_and(&gone)
             || self
                 .after_bridge
@@ -832,6 +889,44 @@ fn valid_bpm(bpm: f64) -> Option<f64> {
 
 /// A copy of `cue` under ID `id`. Its elements are its own: none stays linked to the
 /// original's (as with a plain duplicate of an element).
+/// `wanted`, numbered if another cue (not `except`) of `bank` has it.
+fn free_cue_name(bank: &Bank, wanted: &str, except: Option<CueId>) -> String {
+    unique_name(wanted, |name| {
+        bank.cues
+            .values()
+            .any(|c| Some(c.id) != except && c.name == name)
+    })
+}
+
+/// Give `group`, about to replace the group at `index` of `groups`, a name no other group
+/// has, and its states names none of its others has (later ones numbered).
+fn distinct_names(group: &mut StateGroup, groups: &[StateGroup], index: usize) {
+    group.name = unique_name(&group.name, |name| {
+        groups
+            .iter()
+            .enumerate()
+            .any(|(i, g)| i != index && g.name == name)
+    });
+    for i in 0..group.states.len() {
+        let (earlier, rest) = group.states.split_at_mut(i);
+        rest[0].name = unique_name(&rest[0].name, |name| earlier.iter().any(|s| s.name == name));
+    }
+}
+
+/// The state set on a group, `now`, once the group is edited from `before` to `after`:
+/// the same state through a rename of the group, and through a rename of the state (found
+/// by its place, where the group keeps its number of states); none if it was taken out.
+fn state_after_edit(before: &StateGroup, after: &StateGroup, now: &str) -> Option<String> {
+    if after.states.iter().any(|s| s.name == now) {
+        return Some(now.to_string());
+    }
+    if before.states.len() != after.states.len() {
+        return None;
+    }
+    let place = before.states.iter().position(|s| s.name == now)?;
+    Some(after.states[place].name.clone())
+}
+
 fn duplicate_cue(mut cue: Cue, id: CueId) -> Cue {
     cue.id = id;
     cue.name = format!("{} Copy", cue.name);

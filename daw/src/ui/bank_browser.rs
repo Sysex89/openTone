@@ -381,39 +381,51 @@ fn load_row(ui: &mut egui::Ui, engine: &mut AudioEngineHandle, bank: &BankInfo) 
 
 /// The rename dialogs, while one is open.
 fn rename_dialogs(state: &mut DawState, engine: &mut AudioEngineHandle, ctx: &egui::Context) {
-    // Handle rename dialog
     if let Some(bank_id) = state.bank_browser_state.show_rename_bank_dialog {
-        let mut open = true;
-        let mut done = false;
-        egui::Window::new("Rename Bank")
-            .open(&mut open)
-            .show(ctx, |ui| {
-                let name = &mut state.bank_browser_state.rename_bank_name;
-                let (confirmed, cancelled) = rename_fields(ui, name);
-                done = cancelled || (confirmed && banks::rename_bank(engine, bank_id, name));
+        let dialogs = &mut state.bank_browser_state;
+        let (done, note) =
+            rename_dialog(ctx, "Rename Bank", &mut dialogs.rename_bank_name, |name| {
+                banks::rename_bank(engine, bank_id, name)
             });
-        if done || !open {
-            state.bank_browser_state.show_rename_bank_dialog = None;
-            state.bank_browser_state.rename_bank_name.clear();
+        if done {
+            dialogs.show_rename_bank_dialog = None;
+            dialogs.rename_bank_name.clear();
         }
+        state.status_message = note.or(state.status_message.take());
     }
-
-    // Handle cue rename dialog
     if let Some((bank_id, cue_id)) = state.bank_browser_state.show_rename_cue_dialog {
-        let mut open = true;
-        let mut done = false;
-        egui::Window::new("Rename Cue")
-            .open(&mut open)
-            .show(ctx, |ui| {
-                let name = &mut state.bank_browser_state.rename_cue_name;
-                let (confirmed, cancelled) = rename_fields(ui, name);
-                done = cancelled || (confirmed && banks::rename_cue(engine, bank_id, cue_id, name));
-            });
-        if done || !open {
-            state.bank_browser_state.show_rename_cue_dialog = None;
-            state.bank_browser_state.rename_cue_name.clear();
+        let dialogs = &mut state.bank_browser_state;
+        let (done, note) = rename_dialog(ctx, "Rename Cue", &mut dialogs.rename_cue_name, |name| {
+            banks::rename_cue(engine, bank_id, cue_id, name)
+        });
+        if done {
+            dialogs.show_rename_cue_dialog = None;
+            dialogs.rename_cue_name.clear();
         }
+        state.status_message = note.or(state.status_message.take());
     }
+}
+
+/// A rename dialog titled `title` over `name`; `rename` makes the rename and returns the
+/// name it got (none if refused). Returns whether the dialog is done (renamed, cancelled or
+/// closed), and what the status bar says if the name was numbered for being taken.
+fn rename_dialog(
+    ctx: &egui::Context,
+    title: &str,
+    name: &mut String,
+    rename: impl FnOnce(&str) -> Option<String>,
+) -> (bool, Option<String>) {
+    let mut open = true;
+    let (mut done, mut note) = (false, None);
+    egui::Window::new(title).open(&mut open).show(ctx, |ui| {
+        let (confirmed, cancelled) = rename_fields(ui, name);
+        let got = if confirmed { rename(name) } else { None };
+        note = got
+            .as_deref()
+            .and_then(|got| banks::numbered_note(name, got));
+        done = cancelled || got.is_some();
+    });
+    (done || !open, note)
 }
 
 /// The name field and buttons of a rename dialog: whether the new name was confirmed (by

@@ -7,5 +7,5 @@ pub mod states;
 
 pub use info::SessionInfo;
 pub use parameter::{ParameterDef, ParameterInfo};
-pub use session::{GlobalSettings, Session, SessionId};
+pub use session::{GlobalSettings, Session, SessionId, unique_name};
 pub use states::{Ducking, NamedState, StateGroup, StateVoice};

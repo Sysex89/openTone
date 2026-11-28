@@ -340,6 +340,9 @@ pub enum EngineMessage {
     },
     /// Add a bank built elsewhere (e.g. imported from a file). The engine assigns its ID.
     AddBank(Box<Bank>),
+    /// Add banks built elsewhere together, as one import (the banks of a project file): the
+    /// engine assigns their IDs, and keeps the rules, bridges and links between them.
+    AddBanks(Vec<Bank>),
     /// Read the bank's audio back into memory, in the background; `UIEvent::BankLoaded`
     /// follows when it is all there.
     LoadBank(BankId),
@@ -650,8 +653,10 @@ enum UndoKey {
     CueRule(BankId, CueId, usize),
     LayerCurve(BankId, CueId, u64),
     LayerEffects(BankId, CueId, u64),
-    MoveElement(BankId, CueId),
-    MoveClip,
+    /// An element moved, by its cue and ID: moves of different elements are different
+    /// steps.
+    MoveElement(BankId, CueId, u64),
+    MoveClip(u64),
     ClipGain(u64),
     ClipTrim(u64),
     ClipFades(u64),
@@ -701,6 +706,9 @@ pub struct AudioEngineHandle {
     main_changes: VecDeque<(BankId, CueId)>,
     /// The voices playing besides the music, and their cues.
     voices: BTreeMap<VoiceId, (BankId, CueId)>,
+    /// Voices besides the music starting, or changing, to a cue the audio thread has not
+    /// reported playing yet, and that cue: a cue deleted meanwhile stops them.
+    voice_changes: BTreeMap<VoiceId, (BankId, CueId)>,
     next_voice: VoiceId,
     /// Changes of cue going through a bridge: once the voice plays the bridge, it changes on
     /// to the cue after it.
@@ -774,6 +782,7 @@ impl AudioEngineHandle {
             pending_cue: None,
             main_changes: VecDeque::new(),
             voices: BTreeMap::new(),
+            voice_changes: BTreeMap::new(),
             next_voice: MAIN_VOICE + 1,
             after_bridge: HashMap::new(),
             voice_playheads: HashMap::new(),
@@ -933,6 +942,8 @@ impl AudioEngineHandle {
             }
             edit => {
                 match undo_scope(&edit) {
+                    // A change of shape is an action of its own, never joined by time.
+                    UndoScope::Step(_) if self.reshapes(&edit) => self.record_undo(None),
                     UndoScope::Step(key) => self.record_undo(key),
                     UndoScope::ClearsHistory => self.clear_history(),
                     UndoScope::None => {}
@@ -1094,6 +1105,103 @@ impl AudioEngineHandle {
     /// Remember the session as it is, before an edit changes it. Edits join the current step
     /// instead when they arrive in the same frame, repeat the last kind of edit (`key`)
     /// within [`UNDO_COALESCE`], or were announced with `continue_undo_step`.
+    /// Whether `edit` changes the shape of what it edits, not just its values: adds or
+    /// removes a parameter's definition, a label, a state, a conditional rule, an effect or
+    /// what follows a parameter, a volume curve or a point of one, a jump's condition, or a
+    /// cue rule's own leave, enter or bridge. Such an edit is an action of its own: edits
+    /// of one thing a second apart join into one undo step (a drag, typing) only when
+    /// neither reshapes it.
+    fn reshapes(&self, edit: &EngineMessage) -> bool {
+        use EngineMessage as M;
+        let cue = |bank_id: &BankId, cue_id: &CueId| {
+            self.session
+                .get_bank(*bank_id)
+                .and_then(|b| b.get_cue(*cue_id))
+        };
+        match edit {
+            M::DefineParameter { name, definition } => {
+                self.session.parameters.contains_key(name) != definition.is_some()
+            }
+            M::SetParameterLabels { name, labels } => {
+                let before = self.session.parameter_labels.get(name).map_or(0, Vec::len);
+                before != labels.len()
+            }
+            M::SetStateGroup { index, group } => self
+                .session
+                .state_groups
+                .get(*index)
+                .is_some_and(|g| g.states.len() != group.states.len()),
+            M::SetElementBehaviorParams {
+                bank_id,
+                cue_id,
+                element_id,
+                params,
+            } => {
+                let rules = |p: Option<&serde_json::Value>| {
+                    p.and_then(|p| p.get("rules"))
+                        .and_then(serde_json::Value::as_array)
+                        .map_or(0, Vec::len)
+                };
+                cue(bank_id, cue_id)
+                    .and_then(|c| {
+                        c.layers
+                            .iter()
+                            .flat_map(|l| &l.elements)
+                            .find(|e| e.id == *element_id)
+                    })
+                    .is_some_and(|e| rules(e.behavior_params.as_ref()) != rules(params.as_ref()))
+            }
+            M::SetLayerEffects {
+                bank_id,
+                cue_id,
+                layer_id,
+                effects,
+            } => cue(bank_id, cue_id)
+                .and_then(|c| c.get_layer(*layer_id))
+                .is_some_and(|layer| {
+                    let follows = |e: &[crate::layer::Effect]| {
+                        e.iter().map(|e| e.follow.len()).collect::<Vec<_>>()
+                    };
+                    follows(&layer.effects) != follows(effects)
+                }),
+            M::SetLayerVolumeCurve {
+                bank_id,
+                cue_id,
+                layer_id,
+                curve,
+            } => cue(bank_id, cue_id)
+                .and_then(|c| c.get_layer(*layer_id))
+                .is_some_and(|layer| {
+                    let points =
+                        |c: Option<&crate::layer::VolumeCurve>| c.map(|c| c.points().len());
+                    points(layer.volume_curve.as_ref()) != points(curve.as_ref())
+                }),
+            M::SetJump {
+                bank_id,
+                cue_id,
+                jump,
+            } => cue(bank_id, cue_id)
+                .and_then(|c| c.jumps.iter().find(|j| j.id == jump.id))
+                .is_some_and(|j| j.condition.is_some() != jump.condition.is_some()),
+            M::SetCueRule {
+                bank_id,
+                cue_id,
+                index,
+                rule,
+            } => cue(bank_id, cue_id)
+                .and_then(|c| c.rules.get(*index))
+                .is_some_and(|r| {
+                    (r.leave.is_some(), r.enter.is_some(), r.bridge.is_some())
+                        != (
+                            rule.leave.is_some(),
+                            rule.enter.is_some(),
+                            rule.bridge.is_some(),
+                        )
+                }),
+            _ => false,
+        }
+    }
+
     fn record_undo(&mut self, key: Option<UndoKey>) {
         let now = Instant::now();
         let joins = !self.undo.is_empty()
@@ -1157,6 +1265,10 @@ impl AudioEngineHandle {
         // Where the project is saved and which banks are loaded are not edits: keep them.
         session.project_path = self.session.project_path.clone();
         let old = std::mem::replace(&mut self.session, session);
+        // A state set on a group the step takes away is no longer set.
+        let groups = &self.session.state_groups;
+        self.states_now
+            .retain(|group, _| groups.iter().any(|g| g.name == *group));
         let bank_ids: Vec<BankId> = self.session.banks.keys().copied().collect();
         for bank_id in bank_ids {
             if old.get_bank(bank_id).is_none_or(|b| b.is_loaded) {
@@ -1494,6 +1606,9 @@ impl AudioEngineHandle {
                         self.session_updated();
                     } else {
                         self.voices.insert(voice, cue);
+                        if self.voice_changes.get(&voice) == Some(&cue) {
+                            self.voice_changes.remove(&voice);
+                        }
                     }
                     self.ui_events.push_back(UIEvent::CueChanged {
                         voice,
@@ -1522,6 +1637,9 @@ impl AudioEngineHandle {
                 }
                 EngineEvent::VoiceStarted { voice, cue } => {
                     self.voices.insert(voice, cue);
+                    if self.voice_changes.get(&voice) == Some(&cue) {
+                        self.voice_changes.remove(&voice);
+                    }
                     self.ui_events.push_back(UIEvent::VoiceStarted {
                         voice,
                         bank_id: cue.0,
@@ -1547,6 +1665,7 @@ impl AudioEngineHandle {
                 }
                 EngineEvent::VoiceEnded { voice } => {
                     self.voices.remove(&voice);
+                    self.voice_changes.remove(&voice);
                     self.voice_playheads.remove(&voice);
                     self.beds.retain(|_, v| *v != voice);
                     self.after_bridge.remove(&voice);
@@ -2506,6 +2625,8 @@ impl AudioEngineHandle {
             self.pending_cue = Some(to);
             self.main_changes.push_back(target);
             self.is_playing = true;
+        } else {
+            self.voice_changes.insert(voice, target);
         }
     }
 
@@ -2527,6 +2648,7 @@ impl AudioEngineHandle {
             fade_in,
             curve,
         });
+        self.voice_changes.insert(voice, key);
     }
 
     /// Play cue `key` once as a stinger, as voice `voice`, at the music's next marker its
@@ -2717,9 +2839,12 @@ fn undo_scope(message: &EngineMessage) -> UndoScope {
             ..
         } => Some(UndoKey::CueRule(*bank_id, *cue_id, *index)),
         M::MoveElementInCue {
-            bank_id, cue_id, ..
-        } => Some(UndoKey::MoveElement(*bank_id, *cue_id)),
-        M::MoveClip { .. } => Some(UndoKey::MoveClip),
+            bank_id,
+            cue_id,
+            element_id,
+            ..
+        } => Some(UndoKey::MoveElement(*bank_id, *cue_id, *element_id)),
+        M::MoveClip { clip_id, .. } => Some(UndoKey::MoveClip(*clip_id)),
         M::SetMasterVolume { .. } => Some(UndoKey::MasterVolume),
         M::SetFadeTime { .. } => Some(UndoKey::FadeTime),
         M::SetDucking { .. } => Some(UndoKey::Ducking),

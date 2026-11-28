@@ -1372,6 +1372,283 @@ fn edits_in_one_frame_and_runs_of_the_same_edit_undo_together() {
 }
 
 #[test]
+fn moves_of_different_elements_or_clips_are_steps_of_their_own() {
+    let mut rig = Rig::new();
+    rig.add_layer();
+    rig.add_element(0, ElementType::Sequential, 0, 1000);
+    rig.add_element(0, ElementType::Sequential, 2000, 1000);
+    rig.frame();
+    let mv = |element_id, start| EngineMessage::MoveElementInCue {
+        bank_id: 0,
+        cue_id: 0,
+        element_id,
+        new_layer_id: 0,
+        new_start_time_samples: start,
+        new_duration_samples: 1000,
+    };
+    // One element, then the other, within a second of each other.
+    rig.send(mv(0, 10));
+    rig.frame();
+    rig.send(mv(1, 2010));
+    rig.frame();
+    // By element ID: a move puts the element last in its track's list.
+    let starts = |rig: &mut Rig| -> Vec<u64> {
+        let mut elements = rig.last_session().unwrap().banks[0].cue_infos[0].layers[0]
+            .elements
+            .clone();
+        elements.sort_by_key(|e| e.id);
+        elements.iter().map(|e| e.start_time_samples).collect()
+    };
+    rig.send(EngineMessage::Undo);
+    assert_eq!(
+        starts(&mut rig),
+        [10, 2000],
+        "only the second move is undone"
+    );
+
+    // The same for clips.
+    for element_id in [0, 1] {
+        let data = AudioData::new("a", "/a.wav", 48_000, vec![vec![0.0; 100]]).unwrap();
+        rig.add_clip(element_id, Clip::new(Arc::new(data), 0));
+    }
+    rig.frame();
+    let mut ids: Vec<(u64, u64)> = rig.last_session().unwrap().banks[0].cue_infos[0].layers[0]
+        .elements
+        .iter()
+        .flat_map(|e| e.clips.iter().map(|c| (c.id, e.id)))
+        .collect();
+    ids.sort();
+    for (clip_id, element_id) in ids {
+        rig.send(EngineMessage::MoveClip {
+            clip_id,
+            new_element_offset_samples: 50,
+            new_element_id: element_id,
+        });
+        rig.frame();
+    }
+    rig.send(EngineMessage::Undo);
+    let mut clips: Vec<(u64, u64)> = rig.last_session().unwrap().banks[0].cue_infos[0].layers[0]
+        .elements
+        .iter()
+        .flat_map(|e| e.clips.iter().map(|c| (c.id, c.element_offset_samples)))
+        .collect();
+    clips.sort();
+    let offsets: Vec<u64> = clips.iter().map(|c| c.1).collect();
+    assert_eq!(offsets, [50, 0], "only the second clip's move is undone");
+}
+
+#[test]
+fn adding_or_removing_part_of_a_thing_is_a_step_of_its_own() {
+    let mut rig = Rig::new();
+    let define = |max: Option<f32>| EngineMessage::DefineParameter {
+        name: "tension".into(),
+        definition: max.map(|max| ParameterDef::new(0.0, 0.0, max)),
+    };
+    let max = |rig: &mut Rig| {
+        rig.handle
+            .session()
+            .parameters
+            .get("tension")
+            .map(|d| d.max)
+    };
+    // Defined, its range dragged (one run), then the definition removed: all within a
+    // second, three steps.
+    rig.send(define(Some(1.0)));
+    rig.frame();
+    for top in [2.0, 3.0, 4.0] {
+        rig.send(define(Some(top)));
+        rig.frame();
+    }
+    rig.send(define(None));
+    rig.frame();
+    rig.send(EngineMessage::Undo);
+    assert_eq!(max(&mut rig), Some(4.0), "the removal alone is undone");
+    rig.send(EngineMessage::Undo);
+    assert_eq!(max(&mut rig), Some(1.0), "then the drag, as one step");
+    rig.send(EngineMessage::Undo);
+    assert_eq!(max(&mut rig), None, "then the definition");
+}
+
+#[test]
+fn the_state_set_on_a_group_stays_set_through_renames() {
+    use runtime::{NamedState, StateGroup, StateVoice};
+    let mut rig = Rig::new();
+    let group = |name: &str, states: &[&str]| StateGroup {
+        name: name.into(),
+        voice: StateVoice::Music,
+        states: states
+            .iter()
+            .map(|s| NamedState {
+                name: s.to_string(),
+                cue: None,
+            })
+            .collect(),
+    };
+    rig.send(EngineMessage::AddStateGroup {
+        name: "mood".into(),
+    });
+    let set_group = |g| EngineMessage::SetStateGroup { index: 0, group: g };
+    rig.send(set_group(group("mood", &["calm", "tense"])));
+    rig.handle.set_state("mood", "tense");
+    rig.frame();
+    rig.send(set_group(group("area", &["calm", "tense"])));
+    assert_eq!(
+        rig.handle.state("area"),
+        Some("tense"),
+        "through the group's rename"
+    );
+    assert_eq!(
+        rig.handle.state("mood"),
+        None,
+        "nothing left under the old name"
+    );
+    rig.send(set_group(group("area", &["calm", "danger"])));
+    assert_eq!(
+        rig.handle.state("area"),
+        Some("danger"),
+        "through the state's rename"
+    );
+    rig.send(set_group(group("area", &["calm"])));
+    assert_eq!(rig.handle.state("area"), None, "the state taken out");
+    rig.send(set_group(group("area", &["calm", "danger"])));
+    rig.handle.set_state("area", "calm");
+    rig.frame();
+    rig.send(EngineMessage::DeleteStateGroup { index: 0 });
+    assert!(rig.handle.states().is_empty(), "the group deleted");
+}
+
+#[test]
+fn banks_added_together_keep_the_rules_and_links_between_them() {
+    use runtime::{Bank, Cue, CueRule, Element, Layer};
+    let mut rig = Rig::new();
+    // Two banks of another session, IDs 0 and 1: a rule (through a bridge) from the first's
+    // cue to the second's, and an element in each sharing link 7.
+    let bank = |id: u64, link_to: Option<(u64, u64)>| {
+        let mut bank = Bank::new(id, format!("b{id}"), LoadPriority::Essential);
+        let mut cue = Cue::new(0, "c".into(), SR);
+        if let Some(to) = link_to {
+            cue.rules.push(CueRule {
+                to,
+                leave: None,
+                enter: None,
+                bridge: Some(to),
+            });
+        }
+        let mut layer = Layer::new(0, "l".into());
+        let mut element = Element::new(0, 0, ElementType::Sequential, "e".into(), 0, 100);
+        element.link = Some(7);
+        layer.add_element(element);
+        cue.layers.push(layer);
+        bank.add_cue(cue);
+        bank
+    };
+    rig.send(EngineMessage::AddBanks(vec![
+        bank(0, Some((1, 0))),
+        bank(1, None),
+    ]));
+    let session = rig.handle.session().clone();
+    let mut ids: Vec<u64> = session.banks.keys().copied().collect();
+    ids.sort();
+    let (first, second) = (ids[ids.len() - 2], ids[ids.len() - 1]);
+    let rule = &session.get_bank(first).unwrap().get_cue(0).unwrap().rules[0];
+    assert_eq!((rule.to, rule.bridge), ((second, 0), Some((second, 0))));
+    let link =
+        |bank: u64| session.get_bank(bank).unwrap().get_cue(0).unwrap().layers[0].elements[0].link;
+    assert!(link(first).is_some());
+    assert_eq!(link(first), link(second), "still linked to each other");
+    assert_ne!(link(first), Some(7), "under a link ID of this session's");
+}
+
+#[test]
+fn names_a_game_looks_things_up_by_are_never_shared() {
+    use runtime::{NamedState, StateGroup, StateVoice};
+    let mut rig = Rig::new();
+    let bank_names = |rig: &Rig| -> Vec<String> {
+        let mut banks: Vec<_> = rig.handle.session().banks.values().cloned().collect();
+        banks.sort_by_key(|b| b.id);
+        banks.iter().map(|b| b.name.clone()).collect()
+    };
+    let first = bank_names(&rig)[0].clone();
+    rig.send(EngineMessage::CreateBank {
+        name: first.clone(),
+        load_priority: LoadPriority::Essential,
+    });
+    rig.send(EngineMessage::CreateBank {
+        name: "Other".into(),
+        load_priority: LoadPriority::Essential,
+    });
+    rig.send(EngineMessage::RenameBank {
+        bank_id: 2,
+        new_name: first.clone(),
+    });
+    assert_eq!(
+        bank_names(&rig),
+        [first.clone(), format!("{first} 2"), format!("{first} 3")]
+    );
+
+    // Cues within a bank: renamed onto another's name, and copies of copies.
+    let cue_names = |rig: &Rig| -> Vec<String> {
+        let mut cues: Vec<_> = rig
+            .handle
+            .session()
+            .get_bank(0)
+            .unwrap()
+            .cues
+            .values()
+            .cloned()
+            .collect();
+        cues.sort_by_key(|c| c.id);
+        cues.iter().map(|c| c.name.clone()).collect()
+    };
+    rig.send(EngineMessage::RenameCue {
+        bank_id: 0,
+        cue_id: 0,
+        new_name: "Intro".into(),
+    });
+    rig.send(EngineMessage::DuplicateCue {
+        bank_id: 0,
+        cue_id: 0,
+    });
+    rig.send(EngineMessage::DuplicateCue {
+        bank_id: 0,
+        cue_id: 0,
+    });
+    rig.send(EngineMessage::RenameCue {
+        bank_id: 0,
+        cue_id: 2,
+        new_name: "Intro".into(),
+    });
+    assert_eq!(cue_names(&rig), ["Intro", "Intro Copy", "Intro 2"]);
+
+    // State groups, and the states of one.
+    rig.send(EngineMessage::AddStateGroup {
+        name: "mood".into(),
+    });
+    rig.send(EngineMessage::AddStateGroup {
+        name: "mood".into(),
+    });
+    let state = |name: &str| NamedState {
+        name: name.into(),
+        cue: None,
+    };
+    rig.send(EngineMessage::SetStateGroup {
+        index: 1,
+        group: StateGroup {
+            name: "mood".into(),
+            voice: StateVoice::Music,
+            states: vec![state("calm"), state("calm")],
+        },
+    });
+    let groups = rig.handle.session().state_groups.clone();
+    assert_eq!(
+        (groups[0].name.as_str(), groups[1].name.as_str()),
+        ("mood", "mood 2")
+    );
+    let states: Vec<&str> = groups[1].states.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(states, ["calm", "calm 2"]);
+}
+
+#[test]
 fn undo_keeps_playing_and_restores_deleted_audio() {
     let mut rig = Rig::new().with_element(ElementType::Sequential, 0, SR as u64);
     rig.add_clip(0, dc_clip(1, SR as usize, 0.5));
@@ -3130,6 +3407,49 @@ fn a_bed_state_starts_changes_and_stops_its_bed() {
     rig.block();
     rig.block();
     assert!(rig.handle.voices().is_empty(), "the bed stopped");
+}
+
+#[test]
+fn a_bed_changing_to_a_cue_deleted_meanwhile_stops() {
+    let mut rig = two_cue_rig(0);
+    let rain = add_cue(
+        &mut rig,
+        "Rain",
+        dc_clip(1, 10 * SR as usize, 0.125),
+        10 * SR as u64,
+    );
+    let state = |name: &str, cue| runtime::NamedState {
+        name: name.into(),
+        cue: Some(cue),
+    };
+    state_group(
+        &mut rig,
+        0,
+        runtime::StateGroup {
+            name: "Weather".into(),
+            voice: runtime::StateVoice::Bed("ambience".into()),
+            states: vec![state("rain", (0, rain)), state("storm", (0, 1))],
+        },
+    );
+    rig.block();
+    rig.send(EngineMessage::Play);
+    rig.block();
+    rig.handle.set_state("Weather", "rain");
+    rig.block();
+    assert_eq!(left(&rig.block())[10], 0.625, "music and rain");
+    // The bed sets off for the storm cue, which is deleted before it gets there.
+    rig.handle.set_state("Weather", "storm");
+    rig.send(EngineMessage::DeleteCue {
+        bank_id: 0,
+        cue_id: 1,
+    });
+    assert!(
+        rig.handle.voices().is_empty(),
+        "no voice listed under a cue gone"
+    );
+    rig.render(SR as usize);
+    let out = left(&rig.block());
+    assert_eq!(out[10], 0.5, "the music alone, the bed faded out");
 }
 
 #[test]

@@ -84,37 +84,46 @@ pub fn set_load_priority(
     });
 }
 
-/// Rename a bank to `name`, trimmed. An empty name is refused: returns whether it was
-/// sent.
-pub fn rename_bank(engine: &mut AudioEngineHandle, bank_id: BankId, name: &str) -> bool {
+/// Rename a bank to `name`, trimmed. Returns the name it got: numbered if another bank has
+/// it (see [`runtime::unique_name`]), and none for a blank name, which is refused.
+pub fn rename_bank(engine: &mut AudioEngineHandle, bank_id: BankId, name: &str) -> Option<String> {
     let name = name.trim();
     if name.is_empty() {
-        return false;
+        return None;
     }
     engine.send(EngineMessage::RenameBank {
         bank_id,
         new_name: name.to_string(),
     });
-    true
+    engine.session().get_bank(bank_id).map(|b| b.name.clone())
 }
 
-/// Rename a cue to `name`, trimmed. An empty name is refused: returns whether it was sent.
+/// Rename a cue to `name`, trimmed. Returns the name it got: numbered if another cue of
+/// its bank has it, and none for a blank name, which is refused.
 pub fn rename_cue(
     engine: &mut AudioEngineHandle,
     bank_id: BankId,
     cue_id: CueId,
     name: &str,
-) -> bool {
+) -> Option<String> {
     let name = name.trim();
     if name.is_empty() {
-        return false;
+        return None;
     }
     engine.send(EngineMessage::RenameCue {
         bank_id,
         cue_id,
         new_name: name.to_string(),
     });
-    true
+    let bank = engine.session().get_bank(bank_id)?;
+    bank.get_cue(cue_id).map(|c| c.name.clone())
+}
+
+/// What the status bar says of a rename to `wanted` that gave the name `got`, if it was
+/// numbered for being taken.
+pub fn numbered_note(wanted: &str, got: &str) -> Option<String> {
+    let wanted = wanted.trim();
+    (got != wanted).then(|| format!("\"{wanted}\" is taken: named it \"{got}\""))
 }
 
 #[cfg(test)]
@@ -128,5 +137,14 @@ mod tests {
         // "Bank 1" was deleted: the count gives "Bank 2", which is taken.
         assert_eq!(free_name("Bank", ["Bank 2"]), "Bank 3");
         assert_eq!(free_name("Cue", ["Cue 3", "Cue 4", "Intro"]), "Cue 5");
+    }
+
+    #[test]
+    fn a_numbered_rename_is_said_and_another_is_not() {
+        assert_eq!(
+            numbered_note(" Intro ", "Intro 2").as_deref(),
+            Some("\"Intro\" is taken: named it \"Intro 2\"")
+        );
+        assert_eq!(numbered_note("Intro", "Intro"), None);
     }
 }

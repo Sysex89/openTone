@@ -859,9 +859,12 @@ fn new_banks_cues_and_state_groups_take_no_name_already_there() {
 fn a_blank_rename_is_refused() {
     use daw::handlers::banks;
     let mut ed = editor();
-    assert!(!banks::rename_bank(&mut ed.engine, 0, "   "));
-    assert!(!banks::rename_cue(&mut ed.engine, 0, 0, ""));
-    assert!(banks::rename_cue(&mut ed.engine, 0, 0, "  Intro "));
+    assert_eq!(banks::rename_bank(&mut ed.engine, 0, "   "), None);
+    assert_eq!(banks::rename_cue(&mut ed.engine, 0, 0, ""), None);
+    assert_eq!(
+        banks::rename_cue(&mut ed.engine, 0, 0, "  Intro ").as_deref(),
+        Some("Intro")
+    );
     ed.sync();
     assert_eq!(ed.state.banks[0].cue_infos[0].name, "Intro", "trimmed");
 }
@@ -1064,7 +1067,8 @@ fn a_bank_file_is_imported_as_a_new_bank_with_its_parameter_definitions() {
         "the session keeps its bank and gains one"
     );
     let imported = session.get_bank(1).unwrap();
-    assert_eq!(imported.name, "Default Bank");
+    // Its name is the session's own bank's, so it is numbered: games find banks by name.
+    assert_eq!(imported.name, "Default Bank 2");
     assert!(imported.is_loaded);
     assert_eq!(
         imported.cues.values().next().unwrap().layers[0]
@@ -1089,8 +1093,8 @@ fn a_loop_end_drag_is_one_undo_step() {
     let mut ed = editor();
     commands::set_loop_range(&mut ed.state, &mut ed.engine, S, 2 * S);
     ed.sync();
-    // An edit to something else, so the drag starts an undo step of its own: edits to one
-    // thing less than a second apart join (see ISSUES.md).
+    // An edit to something else, so the drag starts an undo step of its own: edits of the
+    // loop's range less than a second apart join, as a drag of a field's do.
     ed.send(move_element(1, 3 * S, S));
     commands::begin_loop_drag(&mut ed.state, LoopEnd::End);
     for tenths in 1..=5 {

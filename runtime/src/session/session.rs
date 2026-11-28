@@ -155,3 +155,16 @@ impl Session {
         self.loaded_banks.contains(&bank_id)
     }
 }
+
+/// `wanted` if `taken` says it is free, else `"{wanted} 2"`, `"{wanted} 3"` and so on: the
+/// first that is. Games find banks, cues, state groups and states by name, and the first
+/// of a name wins, so the engine gives none of them a name already taken.
+pub fn unique_name(wanted: &str, taken: impl Fn(&str) -> bool) -> String {
+    if !taken(wanted) {
+        return wanted.to_string();
+    }
+    (2..)
+        .map(|n| format!("{wanted} {n}"))
+        .find(|name| !taken(name))
+        .expect("some number is free")
+}

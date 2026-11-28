@@ -1635,7 +1635,7 @@ fn assets_are_auditioned_from_the_asset_list() {
     write_wav(&a);
     write_wav(&b);
     let mut harness = harness(app());
-    daw::ui::asset_browser::import_paths(&mut harness.state_mut().state, [a.clone(), b.clone()]);
+    daw::handlers::assets::import_paths(&mut harness.state_mut().state, [a.clone(), b.clone()]);
     harness.run_steps(2);
     let previewing =
         |harness: &Harness<'_, App>| harness.state().engine.previewing().map(str::to_string);
@@ -3806,4 +3806,55 @@ fn a_follow_with_more_than_two_points_keeps_them_through_other_edits() {
         effects[0].follow[0].points, points,
         "the curve's middle point stays"
     );
+}
+
+#[test]
+fn command_click_adds_an_element_to_the_selection_as_cmd_does_on_macos() {
+    let mut harness = harness(app());
+    harness.state_mut().state.select_element(0);
+    harness.run_steps(2);
+    // Cmd as egui reports it on a Mac: the command key, and not Ctrl.
+    let mac_cmd = Modifiers {
+        mac_cmd: true,
+        command: true,
+        ..Modifiers::NONE
+    };
+    let pos = timeline_pos(&harness, 1.5, 40.0); // on the Crossfade element
+    harness.input_mut().events.extend([
+        egui::Event::ModifiersChanged(mac_cmd),
+        egui::Event::PointerMoved(pos),
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: mac_cmd,
+        },
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: mac_cmd,
+        },
+    ]);
+    harness.run_steps(2);
+    harness
+        .input_mut()
+        .events
+        .push(egui::Event::ModifiersChanged(Modifiers::NONE));
+    harness.run_steps(1);
+    let selected = daw::handlers::commands::selected_elements(&harness.state().state);
+    assert_eq!(selected, [0, 1], "both elements selected");
+}
+
+#[test]
+fn a_rule_made_to_compare_a_parameter_reads_the_sessions_first() {
+    let mut harness = harness(app());
+    harness.state_mut().state.select_element(0);
+    harness.run_steps(2);
+    click(&mut harness, "Add rule");
+    choose(&mut harness, "when", "Parameter");
+    let rule = &rules(&harness)[0];
+    assert_eq!(rule["predicate"]["kind"], "ExternalParamCmp");
+    // The session has no parameter yet: the one the editor offers everywhere else.
+    assert_eq!(rule["predicate"]["key"], "intensity");
 }

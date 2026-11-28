@@ -148,7 +148,9 @@ fn update_window_title(state: &mut DawState, engine: &AudioEngineHandle, ctx: &e
 
 /// Keyboard shortcuts (Cmd for Ctrl on macOS): Ctrl+S save, Ctrl+Shift+S save as, Ctrl+Z
 /// undo, Ctrl+Shift+Z or Ctrl+Y redo, Space play/pause, Home or Enter return to start,
-/// Delete or Backspace delete the selection, Ctrl+D duplicate it (Ctrl+Shift+D as links).
+/// Delete or Backspace delete the selection, Ctrl+D duplicate it (Ctrl+Shift+D as links),
+/// Ctrl+C / Ctrl+X copy or cut it, Ctrl+V paste at the playhead (Ctrl+Shift+V as links),
+/// M add a marker at the playhead. The shortcut sheet (`ui::shortcuts`) lists them too.
 ///
 /// Runs before any panel is drawn, so the keys it takes never reach a focused button (which
 /// would otherwise click on Space or Enter as well).

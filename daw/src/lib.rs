@@ -34,6 +34,7 @@ pub mod ui {
 
 // Event handling and business logic
 pub mod handlers {
+    pub mod assets;
     pub mod banks;
     pub mod clip_edit;
     pub mod commands;

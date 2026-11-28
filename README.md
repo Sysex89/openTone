@@ -148,10 +148,10 @@ cargo run -p runtime --release --example play_export -- music.otex ["Bank name" 
 In `daw/src`, `ui/` draws the panels with egui and reports what the user changed;
 `handlers/` makes the edits, builds every engine message and holds the rules behind them
 (clamps, defaults, conversions, names); `state.rs` and `utils/` hold the editor's state and
-its geometry in the editor's own types. Two rules keep that split, and `cargo xtask ci`
-checks both first: nothing in `ui/` builds an `EngineMessage` or calls
-`continue_undo_step`, and nothing outside `ui/` uses egui except the app shell (`main.rs`,
-`app.rs`, `platform.rs`). The editor's state holds no UI types: the colours are the UI's
+its geometry in the editor's own types. These rules keep that split, and `cargo xtask ci`
+checks them first: nothing in `ui/` builds an `EngineMessage` or calls
+`continue_undo_step`, and nothing outside `ui/` uses egui or refers to `ui/` except the app
+shell (`main.rs`, `app.rs`, `platform.rs`). The editor's state holds no UI types: the colours are the UI's
 own fixed palette (`ui/theme.rs`).
 
 Rules in `handlers/` are tested without a window, in `daw/tests/handlers.rs` and beside the

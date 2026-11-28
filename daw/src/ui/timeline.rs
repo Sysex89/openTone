@@ -446,6 +446,7 @@ impl Timeline {
         }
     }
 
+    /// A track's elements: each one's input and drawing, then its clips.
     fn draw_elements_for_track(
         state: &mut DawState,
         ui: &mut egui::Ui,
@@ -454,7 +455,6 @@ impl Timeline {
         timeline_rect: egui::Rect,
     ) {
         for element in &track.elements {
-            // Draw element background
             let element_rect: egui::Rect = calculate_element_rect(
                 &state.timeline_view(timeline_rect.into()),
                 element.start_time_samples,
@@ -464,140 +464,142 @@ impl Timeline {
                 state.config.element_padding,
             )
             .into();
-
-            let element_response = ui.interact(
-                element_rect,
-                ui.scope_id().with(("element", element.id)),
-                egui::Sense::click_and_drag(),
-            );
-
-            if element_response.clicked() {
-                let ctrl_held = ui.input(|i| i.modifiers.ctrl);
-                SelectionHandler::select_element_with_modifiers(state, element.id, ctrl_held);
-            }
-
-            // Check for element edge detection and start appropriate interaction
-            // Measured from where the button went down: egui reports the drag only once the
-            // pointer has moved a few pixels, and the element must not lag by that much.
-            if element_response.drag_started_by(egui::PointerButton::Primary)
-                && let Some(pointer_pos) = ui
-                    .input(|i| i.pointer.press_origin())
-                    .or(element_response.interact_pointer_pos())
-            {
-                // Check if we're near an element edge for resizing
-                let edge_tolerance = 5.0; // pixels
-                if let Some(edge) = check_element_edge(
-                    &state.timeline_view(timeline_rect.into()),
-                    pointer_pos.x,
-                    element.start_time_samples,
-                    element.duration_samples,
-                    edge_tolerance,
-                ) {
-                    // Start resize operation
-                    DragDropHandler::start_element_resize(state, element.id, edge);
-                } else {
-                    // Start drag operation
-                    DragDropHandler::start_element_drag(
-                        state,
-                        element.id,
-                        pointer_pos.into(),
-                        element_rect.min.into(),
-                    );
-                }
-            }
-
-            if element_response.clicked_by(egui::PointerButton::Secondary)
-                && let Some(click_pos) = element_response.interact_pointer_pos()
-            {
-                SelectionHandler::select_element_for_menu(state, element.id);
-                let target = MenuTarget::Element {
-                    element_id: element.id,
-                };
-                ContextMenu::open(state, click_pos, target);
-            }
-
-            let element_color = if state.selection.selected_element_id == Some(element.id) {
-                crate::ui::theme::theme().element_bg_selected
-            } else if state.selection.selected_element_ids.contains(&element.id) {
-                // Multi-selected but not primary selection
-                crate::ui::theme::theme().element_bg_multi
-            } else {
-                crate::ui::theme::theme().element_bg
-            };
-
-            ui.painter().rect_filled(element_rect, 3.0, element_color);
-
-            // Draw element name
-            let name_color = if state.selection.selected_element_id == Some(element.id)
-                || state.selection.selected_element_ids.contains(&element.id)
-            {
-                crate::ui::theme::theme().element_text_selected
-            } else {
-                crate::ui::theme::theme().element_name_text
-            };
-            // A linked element says so, with how many share its contents.
-            let title = match element.link {
-                Some(link) => {
-                    let count = state
-                        .session
-                        .iter()
-                        .flat_map(|s| s.banks.iter())
-                        .flat_map(|b| b.cue_infos.iter())
-                        .flat_map(|c| c.layers.iter())
-                        .flat_map(|l| l.elements.iter())
-                        .filter(|e| e.link == Some(link))
-                        .count();
-                    format!("{} (linked, {count})", element.name)
-                }
-                None => element.name.clone(),
-            };
-            let name_rect = ui.painter().text(
-                egui::pos2(element_rect.min.x + 5.0, element_rect.min.y + 2.0),
-                egui::Align2::LEFT_TOP,
-                title,
-                egui::FontId::proportional(9.0),
-                name_color,
-            );
-            // Which pass through the element playback is on.
-            if let Some(activity) = state.element_activity.get(&element.id)
-                && activity.pass > 0
-            {
-                ui.painter().text(
-                    egui::pos2(name_rect.max.x + 6.0, element_rect.min.y + 2.0),
-                    egui::Align2::LEFT_TOP,
-                    format!("pass {}", activity.pass),
-                    egui::FontId::proportional(9.0),
-                    crate::ui::theme::theme().pass_text,
-                );
-            }
-
-            // Draw element type indicator
-            let type_str = element.element_type.abbreviation();
-
-            ui.painter().text(
-                egui::pos2(element_rect.max.x - 5.0, element_rect.min.y + 2.0),
-                egui::Align2::RIGHT_TOP,
-                type_str,
-                egui::FontId::proportional(8.0),
-                crate::ui::theme::theme().element_type_text,
-            );
-
-            // Draw overlap indicator if clips are stacked
-            let clip_lanes = Self::calculate_clip_lanes(element);
-            let num_lanes = clip_lanes.values().max().copied().unwrap_or(0) + 1;
-            if num_lanes > 1 {
-                // Draw stacked indicator
-                ui.painter().text(
-                    egui::pos2(element_rect.max.x - 35.0, element_rect.min.y + 2.0),
-                    egui::Align2::RIGHT_TOP,
-                    format!("{num_lanes} lanes"),
-                    egui::FontId::proportional(8.0),
-                    crate::ui::theme::theme().stack_indicator_text,
-                );
-            }
-
-            // Draw clips for this element
+            Self::element_input(state, ui, element, element_rect, timeline_rect);
+            Self::paint_element(state, ui, element, element_rect);
             Self::draw_clips_for_element(state, ui, element, track_top, timeline_rect);
+        }
+    }
+
+    /// An element's input: a click selects it (with Ctrl, Cmd on macOS, it joins or leaves
+    /// the selection); a drag from near an edge resizes it, from elsewhere moves it and the
+    /// rest of the selection; right-click opens its menu.
+    fn element_input(
+        state: &mut DawState,
+        ui: &mut egui::Ui,
+        element: &runtime::ElementInfo,
+        element_rect: egui::Rect,
+        timeline_rect: egui::Rect,
+    ) {
+        let response = ui.interact(
+            element_rect,
+            ui.scope_id().with(("element", element.id)),
+            egui::Sense::click_and_drag(),
+        );
+        if response.clicked() {
+            let toggle = ui.input(|i| i.modifiers.command);
+            SelectionHandler::select_element_with_modifiers(state, element.id, toggle);
+        }
+        // Measured from where the button went down: egui reports the drag only once the
+        // pointer has moved a few pixels, and the element must not lag by that much.
+        if response.drag_started_by(egui::PointerButton::Primary)
+            && let Some(pointer_pos) = ui
+                .input(|i| i.pointer.press_origin())
+                .or(response.interact_pointer_pos())
+        {
+            const EDGE_GRAB: f32 = 5.0;
+            let edge = check_element_edge(
+                &state.timeline_view(timeline_rect.into()),
+                pointer_pos.x,
+                element.start_time_samples,
+                element.duration_samples,
+                EDGE_GRAB,
+            );
+            match edge {
+                Some(edge) => DragDropHandler::start_element_resize(state, element.id, edge),
+                None => DragDropHandler::start_element_drag(
+                    state,
+                    element.id,
+                    pointer_pos.into(),
+                    element_rect.min.into(),
+                ),
+            }
+        }
+        if response.clicked_by(egui::PointerButton::Secondary)
+            && let Some(click_pos) = response.interact_pointer_pos()
+        {
+            SelectionHandler::select_element_for_menu(state, element.id);
+            let target = MenuTarget::Element {
+                element_id: element.id,
+            };
+            ContextMenu::open(state, click_pos, target);
+        }
+    }
+
+    /// An element as it stands: filled by whether it is selected, its name (saying if it is
+    /// linked, and to how many), the pass playback is on, its type, and how many lanes its
+    /// clips take.
+    fn paint_element(
+        state: &DawState,
+        ui: &egui::Ui,
+        element: &runtime::ElementInfo,
+        element_rect: egui::Rect,
+    ) {
+        let theme = crate::ui::theme::theme();
+        let painter = ui.painter();
+        let primary = state.selection.selected_element_id == Some(element.id);
+        let multi = state.selection.selected_element_ids.contains(&element.id);
+        let (fill, name_color) = match (primary, multi) {
+            (true, _) => (theme.element_bg_selected, theme.element_text_selected),
+            (false, true) => (theme.element_bg_multi, theme.element_text_selected),
+            (false, false) => (theme.element_bg, theme.element_name_text),
+        };
+        painter.rect_filled(element_rect, 3.0, fill);
+        let title = match element.link {
+            Some(link) => {
+                let count = state
+                    .session
+                    .iter()
+                    .flat_map(|s| s.banks.iter())
+                    .flat_map(|b| b.cue_infos.iter())
+                    .flat_map(|c| c.layers.iter())
+                    .flat_map(|l| l.elements.iter())
+                    .filter(|e| e.link == Some(link))
+                    .count();
+                format!("{} (linked, {count})", element.name)
+            }
+            None => element.name.clone(),
+        };
+        let top = element_rect.min.y + 2.0;
+        let small = |size| egui::FontId::proportional(size);
+        let name_rect = painter.text(
+            egui::pos2(element_rect.min.x + 5.0, top),
+            egui::Align2::LEFT_TOP,
+            title,
+            small(9.0),
+            name_color,
+        );
+        if let Some(activity) = state.element_activity.get(&element.id)
+            && activity.pass > 0
+        {
+            painter.text(
+                egui::pos2(name_rect.max.x + 6.0, top),
+                egui::Align2::LEFT_TOP,
+                format!("pass {}", activity.pass),
+                small(9.0),
+                theme.pass_text,
+            );
+        }
+        painter.text(
+            egui::pos2(element_rect.max.x - 5.0, top),
+            egui::Align2::RIGHT_TOP,
+            element.element_type.abbreviation(),
+            small(8.0),
+            theme.element_type_text,
+        );
+        let lanes = Self::calculate_clip_lanes(element)
+            .values()
+            .max()
+            .copied()
+            .unwrap_or(0)
+            + 1;
+        if lanes > 1 {
+            painter.text(
+                egui::pos2(element_rect.max.x - 35.0, top),
+                egui::Align2::RIGHT_TOP,
+                format!("{lanes} lanes"),
+                small(8.0),
+                theme.stack_indicator_text,
+            );
         }
     }
 

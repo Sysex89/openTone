@@ -9,15 +9,14 @@ impl SelectionHandler {
         state.select_clip(clip_id);
     }
 
-    /// Handle element selection (with optional multi-select support)
-    pub fn select_element(state: &mut DawState, element_id: u64) {
-        state.select_element(element_id);
-    }
-
     /// Handle element selection with multi-select support
     pub fn select_element_with_modifiers(state: &mut DawState, element_id: u64, ctrl_held: bool) {
         if ctrl_held {
             // Multi-select: add/remove from selection. A selected clip or asset is let go.
+            // The primary element is one of the selection, however it was chosen.
+            if let Some(primary) = state.selection.selected_element_id {
+                state.selection.selected_element_ids.insert(primary);
+            }
             state.selection.selected_clip_id = None;
             state.selection.selected_asset_id = None;
             state.selection.selected_layer_id = None;

@@ -6,12 +6,15 @@ use runtime::{BankId, CueId, EngineMessage};
 /// Undo the last edit (`back`) or redo the last undone one. A clip brought back keeps its
 /// file in Assets, even if the file was removed from the list meanwhile.
 pub fn step_history(state: &mut DawState, engine: &mut AudioEngineHandle, back: bool) {
+    // A drag under way ends: the undo takes back what it did, and a step after it would
+    // join the step now last in the history, an edit of something else.
+    state.cancel_interactions();
     engine.send(if back {
         EngineMessage::Undo
     } else {
         EngineMessage::Redo
     });
-    crate::ui::asset_browser::relist_used_assets(state, engine.session());
+    crate::handlers::assets::relist_used_assets(state, engine.session());
 }
 
 /// Start playback, or pause it if it is running.

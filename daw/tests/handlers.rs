@@ -1199,3 +1199,35 @@ fn a_project_reopens_on_the_cue_it_was_saved_on_even_where_names_repeat() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn undo_in_the_middle_of_a_drag_ends_the_drag() {
+    let mut ed = editor();
+    // An edit of something else first: a step of its own.
+    daw::handlers::cue_edits::CueEdits::new(&mut ed.engine, 0, 0)
+        .rename_element(1, "Renamed".into());
+    ed.sync();
+    // An Alt+drag on the kick's gain, two steps in, then Ctrl+Z.
+    ed.state.interaction.gain_drag = Some(daw::state::GainDragState {
+        clip_id: 0,
+        start_db: 0.0,
+        db: 0.0,
+        sent_db: None,
+    });
+    for db in [-3.0, -6.0] {
+        ed.state.interaction.gain_drag.as_mut().unwrap().db = db;
+        daw::handlers::clip_edit::send_gain_drag(&mut ed.state, &mut ed.engine);
+        ed.sync();
+    }
+    commands::step_history(&mut ed.state, &mut ed.engine, true);
+    ed.sync();
+    assert!(ed.state.interaction.gain_drag.is_none(), "the drag is over");
+    // Were it still on, its next step would join the rename's undo step.
+    if let Some(drag) = ed.state.interaction.gain_drag.as_mut() {
+        drag.db = -9.0;
+        daw::handlers::clip_edit::send_gain_drag(&mut ed.state, &mut ed.engine);
+        ed.sync();
+        ed.undo();
+    }
+    assert_eq!(ed.element(1).name, "Renamed", "the rename stays");
+}

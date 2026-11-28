@@ -1254,7 +1254,15 @@ fn element_section(ui: &mut egui::Ui, ctx: &mut CueCtx<'_>, element: &ElementInf
         ElementPlaybackMode::Crossfade(spec) => crossfade_editor(ui, spec),
         ElementPlaybackMode::Conditional(spec) => {
             let param = |name: &str| ctx.edits.engine().parameter(name);
-            conditional_editor(ui, spec, element, state.sample_rate, &param)
+            let default_parameter = cue_edits::default_parameter(state);
+            conditional_editor(
+                ui,
+                spec,
+                element,
+                state.sample_rate,
+                &default_parameter,
+                &param,
+            )
         }
         _ => false,
     };
@@ -1455,6 +1463,7 @@ fn conditional_editor(
     spec: &mut ConditionalSpec,
     element: &ElementInfo,
     sample_rate: u32,
+    default_parameter: &str,
     param: &dyn Fn(&str) -> f32,
 ) -> bool {
     let mut changed = false;
@@ -1486,6 +1495,7 @@ fn conditional_editor(
         clip_count,
         clip_label: &clip_label,
         sample_rate,
+        default_parameter,
         param,
     };
     let mut remove = None;
@@ -1605,6 +1615,8 @@ struct RuleContext<'a> {
     clip_count: u32,
     clip_label: &'a dyn Fn(u32) -> String,
     sample_rate: u32,
+    /// The parameter a rule made to compare one reads until changed.
+    default_parameter: &'a str,
     param: &'a dyn Fn(&str) -> f32,
 }
 
@@ -1629,7 +1641,7 @@ fn rule_row(
             .on_hover_text("Remove rule")
             .clicked();
     });
-    changed |= predicate_editor(ui, &mut rule.predicate, context.sample_rate);
+    changed |= predicate_editor(ui, &mut rule.predicate, context);
     let mut target = rule.target_clip;
     egui::ComboBox::from_label("plays")
         .selected_text((context.clip_label)(target))
@@ -1733,13 +1745,40 @@ fn predicate_kind(predicate: &ConditionPredicate) -> &'static str {
     }
 }
 
+/// A rule's condition: what kind (each made with starting values when chosen), and its
+/// fields.
 fn predicate_editor(
     ui: &mut egui::Ui,
     predicate: &mut ConditionPredicate,
-    sample_rate: u32,
+    context: &RuleContext<'_>,
+) -> bool {
+    let mut changed = predicate_kind_choice(ui, predicate, context);
+    ui.horizontal(|ui| {
+        changed |= match predicate {
+            ConditionPredicate::Always => false,
+            ConditionPredicate::PlayheadRange { start, end } => {
+                playhead_range_fields(ui, start, end, context.sample_rate)
+            }
+            ConditionPredicate::LoopCountModulo { modulo, equals } => {
+                pass_fields(ui, modulo, equals)
+            }
+            ConditionPredicate::RandomChance { probability } => chance_field(ui, probability),
+            ConditionPredicate::ExternalParamCmp { key, op, value } => {
+                parameter_fields(ui, key, op, value)
+            }
+        };
+    });
+    changed
+}
+
+/// The kind of condition. One newly chosen starts as: the first second of the cue, every
+/// other pass, an even chance, or the session's first parameter above 0.5.
+fn predicate_kind_choice(
+    ui: &mut egui::Ui,
+    predicate: &mut ConditionPredicate,
+    context: &RuleContext<'_>,
 ) -> bool {
     let mut changed = false;
-    let rate = sample_rate.max(1) as f64;
     egui::ComboBox::from_label("when")
         .selected_text(predicate_kind(predicate))
         .show_ui(ui, |ui| {
@@ -1747,7 +1786,7 @@ fn predicate_editor(
                 ConditionPredicate::Always,
                 ConditionPredicate::PlayheadRange {
                     start: 0,
-                    end: sample_rate as u64,
+                    end: context.sample_rate as u64,
                 },
                 ConditionPredicate::LoopCountModulo {
                     modulo: 2,
@@ -1755,7 +1794,7 @@ fn predicate_editor(
                 },
                 ConditionPredicate::RandomChance { probability: 0.5 },
                 ConditionPredicate::ExternalParamCmp {
-                    key: "parameter".to_string(),
+                    key: context.default_parameter.to_string(),
                     op: CmpOp::Gt,
                     value: 0.5,
                 },
@@ -1769,95 +1808,92 @@ fn predicate_editor(
                 }
             }
         });
-    ui.horizontal(|ui| match predicate {
-        ConditionPredicate::Always => {}
-        ConditionPredicate::PlayheadRange { start, end } => {
-            // Stored in samples on the cue timeline; edited in seconds.
-            let mut from = *start as f64 / rate;
-            let mut to = *end as f64 / rate;
-            fn seconds(value: &mut f64) -> egui::DragValue<'_> {
-                egui::DragValue::new(value)
-                    .range(0.0..=f64::MAX)
-                    .speed(0.01)
-                    .fixed_decimals(3)
-                    .suffix(" s")
+    changed
+}
+
+/// A playhead range, stored in samples on the cue's timeline and edited in seconds.
+fn playhead_range_fields(
+    ui: &mut egui::Ui,
+    start: &mut u64,
+    end: &mut u64,
+    sample_rate: u32,
+) -> bool {
+    let rate = sample_rate.max(1) as f64;
+    let (mut from, mut to) = (*start as f64 / rate, *end as f64 / rate);
+    let seconds = |value| {
+        egui::DragValue::new(value)
+            .range(0.0..=f64::MAX)
+            .speed(0.01)
+            .fixed_decimals(3)
+            .suffix(" s")
+    };
+    ui.label("from");
+    let from_changed = ui.add(seconds(&mut from)).changed();
+    ui.label("to");
+    let to_changed = ui.add(seconds(&mut to)).changed();
+    if from_changed || to_changed {
+        *start = (from * rate).round() as u64;
+        *end = (to * rate).round() as u64;
+    }
+    from_changed || to_changed
+}
+
+/// Every `modulo`th pass, on pass `equals` of them (counted from 0).
+fn pass_fields(ui: &mut egui::Ui, modulo: &mut u32, equals: &mut u32) -> bool {
+    ui.label("every");
+    let mut changed = ui
+        .add(egui::DragValue::new(modulo).range(1..=1024).speed(0.1))
+        .changed();
+    ui.label("passes, on pass");
+    let last = modulo.saturating_sub(1);
+    *equals = (*equals).min(last);
+    changed |= ui
+        .add(egui::DragValue::new(equals).range(0..=last).speed(0.1))
+        .on_hover_text("Passes count from 0")
+        .changed();
+    changed
+}
+
+/// A chance, edited in percent, drawn once per pass.
+fn chance_field(ui: &mut egui::Ui, probability: &mut f32) -> bool {
+    let mut percent = *probability * 100.0;
+    let field = egui::DragValue::new(&mut percent)
+        .range(0.0..=100.0)
+        .speed(0.5)
+        .fixed_decimals(0)
+        .suffix(" %");
+    let changed = ui.add(field).on_hover_text("Drawn once per pass").changed();
+    if changed {
+        *probability = percent / 100.0;
+    }
+    changed
+}
+
+/// A parameter compared with a value. The operators read as the jump regions' do.
+fn parameter_fields(ui: &mut egui::Ui, key: &mut String, op: &mut CmpOp, value: &mut f32) -> bool {
+    let mut changed = ui
+        .add(egui::TextEdit::singleline(key).desired_width(90.0))
+        .on_hover_text("Name of the engine parameter")
+        .changed();
+    let text = |op: CmpOp| op_text(ParamOp::from(op));
+    egui::ComboBox::from_id_salt("op")
+        .width(36.0)
+        .selected_text(text(*op))
+        .show_ui(ui, |ui| {
+            for candidate in [
+                CmpOp::Lt,
+                CmpOp::Le,
+                CmpOp::Eq,
+                CmpOp::Ge,
+                CmpOp::Gt,
+                CmpOp::Ne,
+            ] {
+                changed |= ui
+                    .selectable_value(op, candidate, text(candidate))
+                    .changed();
             }
-            ui.label("from");
-            let from_changed = ui.add(seconds(&mut from)).changed();
-            ui.label("to");
-            let to_changed = ui.add(seconds(&mut to)).changed();
-            if from_changed || to_changed {
-                *start = (from * rate).round() as u64;
-                *end = (to * rate).round() as u64;
-                changed = true;
-            }
-        }
-        ConditionPredicate::LoopCountModulo { modulo, equals } => {
-            ui.label("every");
-            changed |= ui
-                .add(egui::DragValue::new(modulo).range(1..=1024).speed(0.1))
-                .changed();
-            ui.label("passes, on pass");
-            let last = modulo.saturating_sub(1);
-            *equals = (*equals).min(last);
-            changed |= ui
-                .add(egui::DragValue::new(equals).range(0..=last).speed(0.1))
-                .on_hover_text("Passes count from 0")
-                .changed();
-        }
-        ConditionPredicate::RandomChance { probability } => {
-            let mut percent = *probability * 100.0;
-            if ui
-                .add(
-                    egui::DragValue::new(&mut percent)
-                        .range(0.0..=100.0)
-                        .speed(0.5)
-                        .fixed_decimals(0)
-                        .suffix(" %"),
-                )
-                .on_hover_text("Drawn once per pass")
-                .changed()
-            {
-                *probability = percent / 100.0;
-                changed = true;
-            }
-        }
-        ConditionPredicate::ExternalParamCmp { key, op, value } => {
-            changed |= ui
-                .add(egui::TextEdit::singleline(key).desired_width(90.0))
-                .on_hover_text("Name of the engine parameter")
-                .changed();
-            let op_text = |op: &CmpOp| match op {
-                CmpOp::Lt => "<",
-                CmpOp::Le => "≤",
-                CmpOp::Eq => "=",
-                CmpOp::Ge => "≥",
-                CmpOp::Gt => ">",
-                CmpOp::Ne => "≠",
-            };
-            egui::ComboBox::from_id_salt("op")
-                .width(36.0)
-                .selected_text(op_text(op))
-                .show_ui(ui, |ui| {
-                    for candidate in [
-                        CmpOp::Lt,
-                        CmpOp::Le,
-                        CmpOp::Eq,
-                        CmpOp::Ge,
-                        CmpOp::Gt,
-                        CmpOp::Ne,
-                    ] {
-                        let selected = op_text(op) == op_text(&candidate);
-                        if ui.selectable_label(selected, op_text(&candidate)).clicked() && !selected
-                        {
-                            *op = candidate;
-                            changed = true;
-                        }
-                    }
-                });
-            changed |= ui.add(egui::DragValue::new(value).speed(0.01)).changed();
-        }
-    });
+        });
+    changed |= ui.add(egui::DragValue::new(value).speed(0.01)).changed();
     changed
 }
 

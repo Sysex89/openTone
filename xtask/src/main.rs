@@ -141,12 +141,13 @@ fn workspace_root() -> PathBuf {
         .to_path_buf()
 }
 
-/// Files outside `ui/` that may use egui: the app shell.
+/// Files outside `ui/` that may use egui and `ui/`: the app shell.
 const EGUI_ALLOWED: &[&str] = &["main.rs", "app.rs", "platform.rs"];
 
-/// What the editor's code under `src` (its `daw/src`) does against its two rules: nothing
-/// in `ui/` builds an engine message or joins undo steps, and nothing outside `ui/` but
-/// the files in [`EGUI_ALLOWED`] uses egui. One line per offence, as `path:line: why`.
+/// What the editor's code under `src` (its `daw/src`) does against its rules: nothing in
+/// `ui/` builds an engine message or joins undo steps, and nothing outside `ui/` but the
+/// files in [`EGUI_ALLOWED`] uses egui or refers to `ui/`. One line per offence, as
+/// `path:line: why`.
 fn check_layers(src: &Path) -> Vec<String> {
     let mut files = Vec::new();
     rust_files(src, &mut files);
@@ -179,11 +180,19 @@ fn layer_offences(text: &str, in_ui: bool, egui_allowed: bool) -> Vec<(usize, &'
             if code.contains("continue_undo_step") {
                 found.push((i + 1, "ui/ joins undo steps; do it in handlers/"));
             }
-        } else if !egui_allowed && code.contains("egui") {
-            found.push((
-                i + 1,
-                "egui outside ui/; convert at the drawing edge (ui/geometry.rs)",
-            ));
+        } else if !egui_allowed {
+            if code.contains("egui") {
+                found.push((
+                    i + 1,
+                    "egui outside ui/; convert at the drawing edge (ui/geometry.rs)",
+                ));
+            }
+            if code.contains("crate::ui") {
+                found.push((
+                    i + 1,
+                    "state or a handler reaches into ui/; move what it uses out",
+                ));
+            }
         }
     }
     found
@@ -219,6 +228,11 @@ mod tests {
         assert!(layer_offences("use eframe::egui; // shell", false, true).is_empty());
         assert_eq!(layer_offences("let p: egui::Pos2;", false, false).len(), 1);
         assert!(layer_offences("//! egui's names", false, false).is_empty());
+        assert_eq!(
+            layer_offences("crate::ui::theme::theme()", false, false).len(),
+            1
+        );
+        assert!(layer_offences("/// See [`crate::ui::x`].", false, false).is_empty());
     }
 
     #[test]

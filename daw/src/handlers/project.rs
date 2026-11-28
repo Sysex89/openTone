@@ -10,9 +10,28 @@ use file_format::export::build::{ExportOptions, build_export};
 use file_format::export::bundle::bundle_assets;
 use file_format::export::serialize::serialize_runtime;
 use file_format::project::{load::load_project_from_reader, save::save_project_to_writer};
-use runtime::EngineMessage;
+use runtime::{AudioEngineHandle, EngineMessage};
 use std::fs;
 use std::path::PathBuf;
+
+/// The project's file name, or "Untitled" before its first save.
+pub fn project_name(state: &DawState) -> String {
+    state
+        .session
+        .as_ref()
+        .and_then(|s| s.project_path.as_ref())
+        .and_then(|p| p.file_name())
+        .map_or_else(|| "Untitled".into(), |n| n.to_string_lossy().into_owned())
+}
+
+/// Whether the project has changed since it was last saved, loaded or created: the session
+/// (tracked by the engine), the asset list (kept by the editor) or the parameter values set
+/// to try out rules.
+pub fn is_modified(state: &DawState, engine: &AudioEngineHandle) -> bool {
+    engine.is_modified()
+        || state.assets_modified()
+        || engine.parameters_set() != state.saved_parameter_values
+}
 
 /// Replace the session with an empty one. Unsaved edits are lost: go through
 /// [`crate::ui::unsaved_prompt::request`] to ask first.

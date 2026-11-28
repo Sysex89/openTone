@@ -15,7 +15,10 @@ when it is fixed; add new ones as they are found.
    `runtime/src/handle.rs` keys every `MoveElementInCue` by its cue alone
    (`UndoKey::MoveElement(bank_id, cue_id)`). Drag one element, then another (or change a
    second element's Start in the inspector) within a second, and one undo puts both back.
-   The other per-thing keys (`Behavior`, `ClipTrim`) carry their element or clip.
+   The other per-thing keys (`Behavior`, `ClipTrim`) carry their element or clip. The
+   time rule also joins separate actions on one thing, not only the steps of a drag:
+   Define on a parameter, an edit to its range and Remove definition, each within a
+   second of the last, undo together, back to before Define.
 3. **Names a game looks things up by can repeat.** `LoadedExport::cue` and `set_state` find
    banks, cues and states by name, and the first match wins, but nothing keeps the names
    apart: Duplicate Cue names every copy "<name> Copy" (`duplicate_cue` in

@@ -134,10 +134,10 @@ fn update_waveforms(state: &mut DawState, engine: &AudioEngineHandle) {
 
 /// "song.rgxproj* - Regxis": the project file, marked while it has unsaved changes.
 fn update_window_title(state: &mut DawState, engine: &AudioEngineHandle, ctx: &egui::Context) {
-    let modified = unsaved_prompt::is_modified(state, engine);
+    let modified = crate::handlers::project::is_modified(state, engine);
     let title = format!(
         "{}{} - Regxis",
-        unsaved_prompt::project_name(state),
+        crate::handlers::project::project_name(state),
         if modified { "*" } else { "" }
     );
     if title != state.window_title {

@@ -1,7 +1,8 @@
+use crate::handlers::project::project_name;
 use crate::handlers::project::{attempt_export, save_project};
 use crate::state::DawState;
 use crate::ui::icons::Icon;
-use crate::ui::unsaved_prompt::{self, GuardedAction, project_name};
+use crate::ui::unsaved_prompt::{self, GuardedAction};
 use crate::utils::time_format::format_time;
 use eframe::egui;
 
@@ -46,7 +47,7 @@ impl StatusPanel {
                     format_time(state.playhead_position, state.sample_rate)
                 ));
                 ui.separator();
-                let modified = unsaved_prompt::is_modified(state, engine_handle);
+                let modified = crate::handlers::project::is_modified(state, engine_handle);
                 ui.label(project_name(state))
                     .on_hover_text("The project file");
                 if modified {

@@ -1,6 +1,7 @@
 //! "Save changes?" before an action that would throw away unsaved edits: starting a new
 //! project, loading another one, or closing the window.
 
+use crate::handlers::project;
 use crate::{AudioEngineHandle, state::DawState};
 use eframe::egui;
 
@@ -25,25 +26,6 @@ impl GuardedAction {
     }
 }
 
-/// The project's file name, or "Untitled" before its first save.
-pub fn project_name(state: &DawState) -> String {
-    state
-        .session
-        .as_ref()
-        .and_then(|s| s.project_path.as_ref())
-        .and_then(|p| p.file_name())
-        .map_or_else(|| "Untitled".into(), |n| n.to_string_lossy().into_owned())
-}
-
-/// Whether the project has changed since it was last saved, loaded or created: the session
-/// (tracked by the engine), the asset list (kept by the editor) or the parameter values set
-/// to try out rules.
-pub fn is_modified(state: &DawState, engine: &AudioEngineHandle) -> bool {
-    engine.is_modified()
-        || state.assets_modified()
-        || engine.parameters_set() != state.saved_parameter_values
-}
-
 /// Do `action` now if nothing is unsaved; otherwise ask first.
 pub fn request(
     state: &mut DawState,
@@ -51,7 +33,7 @@ pub fn request(
     ctx: &egui::Context,
     action: GuardedAction,
 ) {
-    if is_modified(state, engine) {
+    if project::is_modified(state, engine) {
         state.unsaved_prompt = Some(action);
     } else {
         perform(state, engine, ctx, action);
@@ -63,7 +45,7 @@ pub fn request(
 pub fn intercept_close(state: &mut DawState, engine: &AudioEngineHandle, ctx: &egui::Context) {
     if ctx.input(|i| i.viewport().close_requested())
         && !state.close_confirmed
-        && is_modified(state, engine)
+        && project::is_modified(state, engine)
     {
         ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         state.unsaved_prompt = Some(GuardedAction::CloseWindow);
@@ -76,7 +58,7 @@ pub fn show(state: &mut DawState, engine: &mut AudioEngineHandle, ctx: &egui::Co
     let Some(action) = state.unsaved_prompt.clone() else {
         return;
     };
-    let name = project_name(state);
+    let name = project::project_name(state);
     let mut answer = None;
     let modal = egui::Modal::new(egui::Id::unique("unsaved_prompt")).show(ctx, |ui| {
         ui.set_max_width(360.0);
@@ -110,7 +92,7 @@ pub fn show(state: &mut DawState, engine: &mut AudioEngineHandle, ctx: &egui::Co
             crate::handlers::project::save_project(state, engine, false);
             // A cancelled file dialog or a failed write leaves the edits unsaved: stop here
             // (a failure is reported in the status bar).
-            if !is_modified(state, engine) {
+            if !project::is_modified(state, engine) {
                 perform(state, engine, ctx, action);
             }
         }

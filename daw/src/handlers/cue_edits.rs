@@ -62,6 +62,27 @@ pub fn new_follow(state: &DawState, setting: &str, value: f32) -> Follow {
     }
 }
 
+/// The cues (of `others`, as `(bank, cue)`) the rule at `index` of `rules` may be for: its
+/// own, and any no other rule is for. The engine takes a cue's first rule, so a second
+/// for the same cue would never apply.
+pub fn rule_targets(
+    others: &[(BankId, CueId)],
+    rules: &[CueRule],
+    index: usize,
+) -> Vec<(BankId, CueId)> {
+    others
+        .iter()
+        .copied()
+        .filter(|&key| {
+            rules.get(index).is_some_and(|r| r.to == key)
+                || !rules
+                    .iter()
+                    .enumerate()
+                    .any(|(i, r)| i != index && r.to == key)
+        })
+        .collect()
+}
+
 /// An element's place given as a start and a length in seconds, at `rate`: in samples,
 /// never shorter than [`MIN_ELEMENT_SECONDS`].
 pub fn element_span(start_seconds: f64, length_seconds: f64, rate: u32) -> (u64, u64) {
@@ -429,5 +450,19 @@ mod tests {
         let follow = new_follow(&state, "cutoff", 300.0);
         assert_eq!(follow.points, vec![(-1.0, 300.0), (4.0, 300.0)]);
         assert_eq!(new_jump_condition(&state).key, "tension");
+    }
+
+    #[test]
+    fn a_rule_may_be_for_its_own_cue_or_one_no_other_rule_is_for() {
+        let rule = |to| CueRule {
+            to,
+            leave: None,
+            enter: None,
+            bridge: None,
+        };
+        let others = [(0, 1), (0, 2), (1, 0)];
+        let rules = [rule((0, 1)), rule((0, 2))];
+        assert_eq!(rule_targets(&others, &rules, 0), [(0, 1), (1, 0)]);
+        assert_eq!(rule_targets(&others, &rules, 1), [(0, 2), (1, 0)]);
     }
 }

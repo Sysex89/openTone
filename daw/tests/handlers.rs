@@ -71,6 +71,12 @@ fn editor() -> Editor {
     editor
 }
 
+/// Wait longer than the engine joins edits of one thing in (a second), so steps of a drag
+/// either side of the wait make one undo step only if the drag joins them itself.
+fn past_undo_merge() {
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+}
+
 /// Where the timeline is drawn in [`editor`].
 fn lanes() -> Rect {
     Rect::from_min_size(pos(0.0, 0.0), vec2(2000.0, 600.0))
@@ -717,6 +723,7 @@ fn a_marker_dragged_along_the_ruler_is_one_undo_step() {
     for delta in [S / 10, S / 5] {
         mark_drag::send(&mut ed.state, &mut ed.engine, delta as i64);
         ed.sync();
+        past_undo_merge();
     }
     assert_eq!(marker(&ed).position, 7 * S / 10);
     ed.undo();
@@ -762,7 +769,10 @@ fn an_alt_drag_on_a_clip_sets_its_gain_in_one_undo_step() {
         db: 0.0,
         sent_db: None,
     });
-    for db in [-3.0, -6.0, -9.0] {
+    for (step, db) in [-3.0, -6.0, -9.0].into_iter().enumerate() {
+        if step == 1 {
+            past_undo_merge();
+        }
         ed.state.interaction.gain_drag.as_mut().unwrap().db = db;
         daw::handlers::clip_edit::send_gain_drag(&mut ed.state, &mut ed.engine);
         ed.sync();
@@ -1083,11 +1093,12 @@ fn a_loop_end_drag_is_one_undo_step() {
     // thing less than a second apart join (see ISSUES.md).
     ed.send(move_element(1, 3 * S, S));
     commands::begin_loop_drag(&mut ed.state, LoopEnd::End);
-    // The drag's steps join through `continue_undo_step`, however far apart they come;
-    // here they come at once, so this checks the steps make one undo step, not the wait.
     for tenths in 1..=5 {
         commands::drag_loop(&mut ed.state, &mut ed.engine, tenths * S as i64 / 10);
         ed.sync();
+        if tenths == 2 {
+            past_undo_merge();
+        }
     }
     assert_eq!(ed.engine_loop(), (true, S, 25 * S / 10));
     ed.undo();
@@ -1140,6 +1151,9 @@ fn a_loop_drawn_backwards_on_the_ruler_is_one_undo_step_with_its_switch() {
     for quarters in 1..=6 {
         commands::draw_loop(&mut ed.state, &mut ed.engine, 3 * S - quarters * S / 4);
         ed.sync();
+        if quarters == 3 {
+            past_undo_merge();
+        }
     }
     assert_eq!(ed.engine_loop(), (true, 3 * S / 2, 3 * S));
     assert_eq!(ed.state.playhead_position, 0, "the playhead stays");

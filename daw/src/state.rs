@@ -255,6 +255,21 @@ pub struct InteractionState {
     pub loop_draw: Option<crate::handlers::commands::LoopDraw>,
 }
 
+impl InteractionState {
+    /// Whether no drag is under way and no menu open: what a new gesture needs to start.
+    pub fn is_idle(&self) -> bool {
+        self.dragging_clip.is_none()
+            && self.dragging_element.is_none()
+            && self.resizing_element.is_none()
+            && self.context_menu.is_none()
+            && self.gain_drag.is_none()
+            && self.clip_edit.is_none()
+            && self.mark_drag.is_none()
+            && self.loop_drag.is_none()
+            && self.loop_draw.is_none()
+    }
+}
+
 /// Alt+drag on a clip, setting its gain.
 #[derive(Debug, Clone, Copy)]
 pub struct GainDragState {

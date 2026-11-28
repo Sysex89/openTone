@@ -154,6 +154,8 @@ impl Timeline {
         Self::handle_loop_interaction(state, engine_handle, ui, timeline_rect);
     }
 
+    /// The ruler above the tracks: clicks and drags on it, the time ticks, the tempo map's
+    /// bars and beats, and the markers and jump regions along its top.
     fn draw_time_ruler(
         state: &mut DawState,
         engine_handle: &mut AudioEngineHandle,
@@ -164,7 +166,28 @@ impl Timeline {
             timeline_rect.min,
             egui::vec2(timeline_rect.width(), state.config.ruler_height),
         );
+        Self::ruler_input(state, engine_handle, ui, timeline_rect, ruler_rect);
+        Self::draw_time_ticks(state, ui, timeline_rect, ruler_rect);
+        Self::draw_beats(state, ui, timeline_rect, ruler_rect);
+        ui.painter().rect_stroke(
+            ruler_rect,
+            0.0,
+            egui::Stroke::new(1.0_f32, crate::ui::theme::theme().track_separator),
+            egui::StrokeKind::Middle,
+        );
+        // Markers and jump regions along its top, over the ruler's own clicks.
+        timeline_marks::show(state, engine_handle, ui, timeline_rect);
+    }
 
+    /// A press or drag moves the playhead, Shift+drag draws a loop, right-click opens the
+    /// ruler's menu.
+    fn ruler_input(
+        state: &mut DawState,
+        engine_handle: &mut AudioEngineHandle,
+        ui: &mut egui::Ui,
+        timeline_rect: egui::Rect,
+        ruler_rect: egui::Rect,
+    ) {
         let ruler_response = ui.interact(
             ruler_rect,
             ui.scope_id().with("ruler"),
@@ -212,28 +235,30 @@ impl Timeline {
                 commands::move_playhead(state, engine_handle, new_playhead_samples as u64);
             }
         }
+    }
 
-        // Draw ruler ticks and labels
+    /// Time along the ruler: a tick every minor step, longer and labelled at round times.
+    fn draw_time_ticks(
+        state: &DawState,
+        ui: &egui::Ui,
+        timeline_rect: egui::Rect,
+        ruler_rect: egui::Rect,
+    ) {
         let samples_per_second = state.sample_rate as f64;
         let view_start_seconds = state.viewport.view_offset_samples as f64 / samples_per_second;
         let view_end_seconds =
             view_start_seconds + (timeline_rect.width() as f64 / state.viewport.zoom as f64);
 
-        let major_tick_interval = calculate_major_tick_interval(state.viewport.zoom);
-        let minor_tick_interval = calculate_minor_tick_interval(major_tick_interval);
-        let first_major_tick =
-            (view_start_seconds / major_tick_interval).ceil() * major_tick_interval;
-
-        for i in 0..((view_end_seconds - first_major_tick) / minor_tick_interval) as i32 {
-            let time = first_major_tick + i as f64 * minor_tick_interval;
+        let (major, minors_per_major) = ruler_ticks(state.viewport.zoom);
+        let minor = major / minors_per_major as f64;
+        // Every minor step in view, counted from zero so the labelled ones stay put.
+        let first = (view_start_seconds / minor).ceil() as i64;
+        let last = (view_end_seconds / minor).floor() as i64;
+        for step in first..=last {
+            let time = step as f64 * minor;
             let x = timeline_rect.min.x
                 + ((time - view_start_seconds) * state.viewport.zoom as f64) as f32;
-
-            if x > timeline_rect.max.x {
-                break;
-            }
-
-            let is_major_tick = (i % 4) == 0;
+            let is_major_tick = step.rem_euclid(minors_per_major as i64) == 0;
             let tick_height = if is_major_tick { 10.0 } else { 5.0 };
             let y_start = ruler_rect.bottom() - tick_height;
 
@@ -252,9 +277,16 @@ impl Timeline {
                 );
             }
         }
+    }
 
-        // Bars and beats of the tempo map, along the ruler's bottom edge: bar lines long and
-        // numbered, beats short.
+    /// The cue's tempo map along the ruler's bottom edge: bar lines long and numbered, beats
+    /// short, and beats left out where they would crowd.
+    fn draw_beats(
+        state: &DawState,
+        ui: &egui::Ui,
+        timeline_rect: egui::Rect,
+        ruler_rect: egui::Rect,
+    ) {
         let view_end = state.viewport.view_offset_samples.max(0) as u64
             + pixels_to_samples(
                 timeline_rect.width(),
@@ -303,15 +335,6 @@ impl Timeline {
                 last_label = x;
             }
         }
-
-        ui.painter().rect_stroke(
-            ruler_rect,
-            0.0,
-            egui::Stroke::new(1.0_f32, crate::ui::theme::theme().track_separator),
-            egui::StrokeKind::Middle,
-        );
-        // Markers and jump regions along its top, over the ruler's own clicks.
-        timeline_marks::show(state, engine_handle, ui, timeline_rect);
     }
 
     fn draw_snap_grid(state: &DawState, ui: &mut egui::Ui, timeline_rect: egui::Rect) {
@@ -578,6 +601,8 @@ impl Timeline {
         }
     }
 
+    /// The element's clips, in lanes where they overlap: each clip's input (selection, its
+    /// menu, the drags it starts) and its drawing.
     fn draw_clips_for_element(
         state: &mut DawState,
         ui: &mut egui::Ui,
@@ -585,120 +610,115 @@ impl Timeline {
         track_top: f32,
         timeline_rect: egui::Rect,
     ) {
-        // Calculate lanes for overlapping clips
-        let clip_lanes = Self::calculate_clip_lanes(element);
-        let num_lanes = clip_lanes.values().max().copied().unwrap_or(0) + 1;
-        let lane_height = if num_lanes > 1 {
-            state.config.track_height / num_lanes as f32
-        } else {
-            state.config.track_height
-        };
-
-        // Draw lane dividers if there are multiple lanes
-        if num_lanes > 1 {
-            for i in 1..num_lanes {
-                let y = track_top + (i as f32 * lane_height);
-                let element_rect: egui::Rect = calculate_element_rect(
-                    &state.timeline_view(timeline_rect.into()),
-                    element.start_time_samples,
-                    element.duration_samples,
-                    track_top,
-                    state.config.track_height,
-                    state.config.element_padding,
-                )
-                .into();
-
-                // Draw a subtle line to separate lanes
-                ui.painter().line_segment(
-                    [
-                        egui::pos2(element_rect.min.x, y),
-                        egui::pos2(element_rect.max.x, y),
-                    ],
-                    egui::Stroke::new(0.5_f32, crate::ui::theme::theme().lane_divider),
-                );
-            }
+        let lanes = ClipLanes::of(state, element);
+        if lanes.count > 1 {
+            Self::draw_lane_dividers(state, ui, element, track_top, timeline_rect, &lanes);
         }
-
-        let chosen = state
-            .element_activity
-            .get(&element.id)
-            .map_or(0, |a| a.clips);
-        let clip_padding = if num_lanes > 1 {
-            (state.config.clip_padding * 2.0).min(lane_height * 0.15)
-        } else {
-            (state.config.clip_padding * 2.0).min(lane_height * 0.25)
-        };
+        let samples_per_pixel = state.sample_rate as f32 / state.viewport.zoom;
         for (index, clip) in element.clips.iter().enumerate() {
-            let is_chosen = index < 64 && chosen & (1 << index) != 0;
-            // What the connected game's element of this name chose.
-            let game_chose = state.game_view.as_ref().is_some_and(|game| {
-                game.chosen
-                    .iter()
-                    .any(|(name, clips)| *name == element.name && clips.contains(&clip.name))
-            });
-            let lane = clip_lanes.get(&clip.id).copied().unwrap_or(0);
-            let lane_offset = lane as f32 * lane_height;
-            // Calculate absolute clip position: element start + clip offset
-            let clip_absolute_start = element.start_time_samples + clip.element_offset_samples;
-
+            let lane = lanes.of_clip.get(&clip.id).copied().unwrap_or(0);
             let clip_rect: egui::Rect = calculate_clip_rect(
                 &state.timeline_view(timeline_rect.into()),
-                clip_absolute_start,
+                element.start_time_samples + clip.element_offset_samples,
                 clip.length_samples,
-                track_top + lane_offset,
-                lane_height,
-                clip_padding,
+                track_top + lane as f32 * lanes.height,
+                lanes.height,
+                lanes.padding,
             )
             .into();
-
             // Skip clips not in view
             if clip_rect.max.x < timeline_rect.min.x || clip_rect.min.x > timeline_rect.max.x {
                 continue;
             }
-
-            let clip_response = ui
-                .interact(
-                    clip_rect,
-                    ui.scope_id().with(clip.id),
-                    egui::Sense::click_and_drag(),
-                )
-                .on_hover_text(
-                    "Drag to move · Alt+drag up or down to set the gain · drag an edge to \
-                     trim · drag a handle at a top corner to fade",
-                );
-            let samples_per_pixel = state.sample_rate as f32 / state.viewport.zoom;
-            let part_at = |pos: egui::Pos2| {
-                clip_edit::part_at(clip_rect.into(), clip, samples_per_pixel, pos.into())
+            let place = ClipPlace {
+                rect: clip_rect,
+                lane,
+                lanes: lanes.count,
+                samples_per_pixel,
+                timeline: timeline_rect,
             };
-            if clip_response
-                .hover_pos()
-                .is_some_and(|pos| part_at(pos).is_some())
-            {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
-            }
+            let response = Self::clip_input(state, ui, element, clip, &place);
+            Self::paint_clip(state, ui, element, index, clip, &place, &response);
+        }
+    }
 
-            if clip_response.is_pointer_button_down_on() {
-                SelectionHandler::select_clip(state, clip.id);
-            }
-            if clip_response.clicked_by(egui::PointerButton::Secondary)
-                && let Some(click_pos) = clip_response.interact_pointer_pos()
-            {
-                ContextMenu::open(state, click_pos, MenuTarget::Clip { clip_id: clip.id });
-            }
+    /// Thin lines between the lanes of an element whose clips overlap.
+    fn draw_lane_dividers(
+        state: &DawState,
+        ui: &egui::Ui,
+        element: &runtime::ElementInfo,
+        track_top: f32,
+        timeline_rect: egui::Rect,
+        lanes: &ClipLanes,
+    ) {
+        let element_rect: egui::Rect = calculate_element_rect(
+            &state.timeline_view(timeline_rect.into()),
+            element.start_time_samples,
+            element.duration_samples,
+            track_top,
+            state.config.track_height,
+            state.config.element_padding,
+        )
+        .into();
+        for i in 1..lanes.count {
+            let y = track_top + i as f32 * lanes.height;
+            ui.painter().line_segment(
+                [
+                    egui::pos2(element_rect.min.x, y),
+                    egui::pos2(element_rect.max.x, y),
+                ],
+                egui::Stroke::new(0.5_f32, crate::ui::theme::theme().lane_divider),
+            );
+        }
+    }
 
-            let alt_held = ui.input(|i| i.modifiers.alt);
-            // An edge or fade handle, where the button went down.
-            let grabbed = ui
-                .input(|i| i.pointer.press_origin())
-                .and_then(part_at)
-                .filter(|_| clip_response.drag_started_by(egui::PointerButton::Primary));
-            if let Some(part) = grabbed {
-                clip_edit::begin(state, clip, element.start_time_samples, part);
-            } else if clip_response.drag_started_by(egui::PointerButton::Primary)
-                && alt_held
-                && state.interaction.loop_drag.is_none()
-            {
-                // Alt+drag sets the gain instead of moving the clip.
+    /// A clip's input: a press (not the middle button, which pans) selects it; right-click
+    /// opens its menu; a drag on an edge or fade handle trims or fades it, with Alt sets its
+    /// gain, and elsewhere moves it.
+    fn clip_input(
+        state: &mut DawState,
+        ui: &mut egui::Ui,
+        element: &runtime::ElementInfo,
+        clip: &runtime::ClipInfo,
+        place: &ClipPlace,
+    ) -> egui::Response {
+        let clip_rect = place.rect;
+        let response = ui
+            .interact(
+                clip_rect,
+                ui.scope_id().with(clip.id),
+                egui::Sense::click_and_drag(),
+            )
+            .on_hover_text(
+                "Drag to move · Alt+drag up or down to set the gain · drag an edge to \
+                 trim · drag a handle at a top corner to fade",
+            );
+        let part_at = |pos: egui::Pos2| {
+            clip_edit::part_at(clip_rect.into(), clip, place.samples_per_pixel, pos.into())
+        };
+        if response
+            .hover_pos()
+            .is_some_and(|pos| part_at(pos).is_some())
+        {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+        }
+        if response.is_pointer_button_down_on() && !ui.input(|i| i.pointer.middle_down()) {
+            SelectionHandler::select_clip(state, clip.id);
+        }
+        if response.clicked_by(egui::PointerButton::Secondary)
+            && let Some(click_pos) = response.interact_pointer_pos()
+        {
+            ContextMenu::open(state, click_pos, MenuTarget::Clip { clip_id: clip.id });
+        }
+        if !response.drag_started_by(egui::PointerButton::Primary) {
+            return response;
+        }
+        // Where the button went down: a drag is only recognised once the pointer has moved.
+        let origin = ui.input(|i| i.pointer.press_origin().or(i.pointer.interact_pos()));
+        if let Some(part) = origin.and_then(part_at) {
+            clip_edit::begin(state, clip, element.start_time_samples, part);
+        } else if ui.input(|i| i.modifiers.alt) {
+            if state.interaction.loop_drag.is_none() {
                 let start_db = clip.gain_db.max(MIN_CLIP_GAIN_DB);
                 state.interaction.gain_drag = Some(GainDragState {
                     clip_id: clip.id,
@@ -706,115 +726,120 @@ impl Timeline {
                     db: start_db,
                     sent_db: None,
                 });
-            } else if clip_response.drag_started_by(egui::PointerButton::Primary) {
-                // From where the button went down (see the element drag above).
-                let pointer_pos = ui
-                    .input(|i| i.pointer.press_origin().or(i.pointer.interact_pos()))
-                    .unwrap_or_default();
-                // Store lane info in drag state for proper preview rendering
-                DragDropHandler::start_clip_drag_with_lane(
-                    state,
-                    clip.id,
-                    pointer_pos.into(),
-                    clip_rect.min.into(),
-                    lane,
-                    num_lanes,
-                );
             }
-
-            let is_being_dragged = state
-                .interaction
-                .dragging_clip
-                .as_ref()
-                .is_some_and(|drag_state| drag_state.clip_id == clip.id);
-
-            let fill_color = if state.selection.selected_clip_id == Some(clip.id) {
-                crate::ui::theme::theme().clip_bg_selected
-            } else {
-                crate::ui::theme::theme().clip_bg
-            };
-            // A missing file shows red; clips of an unloaded bank (no audio in memory) faded.
-            let missing = commands::is_missing(state, &clip.asset_id);
-            let fill_color = if missing {
-                crate::ui::theme::theme().clip_missing_bg
-            } else if clip.is_loaded {
-                fill_color
-            } else {
-                fill_color.gamma_multiply(0.4)
-            };
-
-            let (stroke_width, stroke_color) = if is_being_dragged {
-                (1.0, crate::ui::theme::theme().clip_dragging_stroke)
-            } else if is_chosen {
-                // The clip its element is playing (or would play here) on this pass.
-                (2.5, crate::ui::theme::theme().clip_playing_stroke)
-            } else {
-                (1.0, crate::ui::theme::theme().clip_stroke)
-            };
-
-            ui.painter().rect_filled(clip_rect, 5.0, fill_color);
-            if clip.is_loaded {
-                Self::draw_waveform(state, ui, clip, clip_rect, timeline_rect);
-            }
-            let show_handles =
-                clip_response.hovered() || state.selection.selected_clip_id == Some(clip.id);
-            Self::draw_fades(ui, clip, clip_rect, samples_per_pixel, show_handles);
-            ui.painter().rect_stroke(
-                clip_rect,
-                5.0,
-                egui::Stroke::new(stroke_width, stroke_color),
-                egui::StrokeKind::Middle,
-            );
-            if game_chose {
-                ui.painter().rect_stroke(
-                    clip_rect.shrink(3.0),
-                    4.0,
-                    egui::Stroke::new(1.5, crate::ui::theme::theme().marker),
-                    egui::StrokeKind::Middle,
-                );
-            }
-
-            // While Alt+dragging its gain: follow the pointer up and down, and show the value.
-            if let Some(drag) = &mut state.interaction.gain_drag
-                && drag.clip_id == clip.id
-            {
-                if let (Some(origin), Some(now)) =
-                    ui.input(|i| (i.pointer.press_origin(), i.pointer.interact_pos()))
-                {
-                    let db = drag.start_db - (now.y - origin.y) * GAIN_DB_PER_PIXEL;
-                    // In tenths of a decibel.
-                    drag.db = (db.clamp(MIN_CLIP_GAIN_DB, runtime::handle::MAX_CLIP_GAIN_DB)
-                        * 10.0)
-                        .round()
-                        / 10.0;
-                }
-                ui.painter().text(
-                    egui::pos2(clip_rect.max.x + 4.0, clip_rect.center().y),
-                    egui::Align2::LEFT_CENTER,
-                    format!("{:+.1} dB", drag.db),
-                    egui::FontId::proportional(12.0),
-                    crate::ui::theme::theme().clip_playing_stroke,
-                );
-            }
-
-            // A missing file: a warning icon before the name, and the reason after it.
-            let mut name_pos = clip_rect.min + egui::vec2(5.0, 5.0);
-            let name = if missing {
-                let icon_rect = egui::Rect::from_min_size(name_pos, egui::vec2(12.0, 12.0));
-                Icon::Warning.paint(ui, icon_rect, crate::ui::theme::theme().clip_text);
-                name_pos.x += 15.0;
-                format!("{} (missing)", clip.name)
-            } else {
-                clip.name.clone()
-            };
-            ui.painter().text(
-                name_pos,
-                egui::Align2::LEFT_TOP,
-                name,
-                egui::FontId::proportional(12.0),
-                crate::ui::theme::theme().clip_text,
+        } else {
+            DragDropHandler::start_clip_drag_with_lane(
+                state,
+                clip.id,
+                origin.unwrap_or_default().into(),
+                clip_rect.min.into(),
+                place.lane,
+                place.lanes,
             );
         }
+        response
+    }
+
+    /// A clip as it stands: filled by selection and whether its audio is there, its
+    /// waveform and fades, outlined by what playback (and a connected game) chose, the gain
+    /// an Alt+drag has reached, and its name.
+    fn paint_clip(
+        state: &DawState,
+        ui: &egui::Ui,
+        element: &runtime::ElementInfo,
+        index: usize,
+        clip: &runtime::ClipInfo,
+        place: &ClipPlace,
+        response: &egui::Response,
+    ) {
+        let theme = crate::ui::theme::theme();
+        let clip_rect = place.rect;
+        let selected = state.selection.selected_clip_id == Some(clip.id);
+        // A missing file shows red; clips of an unloaded bank (no audio in memory) faded.
+        let missing = commands::is_missing(state, &clip.asset_id);
+        let fill_color = match (missing, clip.is_loaded, selected) {
+            (true, _, _) => theme.clip_missing_bg,
+            (false, true, true) => theme.clip_bg_selected,
+            (false, true, false) => theme.clip_bg,
+            (false, false, true) => theme.clip_bg_selected.gamma_multiply(0.4),
+            (false, false, false) => theme.clip_bg.gamma_multiply(0.4),
+        };
+        let dragged = state
+            .interaction
+            .dragging_clip
+            .as_ref()
+            .is_some_and(|drag| drag.clip_id == clip.id);
+        // The clip its element is playing (or would play here) on this pass.
+        let chosen = state
+            .element_activity
+            .get(&element.id)
+            .is_some_and(|a| index < 64 && a.clips & (1 << index) != 0);
+        let (stroke_width, stroke_color) = if dragged {
+            (1.0, theme.clip_dragging_stroke)
+        } else if chosen {
+            (2.5, theme.clip_playing_stroke)
+        } else {
+            (1.0, theme.clip_stroke)
+        };
+        ui.painter().rect_filled(clip_rect, 5.0, fill_color);
+        if clip.is_loaded {
+            Self::draw_waveform(state, ui, clip, clip_rect, place.timeline);
+        }
+        Self::draw_fades(
+            ui,
+            clip,
+            clip_rect,
+            place.samples_per_pixel,
+            response.hovered() || selected,
+        );
+        ui.painter().rect_stroke(
+            clip_rect,
+            5.0,
+            egui::Stroke::new(stroke_width, stroke_color),
+            egui::StrokeKind::Middle,
+        );
+        // What the connected game's element of this name chose.
+        let game_chose = state.game_view.as_ref().is_some_and(|game| {
+            game.chosen
+                .iter()
+                .any(|(name, clips)| *name == element.name && clips.contains(&clip.name))
+        });
+        if game_chose {
+            ui.painter().rect_stroke(
+                clip_rect.shrink(3.0),
+                4.0,
+                egui::Stroke::new(1.5, theme.marker),
+                egui::StrokeKind::Middle,
+            );
+        }
+        if let Some(drag) = &state.interaction.gain_drag
+            && drag.clip_id == clip.id
+        {
+            ui.painter().text(
+                egui::pos2(clip_rect.max.x + 4.0, clip_rect.center().y),
+                egui::Align2::LEFT_CENTER,
+                format!("{:+.1} dB", drag.db),
+                egui::FontId::proportional(12.0),
+                theme.clip_playing_stroke,
+            );
+        }
+        // A missing file: a warning icon before the name, and the reason after it.
+        let mut name_pos = clip_rect.min + egui::vec2(5.0, 5.0);
+        let name = if missing {
+            let icon_rect = egui::Rect::from_min_size(name_pos, egui::vec2(12.0, 12.0));
+            Icon::Warning.paint(ui, icon_rect, theme.clip_text);
+            name_pos.x += 15.0;
+            format!("{} (missing)", clip.name)
+        } else {
+            clip.name.clone()
+        };
+        ui.painter().text(
+            name_pos,
+            egui::Align2::LEFT_TOP,
+            name,
+            egui::FontId::proportional(12.0),
+            theme.clip_text,
+        );
     }
 
     /// The clip's fades as curves over it (gain rising from its bottom edge to its top), and
@@ -927,6 +952,7 @@ impl Timeline {
         if let Some(pointer_pos) = interact_pos {
             Self::draw_drag_preview(state, ui, pointer_pos, timeline_rect);
 
+            Self::follow_gain_drag(state, ui);
             clip_edit::send_gain_drag(state, engine_handle);
             if let Some(drag) = &mut state.interaction.clip_edit {
                 if let Some(origin) = ui.input(|i| i.pointer.press_origin()) {
@@ -1072,6 +1098,19 @@ impl Timeline {
                     }
                 }
             }
+        }
+    }
+
+    /// An Alt+drag on a clip: the gain follows the pointer up and down, in tenths of a
+    /// decibel, whether or not the clip is still in view.
+    fn follow_gain_drag(state: &mut DawState, ui: &egui::Ui) {
+        if let Some(drag) = &mut state.interaction.gain_drag
+            && let (Some(origin), Some(now)) =
+                ui.input(|i| (i.pointer.press_origin(), i.pointer.interact_pos()))
+        {
+            let db = drag.start_db - (now.y - origin.y) * GAIN_DB_PER_PIXEL;
+            let db = db.clamp(MIN_CLIP_GAIN_DB, runtime::handle::MAX_CLIP_GAIN_DB);
+            drag.db = (db * 10.0).round() / 10.0;
         }
     }
 
@@ -1230,15 +1269,7 @@ impl Timeline {
                     / state.sample_rate as f32
         };
         let (start_x, end_x) = (x_of(state.loop_start), x_of(state.loop_end));
-        let interaction = &state.interaction;
-        let idle = interaction.dragging_clip.is_none()
-            && interaction.dragging_element.is_none()
-            && interaction.resizing_element.is_none()
-            && interaction.clip_edit.is_none()
-            && interaction.gain_drag.is_none()
-            && interaction.mark_drag.is_none()
-            && interaction.loop_draw.is_none()
-            && interaction.context_menu.is_none();
+        let idle = state.interaction.is_idle();
         let shift = ui.input(|i| i.modifiers.shift);
         let in_timeline = (timeline_rect.top()..=timeline_rect.bottom()).contains(&pos.y);
         if pointer.primary_pressed() && !shift && idle && in_timeline {
@@ -1341,4 +1372,39 @@ fn time_at_x(state: &DawState, timeline_rect: egui::Rect, x: f32) -> u64 {
         state.sample_rate,
     );
     (state.viewport.view_offset_samples + offset).max(0) as u64
+}
+
+/// How an element's clips share its track: each clip's lane, how many lanes, and their
+/// height and padding.
+struct ClipLanes {
+    of_clip: HashMap<u64, usize>,
+    count: usize,
+    height: f32,
+    padding: f32,
+}
+
+impl ClipLanes {
+    fn of(state: &DawState, element: &runtime::ElementInfo) -> Self {
+        let of_clip = Timeline::calculate_clip_lanes(element);
+        let count = of_clip.values().max().copied().unwrap_or(0) + 1;
+        let height = state.config.track_height / count as f32;
+        let share = if count > 1 { 0.15 } else { 0.25 };
+        let padding = (state.config.clip_padding * 2.0).min(height * share);
+        Self {
+            of_clip,
+            count,
+            height,
+            padding,
+        }
+    }
+}
+
+/// Where a clip is drawn: its rectangle, its lane of how many, the zoom, and the
+/// timeline it is drawn in.
+struct ClipPlace {
+    rect: egui::Rect,
+    lane: usize,
+    lanes: usize,
+    samples_per_pixel: f32,
+    timeline: egui::Rect,
 }

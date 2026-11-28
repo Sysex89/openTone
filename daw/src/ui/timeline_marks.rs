@@ -36,249 +36,292 @@ pub fn show(
     };
     let (markers, jumps, tempo) = (cue.markers.clone(), cue.jumps.clone(), cue.tempo.clone());
     let view = state.timeline_view(timeline_rect.into());
-    let pixels_per_sample = view.zoom / view.sample_rate as f32;
-    let x_of = |samples: u64| {
-        timeline_rect.min.x + (samples as i64 - view.view_offset_samples) as f32 * pixels_per_sample
+    let strip = Strip {
+        painter: ui.painter_at(egui::Rect::from_min_max(
+            timeline_rect.min,
+            egui::pos2(timeline_rect.max.x, timeline_rect.top() + STRIP_HEIGHT),
+        )),
+        timeline: timeline_rect,
+        top: timeline_rect.top(),
+        offset: view.view_offset_samples,
+        pixels_per_sample: view.zoom / view.sample_rate as f32,
     };
-    let top = timeline_rect.top();
-    let painter = ui.painter_at(egui::Rect::from_min_max(
-        timeline_rect.min,
-        egui::pos2(timeline_rect.max.x, top + STRIP_HEIGHT),
-    ));
-    let theme = crate::ui::theme::theme().clone();
-    let selected = (
-        state.selection.selected_marker_id,
-        state.selection.selected_jump_id,
-        state.selection.selected_tempo_id,
-    );
-    let font = egui::FontId::proportional(10.0);
     let mut menu = None;
-
     for jump in &jumps {
-        let rect = egui::Rect::from_min_max(
-            egui::pos2(x_of(jump.start), top + MARKER_ROW + 1.0),
-            egui::pos2(
-                x_of(jump.end).max(x_of(jump.start) + 2.0),
-                top + STRIP_HEIGHT - 1.0,
-            ),
-        );
-        if rect.max.x < timeline_rect.min.x || rect.min.x > timeline_rect.max.x {
-            continue;
-        }
-        let color = if selected.1 == Some(jump.id) {
-            theme.mark_selected
-        } else {
-            theme.jump_region
-        };
-        painter.rect_filled(rect, 2.0, color);
-        // Where it lands: a notch below the strip's lower edge.
-        let landing = match &jump.to {
-            JumpTo::Start => Some(jump.start),
-            JumpTo::Marker(name) => markers
-                .iter()
-                .filter(|m| &m.name == name)
-                .map(|m| m.position)
-                .min(),
-        };
-        if let Some(at) = landing {
-            let x = x_of(at);
-            let y = top + STRIP_HEIGHT;
-            painter.add(egui::Shape::convex_polygon(
-                vec![
-                    egui::pos2(x, y),
-                    egui::pos2(x - 4.0, y - 5.0),
-                    egui::pos2(x + 4.0, y - 5.0),
-                ],
-                color,
-                egui::Stroke::NONE,
-            ));
-        }
-        painter.text(
-            rect.left_center() + egui::vec2(4.0, 0.0),
-            egui::Align2::LEFT_CENTER,
-            jump_summary(jump),
-            egui::FontId::proportional(8.0),
-            egui::Color32::WHITE,
-        );
-        let response = ui
-            .interact(
-                rect,
-                ui.scope_id().with(("jump", jump.id)),
-                egui::Sense::click_and_drag(),
-            )
-            .on_hover_text(format!(
-                "Jump region: {}. Click to edit it in the inspector; drag to move it or its \
-                 edges",
-                jump_summary(jump)
-            ));
-        let part_at = |x: f32| {
-            if (x - rect.left()).abs() <= EDGE_GRAB {
-                JumpPart::Start
-            } else if (x - rect.right()).abs() <= EDGE_GRAB {
-                JumpPart::End
-            } else {
-                JumpPart::Body
-            }
-        };
-        if response
-            .hover_pos()
-            .is_some_and(|p| part_at(p.x) != JumpPart::Body)
-        {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
-        }
-        if response.clicked() {
-            state.select_jump(jump.id);
-        }
-        if response.secondary_clicked()
-            && let Some(pos) = response.interact_pointer_pos()
-        {
-            state.select_jump(jump.id);
-            menu = Some((pos, MenuTarget::Jump { jump_id: jump.id }));
-        }
-        if response.drag_started_by(egui::PointerButton::Primary)
-            && state.interaction.loop_drag.is_none()
-            && let Some(origin) = ui.input(|i| i.pointer.press_origin())
-        {
-            state.select_jump(jump.id);
-            state.interaction.mark_drag = Some(MarkDrag::Jump {
-                from: jump.clone(),
-                part: part_at(origin.x),
-                sent: None,
-            });
-        }
+        menu = jump_region(state, ui, &strip, jump, &markers).or(menu);
     }
-
     for marker in &markers {
-        let x = x_of(marker.position);
-        if x < timeline_rect.min.x - 100.0 || x > timeline_rect.max.x {
-            continue;
-        }
-        let color = if selected.0 == Some(marker.id) {
-            theme.mark_selected
-        } else {
-            theme.marker
-        };
-        painter.add(egui::Shape::convex_polygon(
-            vec![
-                egui::pos2(x, top + 1.0),
-                egui::pos2(x + 7.0, top + MARKER_ROW / 2.0),
-                egui::pos2(x, top + MARKER_ROW),
-            ],
-            color,
-            egui::Stroke::NONE,
-        ));
-        let label = painter.text(
-            egui::pos2(x + 9.0, top + MARKER_ROW / 2.0),
-            egui::Align2::LEFT_CENTER,
-            &marker.name,
-            font.clone(),
-            color,
-        );
-        let rect = egui::Rect::from_min_max(
-            egui::pos2(x - 3.0, top),
-            egui::pos2(label.right().max(x + 8.0), top + MARKER_ROW),
-        );
-        let response = ui
-            .interact(
-                rect,
-                ui.scope_id().with(("marker", marker.id)),
-                egui::Sense::click_and_drag(),
-            )
-            .on_hover_text(format!(
-                "Marker \"{}\". Click to edit it in the inspector; drag to move it",
-                marker.name
-            ));
-        if response.clicked() {
-            state.select_marker(marker.id);
-        }
-        if response.secondary_clicked()
-            && let Some(pos) = response.interact_pointer_pos()
-        {
-            state.select_marker(marker.id);
-            menu = Some((
-                pos,
-                MenuTarget::Marker {
-                    marker_id: marker.id,
-                },
-            ));
-        }
-        if response.drag_started_by(egui::PointerButton::Primary)
-            && state.interaction.loop_drag.is_none()
-        {
-            state.select_marker(marker.id);
-            state.interaction.mark_drag = Some(MarkDrag::Marker {
-                id: marker.id,
-                name: marker.name.clone(),
-                from: marker.position,
-                sent: None,
-            });
-        }
+        menu = marker_flag(state, ui, &strip, marker).or(menu);
     }
     for marker in &tempo {
-        let x = x_of(marker.position);
-        if x < timeline_rect.min.x - 100.0 || x > timeline_rect.max.x {
-            continue;
-        }
-        let color = if selected.2 == Some(marker.id) {
-            theme.mark_selected
-        } else {
-            theme.ruler_text
-        };
-        let square = egui::Rect::from_min_size(
-            egui::pos2(x, top + 2.0),
-            egui::vec2(MARKER_ROW - 4.0, MARKER_ROW - 4.0),
-        );
-        painter.rect_filled(square, 1.0, color);
-        let text = tempo_text(marker);
-        let label = painter.text(
-            egui::pos2(square.right() + 2.0, top + MARKER_ROW / 2.0),
-            egui::Align2::LEFT_CENTER,
-            &text,
-            font.clone(),
-            color,
-        );
-        let rect = egui::Rect::from_min_max(
-            egui::pos2(x - 3.0, top),
-            egui::pos2(label.right(), top + MARKER_ROW),
-        );
-        let response = ui
-            .interact(
-                rect,
-                ui.scope_id().with(("tempo", marker.id)),
-                egui::Sense::click_and_drag(),
-            )
-            .on_hover_text(format!(
-                "Tempo marker: {text} from here on. Click to edit it in the inspector; drag to \
-                 move it"
-            ));
-        if response.clicked() {
-            state.select_tempo(marker.id);
-        }
-        if response.secondary_clicked()
-            && let Some(pos) = response.interact_pointer_pos()
-        {
-            state.select_tempo(marker.id);
-            menu = Some((
-                pos,
-                MenuTarget::Tempo {
-                    tempo_id: marker.id,
-                },
-            ));
-        }
-        if response.drag_started_by(egui::PointerButton::Primary)
-            && state.interaction.loop_drag.is_none()
-        {
-            state.select_tempo(marker.id);
-            state.interaction.mark_drag = Some(MarkDrag::Tempo {
-                from: marker.clone(),
-                sent: None,
-            });
-        }
+        menu = tempo_flag(state, ui, &strip, marker).or(menu);
     }
     if let Some((pos, target)) = menu {
         ContextMenu::open(state, pos, target);
     }
     follow_drag(state, engine, ui);
+}
+
+/// The strip being drawn: where, and how samples map to its x.
+struct Strip {
+    painter: egui::Painter,
+    timeline: egui::Rect,
+    top: f32,
+    offset: i64,
+    pixels_per_sample: f32,
+}
+
+impl Strip {
+    fn x_of(&self, samples: u64) -> f32 {
+        self.timeline.min.x + (samples as i64 - self.offset) as f32 * self.pixels_per_sample
+    }
+
+    /// Whether something drawn from `left` to `right` can be seen.
+    fn shows(&self, left: f32, right: f32) -> bool {
+        right >= self.timeline.min.x && left <= self.timeline.max.x
+    }
+}
+
+/// A click selects a mark, a right-click selects it and opens its menu (returned, to open
+/// once the strip is drawn), and a drag (not while a loop end is held) selects it and
+/// starts `drag`.
+fn mark_input(
+    state: &mut DawState,
+    ui: &egui::Ui,
+    response: &egui::Response,
+    select: impl Fn(&mut DawState),
+    target: MenuTarget,
+    drag: impl FnOnce() -> MarkDrag,
+) -> Option<(egui::Pos2, MenuTarget)> {
+    if response.clicked() {
+        select(state);
+    }
+    let mut menu = None;
+    if response.secondary_clicked()
+        && let Some(pos) = response.interact_pointer_pos()
+    {
+        select(state);
+        menu = Some((pos, target));
+    }
+    if response.drag_started_by(egui::PointerButton::Primary)
+        && state.interaction.loop_drag.is_none()
+        && ui.input(|i| i.pointer.press_origin()).is_some()
+    {
+        select(state);
+        state.interaction.mark_drag = Some(drag());
+    }
+    menu
+}
+
+/// A jump region along the strip's lower half, with a notch where it lands and a few words
+/// on what it does; its edges and body drag.
+fn jump_region(
+    state: &mut DawState,
+    ui: &egui::Ui,
+    strip: &Strip,
+    jump: &Jump,
+    markers: &[runtime::Marker],
+) -> Option<(egui::Pos2, MenuTarget)> {
+    let (left, right) = (strip.x_of(jump.start), strip.x_of(jump.end));
+    let rect = egui::Rect::from_min_max(
+        egui::pos2(left, strip.top + MARKER_ROW + 1.0),
+        egui::pos2(right.max(left + 2.0), strip.top + STRIP_HEIGHT - 1.0),
+    );
+    if !strip.shows(rect.min.x, rect.max.x) {
+        return None;
+    }
+    let theme = crate::ui::theme::theme();
+    let color = if state.selection.selected_jump_id == Some(jump.id) {
+        theme.mark_selected
+    } else {
+        theme.jump_region
+    };
+    strip.painter.rect_filled(rect, 2.0, color);
+    // Where it lands (as the engine finds it: the earliest marker of the name).
+    let landing = match &jump.to {
+        JumpTo::Start => Some(jump.start),
+        JumpTo::Marker(name) => markers
+            .iter()
+            .filter(|m| &m.name == name)
+            .map(|m| m.position)
+            .min(),
+    };
+    if let Some(at) = landing {
+        let (x, y) = (strip.x_of(at), strip.top + STRIP_HEIGHT);
+        let notch = vec![
+            egui::pos2(x, y),
+            egui::pos2(x - 4.0, y - 5.0),
+            egui::pos2(x + 4.0, y - 5.0),
+        ];
+        strip.painter.add(egui::Shape::convex_polygon(
+            notch,
+            color,
+            egui::Stroke::NONE,
+        ));
+    }
+    strip.painter.text(
+        rect.left_center() + egui::vec2(4.0, 0.0),
+        egui::Align2::LEFT_CENTER,
+        jump_summary(jump),
+        egui::FontId::proportional(8.0),
+        egui::Color32::WHITE,
+    );
+    let response = ui
+        .interact(
+            rect,
+            ui.scope_id().with(("jump", jump.id)),
+            egui::Sense::click_and_drag(),
+        )
+        .on_hover_text(format!(
+            "Jump region: {}. Click to edit it in the inspector; drag to move it or its edges",
+            jump_summary(jump)
+        ));
+    let part_at = |x: f32| mark_drag::jump_part(x, rect.left(), rect.right(), EDGE_GRAB);
+    if response
+        .hover_pos()
+        .is_some_and(|p| part_at(p.x) != JumpPart::Body)
+    {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+    }
+    let origin = ui.input(|i| i.pointer.press_origin());
+    mark_input(
+        state,
+        ui,
+        &response,
+        |state| state.select_jump(jump.id),
+        MenuTarget::Jump { jump_id: jump.id },
+        || MarkDrag::Jump {
+            from: jump.clone(),
+            part: origin.map_or(JumpPart::Body, |o| part_at(o.x)),
+            sent: None,
+        },
+    )
+}
+
+/// A marker's flag and name along the strip's top row; it drags.
+fn marker_flag(
+    state: &mut DawState,
+    ui: &egui::Ui,
+    strip: &Strip,
+    marker: &runtime::Marker,
+) -> Option<(egui::Pos2, MenuTarget)> {
+    let x = strip.x_of(marker.position);
+    // Its label reaches about 100 px right of it.
+    if !strip.shows(x, x + 100.0) {
+        return None;
+    }
+    let theme = crate::ui::theme::theme();
+    let color = if state.selection.selected_marker_id == Some(marker.id) {
+        theme.mark_selected
+    } else {
+        theme.marker
+    };
+    let top = strip.top;
+    let flag = vec![
+        egui::pos2(x, top + 1.0),
+        egui::pos2(x + 7.0, top + MARKER_ROW / 2.0),
+        egui::pos2(x, top + MARKER_ROW),
+    ];
+    strip
+        .painter
+        .add(egui::Shape::convex_polygon(flag, color, egui::Stroke::NONE));
+    let label = strip.painter.text(
+        egui::pos2(x + 9.0, top + MARKER_ROW / 2.0),
+        egui::Align2::LEFT_CENTER,
+        &marker.name,
+        egui::FontId::proportional(10.0),
+        color,
+    );
+    let rect = egui::Rect::from_min_max(
+        egui::pos2(x - 3.0, top),
+        egui::pos2(label.right().max(x + 8.0), top + MARKER_ROW),
+    );
+    let response = ui
+        .interact(
+            rect,
+            ui.scope_id().with(("marker", marker.id)),
+            egui::Sense::click_and_drag(),
+        )
+        .on_hover_text(format!(
+            "Marker \"{}\". Click to edit it in the inspector; drag to move it",
+            marker.name
+        ));
+    mark_input(
+        state,
+        ui,
+        &response,
+        |state| state.select_marker(marker.id),
+        MenuTarget::Marker {
+            marker_id: marker.id,
+        },
+        || MarkDrag::Marker {
+            id: marker.id,
+            name: marker.name.clone(),
+            from: marker.position,
+            sent: None,
+        },
+    )
+}
+
+/// A tempo marker's square and tempo along the strip's top row; it drags.
+fn tempo_flag(
+    state: &mut DawState,
+    ui: &egui::Ui,
+    strip: &Strip,
+    marker: &TempoMarker,
+) -> Option<(egui::Pos2, MenuTarget)> {
+    let x = strip.x_of(marker.position);
+    // Its label reaches about 100 px right of it.
+    if !strip.shows(x, x + 100.0) {
+        return None;
+    }
+    let theme = crate::ui::theme::theme();
+    let color = if state.selection.selected_tempo_id == Some(marker.id) {
+        theme.mark_selected
+    } else {
+        theme.ruler_text
+    };
+    let top = strip.top;
+    let square = egui::Rect::from_min_size(
+        egui::pos2(x, top + 2.0),
+        egui::vec2(MARKER_ROW - 4.0, MARKER_ROW - 4.0),
+    );
+    strip.painter.rect_filled(square, 1.0, color);
+    let text = tempo_text(marker);
+    let label = strip.painter.text(
+        egui::pos2(square.right() + 2.0, top + MARKER_ROW / 2.0),
+        egui::Align2::LEFT_CENTER,
+        &text,
+        egui::FontId::proportional(10.0),
+        color,
+    );
+    let rect = egui::Rect::from_min_max(
+        egui::pos2(x - 3.0, top),
+        egui::pos2(label.right(), top + MARKER_ROW),
+    );
+    let response = ui
+        .interact(
+            rect,
+            ui.scope_id().with(("tempo", marker.id)),
+            egui::Sense::click_and_drag(),
+        )
+        .on_hover_text(format!(
+            "Tempo marker: {text} from here on. Click to edit it in the inspector; drag to \
+             move it"
+        ));
+    mark_input(
+        state,
+        ui,
+        &response,
+        |state| state.select_tempo(marker.id),
+        MenuTarget::Tempo {
+            tempo_id: marker.id,
+        },
+        || MarkDrag::Tempo {
+            from: marker.clone(),
+            sent: None,
+        },
+    )
 }
 
 /// A few words on what a jump region does.

@@ -1990,7 +1990,7 @@ fn alt_dragging_a_clip_sets_its_gain() {
         button(from, true),
     ]);
     harness.run_steps(1);
-    // Up 50 px in steps, pausing longer than the undo merge window halfway.
+    // Up 50 px in steps. (That the drag is one undo step is tested in tests/handlers.rs.)
     for step in 1..=10 {
         let pos = from - egui::vec2(0.0, 5.0 * step as f32);
         harness
@@ -2003,7 +2003,6 @@ fn alt_dragging_a_clip_sets_its_gain() {
                 (gain_db(&harness) - 5.0).abs() < 0.01,
                 "follows the pointer"
             );
-            std::thread::sleep(std::time::Duration::from_millis(1100));
         }
     }
     harness.input_mut().events.extend([
@@ -3730,4 +3729,81 @@ fn an_element_grabbed_on_a_loop_edge_moves_the_edge_and_not_the_element() {
         "the edge moved"
     );
     assert_eq!(layout(&harness, 1).0, S, "the element stayed");
+}
+
+#[test]
+fn an_alt_drag_keeps_setting_the_gain_after_its_clip_scrolls_out_of_view() {
+    let mut harness = drag_app(&[]);
+    let gain_db = |harness: &Harness<'_, App>| 20.0 * element(harness, 0).clips[0].gain.log10();
+    let from = timeline_pos(&harness, 0.05, KICK_LANE);
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::ALT,
+    };
+    harness.input_mut().events.extend([
+        egui::Event::ModifiersChanged(Modifiers::ALT),
+        egui::Event::PointerMoved(from),
+        button(from, true),
+    ]);
+    harness.run_steps(1);
+    let up = |harness: &mut Harness<'_, App>, px: f32| {
+        harness
+            .input_mut()
+            .events
+            .push(egui::Event::PointerMoved(from - egui::vec2(0.0, px)));
+        harness.run_steps(1);
+    };
+    for step in 1..=5 {
+        up(&mut harness, 5.0 * step as f32);
+    }
+    // The view moves on (as when it follows the playhead): the clip is out of sight.
+    harness.state_mut().state.viewport.view_offset_samples = 10 * S as i64;
+    harness.run_steps(1);
+    up(&mut harness, 50.0);
+    harness.input_mut().events.extend([
+        button(from - egui::vec2(0.0, 50.0), false),
+        egui::Event::ModifiersChanged(Modifiers::NONE),
+    ]);
+    harness.run_steps(3);
+    assert!(
+        (gain_db(&harness) - 10.0).abs() < 0.01,
+        "{}",
+        gain_db(&harness)
+    );
+}
+
+#[test]
+fn a_follow_with_more_than_two_points_keeps_them_through_other_edits() {
+    let mut harness = harness(app());
+    let mut effect = runtime::Effect::new(runtime::EffectKind::LowPass {
+        cutoff_hz: 2000.0,
+        q: 0.707,
+    });
+    let points = vec![(0.0, 200.0), (0.5, 8000.0), (1.0, 1000.0)];
+    effect.follow.push(runtime::Follow {
+        setting: "cutoff_hz".into(),
+        parameter: "intensity".into(),
+        points: points.clone(),
+    });
+    harness
+        .state_mut()
+        .engine
+        .send(EngineMessage::SetLayerEffects {
+            bank_id: 0,
+            cue_id: 0,
+            layer_id: 0,
+            effects: vec![effect],
+        });
+    harness.state_mut().state.select_layer(0);
+    harness.run_steps(3);
+    // Switch the effect off: an edit that has nothing to do with the curve.
+    click(&mut harness, "Low-pass");
+    let effects = cue_of(&harness, 0).layers[0].effects.clone();
+    assert!(!effects[0].enabled);
+    assert_eq!(
+        effects[0].follow[0].points, points,
+        "the curve's middle point stays"
+    );
 }

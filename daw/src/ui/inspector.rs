@@ -13,8 +13,8 @@ use file_format::project::model::{
 };
 use runtime::element::{CompiledConditional, FallbackStanding, RuleStanding};
 use runtime::{
-    ClipInfo, Effect, EffectKind, ElementInfo, ElementType, LayerInfo, ParameterDef, ParameterInfo,
-    VolumeCurve,
+    ClipInfo, Effect, EffectKind, ElementInfo, ElementType, Follow, LayerInfo, ParameterDef,
+    ParameterInfo, VolumeCurve,
 };
 use runtime::{
     CmpOp as ParamOp, Enter, EnterAt, ExitAt, Jump, JumpAt, JumpTo, Leave, Marker, StingerAt,
@@ -582,8 +582,18 @@ fn cue_section(ui: &mut egui::Ui, ctx: &mut CueCtx<'_>, cue: &runtime::CueInfo) 
     }
 
     ui.separator();
-    ui.strong("As a stinger");
     let mut stinger = cue.stinger.clone();
+    if stinger_editor(ui, &mut stinger) {
+        edits.set_stinger(stinger);
+    }
+    ui.separator();
+    rules_section(ui, ctx, cue, this_cue, session_fade);
+}
+
+/// How the cue plays as a stinger: when it starts over the music, and how soon it may
+/// play again.
+fn stinger_editor(ui: &mut egui::Ui, stinger: &mut runtime::StingerSettings) -> bool {
+    ui.strong("As a stinger");
     let mut changed = false;
     let start_text = |at: &StingerAt| match at {
         StingerAt::Now => "at once",
@@ -619,11 +629,19 @@ fn cue_section(ui: &mut egui::Ui, ctx: &mut CueCtx<'_>, cue: &runtime::CueInfo) 
             "A stinger of this cue asked for sooner after the last is not played",
         );
     });
-    if changed {
-        edits.set_stinger(stinger);
-    }
+    changed
+}
 
-    ui.separator();
+/// The cue's rules for changes to particular cues: each editable and removable, and one
+/// more for a cue that has none yet.
+fn rules_section(
+    ui: &mut egui::Ui,
+    ctx: &mut CueCtx<'_>,
+    cue: &runtime::CueInfo,
+    this_cue: (u64, u64),
+    session_fade: u32,
+) {
+    let state = ctx.state;
     ui.strong("Changes to particular cues");
     let others: Vec<(u64, u64)> = all_cues(state)
         .into_iter()
@@ -631,84 +649,21 @@ fn cue_section(ui: &mut egui::Ui, ctx: &mut CueCtx<'_>, cue: &runtime::CueInfo) 
         .collect();
     let mut remove = None;
     for (index, rule) in cue.rules.iter().enumerate() {
+        let targets = cue_edits::rule_targets(&others, &cue.rules, index);
         ui.push_id(("rule", index), |ui| {
-            let mut edited = rule.clone();
-            let mut changed = false;
-            ui.horizontal(|ui| {
-                egui::ComboBox::from_label("To")
-                    .selected_text(cue_label(state, edited.to))
-                    .show_ui(ui, |ui| {
-                        for &key in &others {
-                            changed |= ui
-                                .selectable_value(&mut edited.to, key, cue_label(state, key))
-                                .changed();
-                        }
-                    });
-                if ui
-                    .add(Icon::Close.button(ui, "Remove rule").small())
-                    .on_hover_text("Remove rule")
-                    .clicked()
-                {
-                    remove = Some(index);
-                }
-            });
-            let mut own_leave = edited.leave.is_some();
-            if ui.checkbox(&mut own_leave, "Own way of leaving").changed() {
-                edited.leave = own_leave.then(|| cue.leave.clone());
-                changed = true;
+            let (edited, removed) =
+                rule_editor(ui, state, cue, rule, &targets, &others, session_fade);
+            if let Some(edited) = edited {
+                ctx.edits.set_rule(index, edited);
             }
-            if let Some(leave) = &mut edited.leave {
-                ui.indent("leave", |ui| {
-                    changed |= leave_editor(ui, leave, session_fade)
-                });
-            }
-            let target = state
-                .banks
-                .iter()
-                .find(|b| b.id == edited.to.0)
-                .and_then(|b| b.cue_infos.iter().find(|c| c.id == edited.to.1));
-            let mut own_enter = edited.enter.is_some();
-            if ui.checkbox(&mut own_enter, "Own way of entering").changed() {
-                edited.enter =
-                    own_enter.then(|| target.map(|t| t.enter.clone()).unwrap_or_default());
-                changed = true;
-            }
-            if let Some(enter) = &mut edited.enter {
-                let markers = target.map(|t| t.markers.clone()).unwrap_or_default();
-                ui.indent("enter", |ui| changed |= enter_editor(ui, enter, &markers));
-            }
-            let mut bridged = edited.bridge.is_some();
-            if ui
-                .checkbox(&mut bridged, "Through a bridge")
-                .on_hover_text("A cue played in between, from its entry to its end")
-                .changed()
-            {
-                edited.bridge = if bridged {
-                    others.iter().copied().find(|&k| k != edited.to)
-                } else {
-                    None
-                };
-                changed = true;
-            }
-            if let Some(bridge) = &mut edited.bridge {
-                egui::ComboBox::from_label("Bridge")
-                    .selected_text(cue_label(state, *bridge))
-                    .show_ui(ui, |ui| {
-                        for &key in others.iter().filter(|&&k| k != edited.to) {
-                            changed |= ui
-                                .selectable_value(bridge, key, cue_label(state, key))
-                                .changed();
-                        }
-                    });
-            }
-            if changed {
-                edits.set_rule(index, edited);
+            if removed {
+                remove = Some(index);
             }
             ui.separator();
         });
     }
     if let Some(index) = remove {
-        edits.delete_rule(index);
+        ctx.edits.delete_rule(index);
     }
     let free = others
         .iter()
@@ -720,8 +675,93 @@ fn cue_section(ui: &mut egui::Ui, ctx: &mut CueCtx<'_>, cue: &runtime::CueInfo) 
         .clicked()
         && let Some(to) = free
     {
-        edits.add_rule(to);
+        ctx.edits.add_rule(to);
     }
+}
+
+/// One rule: the cue it is for (one of `targets`), its own ways of leaving and entering if
+/// it has them, and a bridge (any of `others` but its target). Returns the rule as edited,
+/// if it changed, and whether it was removed.
+fn rule_editor(
+    ui: &mut egui::Ui,
+    state: &DawState,
+    cue: &runtime::CueInfo,
+    rule: &runtime::CueRule,
+    targets: &[(u64, u64)],
+    others: &[(u64, u64)],
+    session_fade: u32,
+) -> (Option<runtime::CueRule>, bool) {
+    let mut edited = rule.clone();
+    let mut changed = false;
+    let mut removed = false;
+    ui.horizontal(|ui| {
+        egui::ComboBox::from_label("To")
+            .selected_text(cue_label(state, edited.to))
+            .show_ui(ui, |ui| {
+                for &key in targets {
+                    changed |= ui
+                        .selectable_value(&mut edited.to, key, cue_label(state, key))
+                        .changed();
+                }
+            });
+        removed = ui
+            .add(Icon::Close.button(ui, "Remove rule").small())
+            .on_hover_text("Remove rule")
+            .clicked();
+    });
+    // A bridge is a cue in between: never the target itself.
+    if edited.bridge == Some(edited.to) {
+        edited.bridge = others.iter().copied().find(|&k| k != edited.to);
+    }
+    let mut own_leave = edited.leave.is_some();
+    if ui.checkbox(&mut own_leave, "Own way of leaving").changed() {
+        edited.leave = own_leave.then(|| cue.leave.clone());
+        changed = true;
+    }
+    if let Some(leave) = &mut edited.leave {
+        ui.indent("leave", |ui| {
+            changed |= leave_editor(ui, leave, session_fade)
+        });
+    }
+    let target = state
+        .banks
+        .iter()
+        .find(|b| b.id == edited.to.0)
+        .and_then(|b| b.cue_infos.iter().find(|c| c.id == edited.to.1));
+    let mut own_enter = edited.enter.is_some();
+    if ui.checkbox(&mut own_enter, "Own way of entering").changed() {
+        edited.enter = own_enter.then(|| target.map(|t| t.enter.clone()).unwrap_or_default());
+        changed = true;
+    }
+    if let Some(enter) = &mut edited.enter {
+        let markers = target.map(|t| t.markers.clone()).unwrap_or_default();
+        ui.indent("enter", |ui| changed |= enter_editor(ui, enter, &markers));
+    }
+    let mut bridged = edited.bridge.is_some();
+    if ui
+        .checkbox(&mut bridged, "Through a bridge")
+        .on_hover_text("A cue played in between, from its entry to its end")
+        .changed()
+    {
+        edited.bridge = if bridged {
+            others.iter().copied().find(|&k| k != edited.to)
+        } else {
+            None
+        };
+        changed = true;
+    }
+    if let Some(bridge) = &mut edited.bridge {
+        egui::ComboBox::from_label("Bridge")
+            .selected_text(cue_label(state, *bridge))
+            .show_ui(ui, |ui| {
+                for &key in others.iter().filter(|&&k| k != edited.to) {
+                    changed |= ui
+                        .selectable_value(bridge, key, cue_label(state, key))
+                        .changed();
+                }
+            });
+    }
+    (changed.then_some(edited), removed)
 }
 
 /// A track's settings: whether its volume follows a parameter, and along what curve.
@@ -765,135 +805,26 @@ fn effects_section(ui: &mut egui::Ui, ctx: &mut CueCtx<'_>, layer: &LayerInfo) {
     let state = ctx.state;
     ui.strong("Effects");
     let mut effects = layer.effects.clone();
-    let mut changed = false;
-    // A drag on a field continues one undo step.
-    let mut continues = false;
-    let mut action: Option<(usize, i32)> = None;
+    let mut edited = Edited::default();
+    let mut order: Option<(usize, EffectOrder)> = None;
     let count = effects.len();
     for (i, effect) in effects.iter_mut().enumerate() {
         ui.push_id(("effect", i), |ui| {
-            ui.horizontal(|ui| {
-                changed |= ui
-                    .checkbox(&mut effect.enabled, effect.kind.name())
-                    .on_hover_text("Unticked, the sound passes through unchanged")
-                    .changed();
-                if ui
-                    .add_enabled(i > 0, Icon::ArrowUp.button(ui, "Move effect up").small())
-                    .clicked()
-                {
-                    action = Some((i, -1));
-                }
-                if ui
-                    .add_enabled(
-                        i + 1 < count,
-                        Icon::ArrowDown.button(ui, "Move effect down").small(),
-                    )
-                    .clicked()
-                {
-                    action = Some((i, 1));
-                }
-                if ui
-                    .add(Icon::Delete.button(ui, "Remove effect").small())
-                    .clicked()
-                {
-                    action = Some((i, 0));
-                }
-            });
-            let names = effect.kind.setting_names();
-            let mut values = effect.kind.values();
-            let mut values_changed = false;
-            for (k, &(label, unit, lo, hi, log)) in setting_ranges(&effect.kind).iter().enumerate()
-            {
-                let setting = names[k];
-                let mut follow_at = effect.follow.iter().position(|f| f.setting == setting);
-                ui.horizontal(|ui| {
-                    let name = ui.label(label);
-                    let response = ui
-                        .add_enabled(
-                            follow_at.is_none(),
-                            egui::Slider::new(&mut values[k], lo..=hi)
-                                .logarithmic(log)
-                                .suffix(unit),
-                        )
-                        .labelled_by(name.id);
-                    if response.changed() {
-                        values_changed = true;
-                        continues |= response.dragged() && !response.drag_started();
-                    }
-                    let mut follows = follow_at.is_some();
-                    if ui
-                        .checkbox(&mut follows, "follows")
-                        .on_hover_text("Set this from a parameter instead")
-                        .changed()
-                    {
-                        if follows {
-                            effect
-                                .follow
-                                .push(cue_edits::new_follow(state, setting, values[k]));
-                            follow_at = Some(effect.follow.len() - 1);
-                        } else if let Some(at) = follow_at {
-                            effect.follow.remove(at);
-                            follow_at = None;
-                        }
-                        changed = true;
-                    }
-                });
-                let Some(at) = follow_at else {
-                    continue;
-                };
-                let follow = &mut effect.follow[at];
-                ui.indent(("follow", k), |ui| {
-                    ui.horizontal(|ui| {
-                        let label = ui.label("Parameter");
-                        changed |= ui
-                            .add(
-                                egui::TextEdit::singleline(&mut follow.parameter)
-                                    .desired_width(110.0),
-                            )
-                            .labelled_by(label.id)
-                            .changed();
-                    });
-                    let (p_lo, p_hi) = cue_edits::parameter_range(state, &follow.parameter);
-                    if follow.points.len() != 2 {
-                        let v = follow.value(p_lo).unwrap_or(values[k]);
-                        follow.points = vec![(p_lo, v), (p_hi, v)];
-                    }
-                    for (point, end) in follow.points.iter_mut().zip(["At min", "At max"]) {
-                        ui.horizontal(|ui| {
-                            let label = ui.label(format!("{end} ({:.2})", point.0));
-                            let response = ui
-                                .add(
-                                    egui::Slider::new(&mut point.1, lo..=hi)
-                                        .logarithmic(log)
-                                        .suffix(unit),
-                                )
-                                .labelled_by(label.id);
-                            if response.changed() {
-                                changed = true;
-                                continues |= response.dragged() && !response.drag_started();
-                            }
-                        });
-                    }
-                });
+            if let Some(change) = effect_header(ui, effect, i, count, &mut edited) {
+                order = Some((i, change));
             }
-            if values_changed {
-                effect.kind = effect.kind.with_values(values);
-                changed = true;
-            }
+            effect_settings(ui, state, effect, &mut edited);
         });
     }
-    match action {
-        Some((i, 0)) => {
+    match order {
+        Some((i, EffectOrder::Remove)) => {
             effects.remove(i);
-            changed = true;
         }
-        Some((i, step)) => {
-            let j = (i as i32 + step) as usize;
-            effects.swap(i, j);
-            changed = true;
-        }
+        Some((i, EffectOrder::Up)) => effects.swap(i, i - 1),
+        Some((i, EffectOrder::Down)) => effects.swap(i, i + 1),
         None => {}
     }
+    edited.changed |= order.is_some();
     let mut added = None;
     egui::ComboBox::new(("add_effect", layer.id), "Add effect")
         .selected_text("Choose")
@@ -906,10 +837,161 @@ fn effects_section(ui: &mut egui::Ui, ctx: &mut CueCtx<'_>, layer: &LayerInfo) {
         });
     if let Some(kind) = added {
         effects.push(Effect::new(kind));
-        changed = true;
+        edited.changed = true;
     }
-    if changed {
-        ctx.edits.set_effects(layer.id, effects, continues);
+    if edited.changed {
+        ctx.edits.set_effects(layer.id, effects, edited.continues);
+    }
+}
+
+/// Whether a section's fields changed this frame, and whether by a drag already under way
+/// (which continues the undo step the drag began).
+#[derive(Default)]
+struct Edited {
+    changed: bool,
+    continues: bool,
+}
+
+impl Edited {
+    /// Take in a field's response.
+    fn field(&mut self, response: &egui::Response) {
+        if response.changed() {
+            self.changed = true;
+            self.continues |= response.dragged() && !response.drag_started();
+        }
+    }
+}
+
+/// A change to the order of a track's effects.
+enum EffectOrder {
+    Up,
+    Down,
+    Remove,
+}
+
+/// An effect's first row: switched on or off, moved up or down, removed.
+fn effect_header(
+    ui: &mut egui::Ui,
+    effect: &mut Effect,
+    i: usize,
+    count: usize,
+    edited: &mut Edited,
+) -> Option<EffectOrder> {
+    let mut order = None;
+    ui.horizontal(|ui| {
+        edited.changed |= ui
+            .checkbox(&mut effect.enabled, effect.kind.name())
+            .on_hover_text("Unticked, the sound passes through unchanged")
+            .changed();
+        let up = Icon::ArrowUp.button(ui, "Move effect up").small();
+        if ui.add_enabled(i > 0, up).clicked() {
+            order = Some(EffectOrder::Up);
+        }
+        let down = Icon::ArrowDown.button(ui, "Move effect down").small();
+        if ui.add_enabled(i + 1 < count, down).clicked() {
+            order = Some(EffectOrder::Down);
+        }
+        if ui
+            .add(Icon::Delete.button(ui, "Remove effect").small())
+            .clicked()
+        {
+            order = Some(EffectOrder::Remove);
+        }
+    });
+    order
+}
+
+/// An effect's settings, each a slider or, ticked to follow a parameter, the parameter
+/// and the values at its range's ends.
+fn effect_settings(ui: &mut egui::Ui, state: &DawState, effect: &mut Effect, edited: &mut Edited) {
+    let names = effect.kind.setting_names();
+    let mut values = effect.kind.values();
+    let mut values_changed = false;
+    for (k, &(label, unit, lo, hi, log)) in setting_ranges(&effect.kind).iter().enumerate() {
+        let setting = names[k];
+        let mut follow_at = effect.follow.iter().position(|f| f.setting == setting);
+        ui.horizontal(|ui| {
+            let name = ui.label(label);
+            let slider = egui::Slider::new(&mut values[k], lo..=hi)
+                .logarithmic(log)
+                .suffix(unit);
+            let response = ui
+                .add_enabled(follow_at.is_none(), slider)
+                .labelled_by(name.id);
+            values_changed |= response.changed();
+            edited.field(&response);
+            let mut follows = follow_at.is_some();
+            if ui
+                .checkbox(&mut follows, "follows")
+                .on_hover_text("Set this from a parameter instead")
+                .changed()
+            {
+                if follows {
+                    let follow = cue_edits::new_follow(state, setting, values[k]);
+                    effect.follow.push(follow);
+                    follow_at = Some(effect.follow.len() - 1);
+                } else if let Some(at) = follow_at.take() {
+                    effect.follow.remove(at);
+                }
+                edited.changed = true;
+            }
+        });
+        if let Some(at) = follow_at {
+            let range = (lo, hi, log, unit);
+            ui.indent(("follow", k), |ui| {
+                follow_editor(ui, state, &mut effect.follow[at], values[k], range, edited)
+            });
+        }
+    }
+    if values_changed {
+        effect.kind = effect.kind.with_values(values);
+    }
+}
+
+/// A setting following a parameter: which parameter, and the setting's values at the
+/// lowest and highest points of the curve (any points between are kept as they are).
+/// `range` is the setting's (low, high, logarithmic, unit).
+fn follow_editor(
+    ui: &mut egui::Ui,
+    state: &DawState,
+    follow: &mut Follow,
+    value: f32,
+    (lo, hi, log, unit): (f32, f32, bool, &str),
+    edited: &mut Edited,
+) {
+    ui.horizontal(|ui| {
+        let label = ui.label("Parameter");
+        let field = egui::TextEdit::singleline(&mut follow.parameter).desired_width(110.0);
+        edited.changed |= ui.add(field).labelled_by(label.id).changed();
+    });
+    if follow.points.len() < 2 {
+        // Too few points to have two ends: the setting held across the parameter's range.
+        let (p_lo, p_hi) = cue_edits::parameter_range(state, &follow.parameter);
+        let v = follow.value(p_lo).unwrap_or(value);
+        follow.points = vec![(p_lo, v), (p_hi, v)];
+    }
+    let by_x = |i: &usize| follow.points[*i].0;
+    let ends = (0..follow.points.len()).collect::<Vec<_>>();
+    let low = ends
+        .iter()
+        .copied()
+        .min_by(|a, b| by_x(a).total_cmp(&by_x(b)));
+    let high = ends
+        .iter()
+        .copied()
+        .max_by(|a, b| by_x(a).total_cmp(&by_x(b)));
+    for (index, end) in [(low, "At min"), (high, "At max")] {
+        let Some(point) = index.map(|i| &mut follow.points[i]) else {
+            continue;
+        };
+        ui.horizontal(|ui| {
+            let label = ui.label(format!("{end} ({:.2})", point.0));
+            let slider = egui::Slider::new(&mut point.1, lo..=hi)
+                .logarithmic(log)
+                .suffix(unit);
+            let response = ui.add(slider).labelled_by(label.id);
+            edited.field(&response);
+        });
     }
 }
 

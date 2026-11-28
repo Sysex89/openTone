@@ -48,6 +48,20 @@ pub enum JumpPart {
     Body,
 }
 
+/// The part of a jump region drawn from `left` to `right` (window x) that a press at `x`
+/// takes: an edge within `grab` of it, the nearer, and the end on a tie, so a region
+/// squeezed to nothing can be pulled out again; else its body.
+pub fn jump_part(x: f32, left: f32, right: f32, grab: f32) -> JumpPart {
+    let (to_start, to_end) = ((x - left).abs(), (x - right).abs());
+    if to_end <= grab && to_end <= to_start {
+        JumpPart::End
+    } else if to_start <= grab {
+        JumpPart::Start
+    } else {
+        JumpPart::Body
+    }
+}
+
 /// Whether the drag has sent an edit yet: later ones join its undo step.
 fn drag_sent(drag: &MarkDrag) -> bool {
     match drag {
@@ -142,4 +156,20 @@ pub fn send(state: &mut DawState, engine: &mut AudioEngineHandle, delta: i64) {
         engine.continue_undo_step();
     }
     engine.send(message);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_press_takes_the_nearer_edge_and_a_squeezed_region_its_end() {
+        assert_eq!(jump_part(101.0, 100.0, 200.0, 5.0), JumpPart::Start);
+        assert_eq!(jump_part(198.0, 100.0, 200.0, 5.0), JumpPart::End);
+        assert_eq!(jump_part(150.0, 100.0, 200.0, 5.0), JumpPart::Body);
+        // A region of one sample, drawn 2 px wide: pulled from anywhere on it, its end comes.
+        assert_eq!(jump_part(100.0, 100.0, 102.0, 5.0), JumpPart::Start);
+        assert_eq!(jump_part(101.0, 100.0, 102.0, 5.0), JumpPart::End);
+        assert_eq!(jump_part(100.0, 100.0, 100.0, 5.0), JumpPart::End);
+    }
 }

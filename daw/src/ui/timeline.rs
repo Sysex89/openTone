@@ -209,8 +209,7 @@ impl Timeline {
             let new_playhead_samples = state.viewport.view_offset_samples
                 + pixels_to_samples(x_in_widget, state.viewport.zoom, state.sample_rate);
             if new_playhead_samples >= 0 {
-                state.playhead_position = new_playhead_samples as u64;
-                engine_handle.send(runtime::EngineMessage::Seek(state.playhead_position));
+                commands::move_playhead(state, engine_handle, new_playhead_samples as u64);
             }
         }
 
@@ -856,25 +855,6 @@ impl Timeline {
         }
     }
 
-    /// Send the gain an Alt+drag has reached, if it changed. Every change after the first
-    /// joins the first's undo step, so the whole drag undoes at once.
-    fn send_gain_drag(state: &mut DawState, engine: &mut AudioEngineHandle) {
-        let Some(drag) = &mut state.interaction.gain_drag else {
-            return;
-        };
-        if drag.sent_db == Some(drag.db) || (drag.sent_db.is_none() && drag.db == drag.start_db) {
-            return;
-        }
-        if drag.sent_db.is_some() {
-            engine.continue_undo_step();
-        }
-        engine.send(runtime::EngineMessage::SetClipGain {
-            clip_id: drag.clip_id,
-            gain_db: drag.db,
-        });
-        drag.sent_db = Some(drag.db);
-    }
-
     /// The clip's audio as one vertical min/max line per pixel column, scaled by its gain
     /// (or, normalised, to the peak of the part it plays), once its overview has been
     /// computed. A silenced clip draws its centre line either way.
@@ -945,7 +925,7 @@ impl Timeline {
         if let Some(pointer_pos) = interact_pos {
             Self::draw_drag_preview(state, ui, pointer_pos, timeline_rect);
 
-            Self::send_gain_drag(state, engine_handle);
+            clip_edit::send_gain_drag(state, engine_handle);
             if let Some(drag) = &mut state.interaction.clip_edit {
                 if let Some(origin) = ui.input(|i| i.pointer.press_origin()) {
                     let pixels = pointer_pos.x - origin.x;
@@ -1347,10 +1327,7 @@ impl Timeline {
                 }
             }
             if changed {
-                engine_handle.send(runtime::EngineMessage::SetLoopRange {
-                    start: state.loop_start,
-                    end: state.loop_end,
-                });
+                commands::send_loop_range(state, engine_handle);
             }
         }
     }

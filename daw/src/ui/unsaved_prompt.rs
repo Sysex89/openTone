@@ -1,7 +1,7 @@
 //! "Save changes?" before an action that would throw away unsaved edits: starting a new
 //! project, loading another one, or closing the window.
 
-use crate::{AudioEngineHandle, state::DawState, ui::status_panel};
+use crate::{AudioEngineHandle, state::DawState};
 use eframe::egui;
 
 /// An action that replaces or ends the session, so asks first if there are unsaved edits.
@@ -107,7 +107,7 @@ pub fn show(state: &mut DawState, engine: &mut AudioEngineHandle, ctx: &egui::Co
     state.unsaved_prompt = None;
     match answer {
         Answer::Save => {
-            status_panel::save_project(state, engine, false);
+            crate::handlers::project::save_project(state, engine, false);
             // A cancelled file dialog or a failed write leaves the edits unsaved: stop here
             // (a failure is reported in the status bar).
             if !is_modified(state, engine) {
@@ -132,10 +132,13 @@ fn perform(
     action: GuardedAction,
 ) {
     match action {
-        GuardedAction::NewProject => status_panel::new_project(state, engine),
-        GuardedAction::LoadProject => status_panel::pick_and_load_project(state, engine),
+        GuardedAction::NewProject => crate::handlers::project::new_project(state, engine),
+        GuardedAction::LoadProject => {
+            crate::handlers::project::pick_and_load_project(state, engine)
+        }
         GuardedAction::LoadPath(path) => {
-            if let Err(e) = status_panel::start_project_load(state, engine, path, false) {
+            if let Err(e) = crate::handlers::project::start_project_load(state, engine, path, false)
+            {
                 state.status_message = Some(format!("Load failed: {e}"));
             }
         }

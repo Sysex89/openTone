@@ -215,7 +215,7 @@ pub struct SelectionState {
     /// A tempo marker of the current cue, picked on the ruler.
     pub selected_tempo_id: Option<u64>,
     /// Select the marker or jump region added next, once the engine reports it.
-    pub select_new_mark: Option<crate::ui::timeline_marks::MarkKind>,
+    pub select_new_mark: Option<crate::handlers::mark_drag::MarkKind>,
 }
 
 /// User interaction state
@@ -230,7 +230,7 @@ pub struct InteractionState {
     /// A clip's edge (trim) or fade handle being dragged.
     pub clip_edit: Option<crate::handlers::clip_edit::ClipEditDrag>,
     /// A marker or jump region being dragged on the ruler.
-    pub mark_drag: Option<crate::ui::timeline_marks::MarkDrag>,
+    pub mark_drag: Option<crate::handlers::mark_drag::MarkDrag>,
 }
 
 /// Alt+drag on a clip, setting its gain.
@@ -715,22 +715,20 @@ mod tests {
     #[test]
     fn a_new_session_leaves_no_drag_or_dialog_behind() {
         let mut state = DawState::new(48_000);
-        state.interaction.mark_drag = Some(crate::ui::timeline_marks::MarkDrag::Marker {
+        state.interaction.mark_drag = Some(crate::handlers::mark_drag::MarkDrag::Marker {
             id: 0,
             name: "m".into(),
             from: 0,
             sent: None,
         });
-        state.selection.select_new_mark = Some(crate::ui::timeline_marks::MarkKind::Marker);
+        state.selection.select_new_mark = Some(crate::handlers::mark_drag::MarkKind::Marker);
         state.bank_browser_state.show_rename_bank_dialog = Some(0);
         state.bank_browser_state.show_rename_cue_dialog = Some((0, 0));
-        state.bank_browser_state.show_delete_bank_dialog = Some(0);
         state.reset_for_new_session();
         assert!(state.interaction.mark_drag.is_none());
         assert!(state.selection.select_new_mark.is_none());
         let dialogs = &state.bank_browser_state;
         assert!(dialogs.show_rename_bank_dialog.is_none());
         assert!(dialogs.show_rename_cue_dialog.is_none());
-        assert!(dialogs.show_delete_bank_dialog.is_none());
     }
 }

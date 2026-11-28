@@ -3,8 +3,9 @@
 //! marker's line drawn down through the lanes.
 
 use eframe::egui;
-use runtime::{AudioEngineHandle, EngineMessage, Jump, JumpTo, TempoMarker};
+use runtime::{AudioEngineHandle, Jump, JumpTo, TempoMarker};
 
+use crate::handlers::mark_drag::{self, JumpPart, MarkDrag};
 use crate::state::{DawState, MenuTarget};
 use crate::ui::context_menu::ContextMenu;
 use crate::utils::coordinates::pixels_to_samples;
@@ -16,54 +17,11 @@ const MARKER_ROW: f32 = 11.0;
 /// How near a jump region's edge the pointer must be to resize it, in pixels.
 const EDGE_GRAB: f32 = 5.0;
 
-/// Which kind of thing on the strip.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MarkKind {
-    Marker,
-    Jump,
-    Tempo,
-}
-
 /// What a tempo marker shows: its tempo and metre.
 pub fn tempo_text(tempo: &TempoMarker) -> String {
     let bpm = format!("{:.3}", tempo.bpm);
     let bpm = bpm.trim_end_matches('0').trim_end_matches('.');
     format!("{bpm} {}/{}", tempo.beats_per_bar, tempo.beat_unit)
-}
-
-/// A marker or jump region being dragged.
-#[derive(Debug, Clone)]
-pub enum MarkDrag {
-    Marker {
-        id: u64,
-        name: String,
-        /// Its position when the drag began.
-        from: u64,
-        /// The position last sent, if any yet.
-        sent: Option<u64>,
-    },
-    Tempo {
-        /// The tempo marker when the drag began.
-        from: TempoMarker,
-        /// The position last sent, if any yet.
-        sent: Option<u64>,
-    },
-    Jump {
-        /// The region when the drag began.
-        from: Jump,
-        part: JumpPart,
-        /// The `(start, end)` last sent, if any yet.
-        sent: Option<(u64, u64)>,
-    },
-}
-
-/// The part of a jump region a drag takes hold of.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum JumpPart {
-    Start,
-    End,
-    /// The whole region moves.
-    Body,
 }
 
 /// Draw the strip along the top of `timeline_rect` and handle clicks and drags on it.
@@ -352,100 +310,13 @@ fn follow_drag(state: &mut DawState, engine: &mut AudioEngineHandle, ui: &egui::
         state.interaction.mark_drag = None;
         return;
     }
-    let (Some(bank_id), Some(cue_id)) = (state.current_bank_id, state.current_cue_id) else {
-        return;
-    };
     let (Some(origin), Some(now)) =
         ui.input(|i| (i.pointer.press_origin(), i.pointer.interact_pos()))
     else {
         return;
     };
     let delta = pixels_to_samples(now.x - origin.x, state.viewport.zoom, state.sample_rate);
-    let snapper = state.snapper();
-    let snap = |pos: i64| snapper.snap(pos).max(0) as u64;
-    let Some(drag) = &mut state.interaction.mark_drag else {
-        return;
-    };
-    let message = match drag {
-        MarkDrag::Marker {
-            id,
-            name,
-            from,
-            sent,
-        } => {
-            let position = snap(*from as i64 + delta);
-            if *sent == Some(position) || (sent.is_none() && position == *from) {
-                return;
-            }
-            if sent.is_some() {
-                engine.continue_undo_step();
-            }
-            *sent = Some(position);
-            EngineMessage::SetMarker {
-                bank_id,
-                cue_id,
-                marker_id: *id,
-                name: name.clone(),
-                position,
-            }
-        }
-        MarkDrag::Tempo { from, sent } => {
-            let position = snap(from.position as i64 + delta);
-            if *sent == Some(position) || (sent.is_none() && position == from.position) {
-                return;
-            }
-            if sent.is_some() {
-                engine.continue_undo_step();
-            }
-            *sent = Some(position);
-            EngineMessage::SetTempoMarker {
-                bank_id,
-                cue_id,
-                tempo: TempoMarker {
-                    position,
-                    ..from.clone()
-                },
-            }
-        }
-        MarkDrag::Jump { from, part, sent } => {
-            let (start, end) = match part {
-                JumpPart::Start => (
-                    snap(from.start as i64 + delta).min(from.end.saturating_sub(1)),
-                    from.end,
-                ),
-                JumpPart::End => (
-                    from.start,
-                    snap(from.end as i64 + delta).max(from.start.saturating_add(1)),
-                ),
-                JumpPart::Body => {
-                    let start = snap(from.start as i64 + delta);
-                    (
-                        start,
-                        start.saturating_add(from.end.saturating_sub(from.start)),
-                    )
-                }
-            };
-            if *sent == Some((start, end))
-                || (sent.is_none() && (start, end) == (from.start, from.end))
-            {
-                return;
-            }
-            if sent.is_some() {
-                engine.continue_undo_step();
-            }
-            *sent = Some((start, end));
-            EngineMessage::SetJump {
-                bank_id,
-                cue_id,
-                jump: Jump {
-                    start,
-                    end,
-                    ..from.clone()
-                },
-            }
-        }
-    };
-    engine.send(message);
+    mark_drag::send(state, engine, delta);
 }
 
 /// Each marker's line, from the ruler down through the lanes.

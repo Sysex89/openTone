@@ -1,18 +1,14 @@
+use crate::handlers::banks;
 use crate::ui::icons::Icon;
 use crate::{AudioEngineHandle, state::DawState};
 use eframe::egui;
 use runtime::{BankId, CueId, LoadPriority};
 
+/// The bank list's rename dialogs: which is open, and the name being typed.
 #[derive(Default, Debug)]
 pub struct BankBrowserState {
-    pub show_create_bank_dialog: bool,
-    pub show_create_cue_dialog: Option<BankId>,
-    pub show_delete_bank_dialog: Option<BankId>,
-    pub show_delete_cue_dialog: Option<(BankId, CueId)>,
     pub show_rename_bank_dialog: Option<BankId>,
     pub show_rename_cue_dialog: Option<(BankId, CueId)>,
-    pub new_bank_name: String,
-    pub new_cue_name: String,
     pub rename_bank_name: String,
     pub rename_cue_name: String,
 }
@@ -48,7 +44,7 @@ impl BankBrowser {
                                  cue (0 cuts at once)",
                             );
                         if response.changed() {
-                            engine.send(runtime::EngineMessage::SetFadeTime { ms: fade_ms });
+                            crate::handlers::session::set_fade_time(engine, fade_ms);
                         }
                     });
                     let duck = session.global_settings.duck;
@@ -63,11 +59,7 @@ impl BankBrowser {
                         .add(Icon::NewFolder.button_with_text(ui, "New Bank"))
                         .clicked()
                     {
-                        // Add state for dialog management to DawState later
-                        engine.send(runtime::EngineMessage::CreateBank {
-                            name: format!("Bank {}", state.banks.len() + 1),
-                            load_priority: LoadPriority::Essential,
-                        });
+                        banks::create_bank(state, engine);
                     }
 
                     ui.separator();
@@ -77,7 +69,7 @@ impl BankBrowser {
                         .on_hover_text("Add the bank from a bank file (or all banks of a project)")
                         .clicked()
                     {
-                        crate::ui::status_panel::import_bank(state, engine);
+                        crate::handlers::project::import_bank(state, engine);
                     }
 
                     if ui
@@ -93,8 +85,8 @@ impl BankBrowser {
                 });
                 ui.separator();
 
-                // Bank list
-                let mut selection_changed = false;
+                // Bank list. A bank or cue clicked is shown once the list is drawn.
+                let mut show: Option<(BankId, Option<CueId>)> = None;
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     for bank in &state.banks {
                         let is_current = state.current_bank_id == Some(bank.id);
@@ -128,28 +120,14 @@ impl BankBrowser {
 
                             let bank_response = ui.selectable_label(is_current, bank_text);
                             if bank_response.clicked() && !is_current {
-                                state.current_bank_id = Some(bank.id);
-                                // Select first cue if available, and tell the engine so playback
-                                // and edits target the cue the UI shows.
-                                state.current_cue_id = bank.cue_infos.first().map(|c| c.id);
-                                if let Some(cue_id) = state.current_cue_id {
-                                    engine.send(runtime::EngineMessage::SelectCue {
-                                        bank_id: bank.id,
-                                        cue_id,
-                                    });
-                                } else {
-                                    engine.send(runtime::EngineMessage::ClearActiveCue);
-                                }
-                                selection_changed = true;
+                                // Its first cue, if it has any.
+                                show = Some((bank.id, bank.cue_infos.first().map(|c| c.id)));
                             }
 
                             // Right-click context menu for bank
                             bank_response.context_menu(|ui| {
                                 if ui.add(Icon::Add.button_with_text(ui, "New Cue")).clicked() {
-                                    engine.send(runtime::EngineMessage::CreateCue {
-                                        bank_id: bank.id,
-                                        name: format!("Cue {}", bank.cue_infos.len() + 1),
-                                    });
+                                    banks::create_cue(engine, bank);
                                     ui.close();
                                 }
                                 ui.separator();
@@ -173,7 +151,7 @@ impl BankBrowser {
                                     .add(Icon::Delete.button_with_text(ui, "Delete Bank"))
                                     .clicked()
                                 {
-                                    engine.send(runtime::EngineMessage::DeleteBank(bank.id));
+                                    banks::delete_bank(engine, bank.id);
                                     ui.close();
                                 }
                             });
@@ -187,7 +165,7 @@ impl BankBrowser {
                                         .on_hover_text("Delete bank")
                                         .clicked()
                                     {
-                                        engine.send(runtime::EngineMessage::DeleteBank(bank.id));
+                                        banks::delete_bank(engine, bank.id);
                                     }
 
                                     // Load/Unload button. The bank being edited needs its
@@ -211,12 +189,7 @@ impl BankBrowser {
                                         .on_disabled_hover_text(hover)
                                         .clicked()
                                     {
-                                        let message = if is_loaded {
-                                            runtime::EngineMessage::UnloadBank(bank.id)
-                                        } else {
-                                            runtime::EngineMessage::LoadBank(bank.id)
-                                        };
-                                        engine.send(message);
+                                        banks::toggle_loaded(engine, bank);
                                     }
                                 },
                             );
@@ -241,12 +214,7 @@ impl BankBrowser {
                                         let cue_response =
                                             ui.selectable_label(is_current_cue, cue_text);
                                         if cue_response.clicked() && !is_current_cue {
-                                            state.current_cue_id = Some(cue.id);
-                                            selection_changed = true;
-                                            engine.send(runtime::EngineMessage::SelectCue {
-                                                bank_id: bank.id,
-                                                cue_id: cue.id,
-                                            });
+                                            show = Some((bank.id, Some(cue.id)));
                                         }
 
                                         // Right-click context menu for cue
@@ -321,10 +289,7 @@ impl BankBrowser {
                                                 )
                                                 .clicked()
                                             {
-                                                engine.send(runtime::EngineMessage::DuplicateCue {
-                                                    bank_id: bank.id,
-                                                    cue_id: cue.id,
-                                                });
+                                                banks::duplicate_cue(engine, bank.id, cue.id);
                                                 ui.close();
                                             }
                                             if ui
@@ -333,10 +298,7 @@ impl BankBrowser {
                                                 )
                                                 .clicked()
                                             {
-                                                engine.send(runtime::EngineMessage::DeleteCue {
-                                                    bank_id: bank.id,
-                                                    cue_id: cue.id,
-                                                });
+                                                banks::delete_cue(engine, bank.id, cue.id);
                                                 ui.close();
                                             }
                                         });
@@ -354,12 +316,7 @@ impl BankBrowser {
                                                     .on_hover_text("Delete cue")
                                                     .clicked()
                                                 {
-                                                    engine.send(
-                                                        runtime::EngineMessage::DeleteCue {
-                                                            bank_id: bank.id,
-                                                            cue_id: cue.id,
-                                                        },
-                                                    );
+                                                    banks::delete_cue(engine, bank.id, cue.id);
                                                 }
                                             },
                                         );
@@ -379,10 +336,7 @@ impl BankBrowser {
 
                                 // Add cue button
                                 if ui.add(Icon::Add.button_with_text(ui, "New Cue")).clicked() {
-                                    engine.send(runtime::EngineMessage::CreateCue {
-                                        bank_id: bank.id,
-                                        name: format!("Cue {}", bank.cue_infos.len() + 1),
-                                    });
+                                    banks::create_cue(engine, bank);
                                 }
                             });
                         }
@@ -407,10 +361,7 @@ impl BankBrowser {
                                      editor loads every bank.",
                                 );
                             if priority != bank.load_priority {
-                                engine.send(runtime::EngineMessage::SetBankLoadPriority {
-                                    bank_id: bank.id,
-                                    load_priority: priority,
-                                });
+                                banks::set_load_priority(engine, bank.id, priority);
                             }
                             ui.small(if is_loaded {
                                 format!(
@@ -425,12 +376,11 @@ impl BankBrowser {
                         ui.separator();
                     }
                 });
-                if selection_changed {
-                    state.clear_selection();
-                    state.sync_loop_from_current_cue();
+                if let Some((bank_id, cue_id)) = show {
+                    banks::show_cue(state, engine, bank_id, cue_id);
                 }
                 if let Some(bank_id) = export_bank {
-                    crate::ui::status_panel::export_bank(state, bank_id);
+                    crate::handlers::project::export_bank(state, bank_id);
                 }
 
                 // Status info at bottom
@@ -447,35 +397,15 @@ impl BankBrowser {
         // Handle rename dialog
         if let Some(bank_id) = state.bank_browser_state.show_rename_bank_dialog {
             let mut open = true;
+            let mut done = false;
             egui::Window::new("Rename Bank")
                 .open(&mut open)
                 .show(ctx, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label("Name:");
-                        ui.text_edit_singleline(&mut state.bank_browser_state.rename_bank_name);
-                    });
-
-                    ui.horizontal(|ui| {
-                        let name = state.bank_browser_state.rename_bank_name.trim().to_string();
-                        if ui
-                            .add_enabled(!name.is_empty(), egui::Button::new("Rename"))
-                            .clicked()
-                        {
-                            engine.send(runtime::EngineMessage::RenameBank {
-                                bank_id,
-                                new_name: name,
-                            });
-                            state.bank_browser_state.show_rename_bank_dialog = None;
-                            state.bank_browser_state.rename_bank_name.clear();
-                        }
-                        if ui.button("Cancel").clicked() {
-                            state.bank_browser_state.show_rename_bank_dialog = None;
-                            state.bank_browser_state.rename_bank_name.clear();
-                        }
-                    });
+                    let name = &mut state.bank_browser_state.rename_bank_name;
+                    let (confirmed, cancelled) = rename_fields(ui, name);
+                    done = cancelled || (confirmed && banks::rename_bank(engine, bank_id, name));
                 });
-
-            if !open {
+            if done || !open {
                 state.bank_browser_state.show_rename_bank_dialog = None;
                 state.bank_browser_state.rename_bank_name.clear();
             }
@@ -488,27 +418,10 @@ impl BankBrowser {
             egui::Window::new("Rename Cue")
                 .open(&mut open)
                 .show(ctx, |ui| {
-                    let mut confirmed = false;
-                    ui.horizontal(|ui| {
-                        ui.label("Name:");
-                        let edit =
-                            ui.text_edit_singleline(&mut state.bank_browser_state.rename_cue_name);
-                        confirmed =
-                            edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                    });
-                    ui.horizontal(|ui| {
-                        confirmed |= ui.button("Rename").clicked();
-                        done = ui.button("Cancel").clicked();
-                    });
-                    let name = state.bank_browser_state.rename_cue_name.trim();
-                    if confirmed && !name.is_empty() {
-                        engine.send(runtime::EngineMessage::RenameCue {
-                            bank_id,
-                            cue_id,
-                            new_name: name.to_string(),
-                        });
-                        done = true;
-                    }
+                    let name = &mut state.bank_browser_state.rename_cue_name;
+                    let (confirmed, cancelled) = rename_fields(ui, name);
+                    done = cancelled
+                        || (confirmed && banks::rename_cue(engine, bank_id, cue_id, name));
                 });
             if done || !open {
                 state.bank_browser_state.show_rename_cue_dialog = None;
@@ -516,4 +429,22 @@ impl BankBrowser {
             }
         }
     }
+}
+
+/// The name field and buttons of a rename dialog: whether the new name was confirmed (by
+/// Rename, or Enter in the field), and whether the dialog was cancelled.
+fn rename_fields(ui: &mut egui::Ui, name: &mut String) -> (bool, bool) {
+    let mut confirmed = false;
+    ui.horizontal(|ui| {
+        ui.label("Name:");
+        let edit = ui.text_edit_singleline(name);
+        confirmed = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+    });
+    let mut cancelled = false;
+    ui.horizontal(|ui| {
+        let named = !name.trim().is_empty();
+        confirmed |= ui.add_enabled(named, egui::Button::new("Rename")).clicked();
+        cancelled = ui.button("Cancel").clicked();
+    });
+    (confirmed, cancelled)
 }

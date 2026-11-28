@@ -3,11 +3,12 @@ use crate::ui::icons::Icon;
 use crate::{
     AudioEngineHandle,
     handlers::commands,
+    handlers::cue_edits::{CueEdits, LayerMix},
     state::{DawState, MenuTarget},
     ui::name_field::name_field,
 };
 use eframe::egui;
-use runtime::{EngineMessage, LayerInfo};
+use runtime::LayerInfo;
 
 /// The column left of the timeline's lanes: the master fader beside the ruler, then a header
 /// beside each track with its name and mix controls (mute / solo / volume / pan), and
@@ -172,7 +173,7 @@ impl TrackHeaders {
             .label("Master")
             .on_hover_text("Level of everything the session plays");
         if mix_slider(&mut row, &mut volume, 0.0..=2.0, Label::Of(label.id)).changed() {
-            engine_handle.send(EngineMessage::SetMasterVolume { volume });
+            crate::handlers::session::set_master_volume(engine_handle, volume);
         }
     }
 
@@ -212,12 +213,7 @@ impl TrackHeaders {
                 "Track name"
             });
             if let Some(new_name) = renamed {
-                engine_handle.send(EngineMessage::RenameLayer {
-                    bank_id,
-                    cue_id,
-                    layer_id,
-                    new_name,
-                });
+                CueEdits::new(engine_handle, bank_id, cue_id).rename_layer(layer_id, new_name);
             }
         });
         ui.horizontal(|ui| {
@@ -241,15 +237,13 @@ impl TrackHeaders {
             changed |= mix_slider(ui, &mut pan, -1.0..=1.0, pan_label).changed();
         });
         if changed {
-            engine_handle.send(EngineMessage::SetLayerMix {
-                bank_id,
-                cue_id,
-                layer_id: layer.id,
+            let mix = LayerMix {
                 volume,
                 pan,
                 mute,
                 solo,
-            });
+            };
+            CueEdits::new(engine_handle, bank_id, cue_id).set_layer_mix(layer.id, mix);
         }
         edit
     }

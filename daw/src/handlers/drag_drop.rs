@@ -1,3 +1,4 @@
+use crate::handlers::cue_edits::MIN_ELEMENT_SECONDS;
 use crate::handlers::engine_events::send_add_element;
 use crate::utils::coordinates::{
     ElementEdge, find_element_at_position, pixels_to_samples, y_to_track_index,
@@ -438,19 +439,23 @@ impl DragDropHandler {
             let original_start = resize_state.original_start_samples as i64;
             let original_duration = resize_state.original_duration_samples;
 
+            // No shorter than the inspector's timing fields allow.
+            let min_length = (MIN_ELEMENT_SECONDS * state.sample_rate as f64)
+                .round()
+                .max(1.0) as i64;
             let (new_start_samples, new_duration_samples) = match resize_state.edge {
                 ElementEdge::Left => {
                     // Resizing left edge: keep the right edge fixed and enforce the minimum size.
                     let original_end = original_start + original_duration as i64;
-                    let max_start = (original_end - 1000).max(0);
+                    let max_start = (original_end - min_length).max(0);
                     let new_start = new_position_samples.clamp(0, max_start) as u64;
-                    let new_duration = (original_end - new_start as i64).max(1000) as u64;
+                    let new_duration = (original_end - new_start as i64).max(min_length) as u64;
                     (new_start, new_duration)
                 }
                 ElementEdge::Right => {
                     // Resizing right edge: keep start position, change duration
-                    let new_end = new_position_samples.max(original_start + 1000); // Min size
-                    let new_duration = (new_end - original_start).max(1000) as u64;
+                    let new_end = new_position_samples.max(original_start + min_length);
+                    let new_duration = (new_end - original_start).max(min_length) as u64;
                     (resize_state.original_start_samples, new_duration)
                 }
             };

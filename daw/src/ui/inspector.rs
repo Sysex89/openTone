@@ -1,3 +1,5 @@
+use crate::handlers::cue_edits::{self, CueEdits, MIN_ELEMENT_SECONDS};
+use crate::handlers::{clip_edit, parameters};
 use crate::ui::curve_editor::curve_editor;
 use crate::ui::icons::Icon;
 use crate::ui::timeline_marks::op_text;
@@ -11,12 +13,12 @@ use file_format::project::model::{
 };
 use runtime::element::{CompiledConditional, FallbackStanding, RuleStanding};
 use runtime::{
-    ClipInfo, Effect, EffectKind, ElementInfo, ElementType, EngineMessage, Follow, LayerInfo,
-    ParameterDef, ParameterInfo, VolumeCurve,
+    ClipInfo, Effect, EffectKind, ElementInfo, ElementType, LayerInfo, ParameterDef, ParameterInfo,
+    VolumeCurve,
 };
 use runtime::{
-    CmpOp as ParamOp, Enter, EnterAt, ExitAt, Jump, JumpAt, JumpTo, Leave, Marker, ParamCondition,
-    StingerAt, TempoMarker,
+    CmpOp as ParamOp, Enter, EnterAt, ExitAt, Jump, JumpAt, JumpTo, Leave, Marker, StingerAt,
+    TempoMarker,
 };
 
 /// Lowest clip gain the gain control reaches, in decibels.
@@ -27,12 +29,10 @@ pub const MIN_CLIP_GAIN_DB: f32 = -60.0;
 /// try them out while playing.
 pub struct Inspector;
 
-/// The cue the inspector shows, and the engine its sections send their edits to.
+/// The cue the inspector shows, and where its sections' edits go.
 struct CueCtx<'a> {
-    engine: &'a mut AudioEngineHandle,
+    edits: CueEdits<'a>,
     state: &'a DawState,
-    bank_id: u64,
-    cue_id: u64,
 }
 
 impl Inspector {
@@ -65,10 +65,8 @@ impl Inspector {
                             .cloned()
                     });
                     let mut ctx = CueCtx {
-                        engine: &mut *engine,
+                        edits: CueEdits::new(&mut *engine, bank_id, cue_id),
                         state: &*state,
-                        bank_id,
-                        cue_id,
                     };
                     if let Some(clip) = &selected_clip {
                         clip_section(ui, engine, clip, state.sample_rate);
@@ -142,52 +140,32 @@ fn seconds_field(ui: &mut egui::Ui, name: &str, samples: &mut u64, rate: u32) ->
 
 /// A marker: its name and position.
 fn marker_section(ui: &mut egui::Ui, ctx: &mut CueCtx<'_>, marker: &Marker) {
-    let CueCtx {
-        state,
-        bank_id,
-        cue_id,
-        ..
-    } = *ctx;
-    let engine = &mut *ctx.engine;
+    let state = ctx.state;
+    let edits = &mut ctx.edits;
     ui.strong(format!("Marker: {}", marker.name));
-    let send = |engine: &mut AudioEngineHandle, name: String, position: u64| {
-        engine.send(EngineMessage::SetMarker {
-            bank_id,
-            cue_id,
-            marker_id: marker.id,
-            name,
-            position,
-        });
-    };
     ui.horizontal(|ui| {
         let label = ui.label("Name");
-        let id = egui::Id::unique(("marker_name", bank_id, cue_id, marker.id));
+        let id = egui::Id::unique(("marker_name", edits.bank_id, edits.cue_id, marker.id));
         let (field, renamed) = name_field(ui, id, &marker.name, 160.0);
         field.labelled_by(label.id).on_hover_text(
             "Several markers may share a name: a change of cue or a jump can wait for the \
              next marker of a name",
         );
         if let Some(name) = renamed {
-            send(engine, name, marker.position);
+            edits.set_marker(marker.id, name, marker.position);
         }
     });
     ui.horizontal(|ui| {
         let mut position = marker.position;
         if seconds_field(ui, "Position", &mut position, state.sample_rate) {
-            send(engine, marker.name.clone(), position);
+            edits.set_marker(marker.id, marker.name.clone(), position);
         }
     });
 }
 
 /// A tempo marker: where, the tempo and the metre.
 fn tempo_section(ui: &mut egui::Ui, ctx: &mut CueCtx<'_>, tempo: &TempoMarker) {
-    let CueCtx {
-        state,
-        bank_id,
-        cue_id,
-        ..
-    } = *ctx;
-    let engine = &mut *ctx.engine;
+    let state = ctx.state;
     ui.strong(format!(
         "Tempo marker: {}",
         crate::ui::timeline_marks::tempo_text(tempo)
@@ -243,14 +221,7 @@ fn tempo_section(ui: &mut egui::Ui, ctx: &mut CueCtx<'_>, tempo: &TempoMarker) {
             .on_hover_text("The note value of a beat: 4 for crotchets, 8 for quavers");
     });
     if changed {
-        if continues {
-            engine.continue_undo_step();
-        }
-        engine.send(EngineMessage::SetTempoMarker {
-            bank_id,
-            cue_id,
-            tempo: edited,
-        });
+        ctx.edits.set_tempo_marker(edited, continues);
     }
 }
 
@@ -284,13 +255,7 @@ fn marker_filter(ui: &mut egui::Ui, named: &mut Option<String>, label: &str) -> 
 
 /// A jump region: where it is, when it jumps, where to.
 fn jump_section(ui: &mut egui::Ui, ctx: &mut CueCtx<'_>, jump: &Jump) {
-    let CueCtx {
-        state,
-        bank_id,
-        cue_id,
-        ..
-    } = *ctx;
-    let engine = &mut *ctx.engine;
+    let state = ctx.state;
     ui.strong("Jump region");
     ui.small(
         "While its condition holds, the playhead jumps when it reaches the region's end or \
@@ -315,15 +280,7 @@ fn jump_section(ui: &mut egui::Ui, ctx: &mut CueCtx<'_>, jump: &Jump) {
             ui.selectable_value(&mut conditional, true, "a parameter says");
         });
     if conditional != edited.condition.is_some() {
-        edited.condition = conditional.then(|| ParamCondition {
-            key: state
-                .session
-                .as_ref()
-                .and_then(|s| s.parameters.first())
-                .map_or("intensity".to_string(), |p| p.name.clone()),
-            op: ParamOp::Lt,
-            value: 1.0,
-        });
+        edited.condition = conditional.then(|| cue_edits::new_jump_condition(state));
         changed = true;
     }
     if let Some(condition) = &mut edited.condition {
@@ -416,18 +373,14 @@ fn jump_section(ui: &mut egui::Ui, ctx: &mut CueCtx<'_>, jump: &Jump) {
     let holds = edited
         .condition
         .as_ref()
-        .is_none_or(|c| c.holds(engine.parameter_now(&c.key)));
+        .is_none_or(|c| c.holds(ctx.edits.engine().parameter_now(&c.key)));
     ui.small(if holds {
         "With the parameters as they are, it jumps."
     } else {
         "With the parameters as they are, it does not jump."
     });
     if changed {
-        engine.send(EngineMessage::SetJump {
-            bank_id,
-            cue_id,
-            jump: edited,
-        });
+        ctx.edits.set_jump(edited);
     }
 }
 
@@ -603,13 +556,9 @@ fn enter_editor(ui: &mut egui::Ui, enter: &mut Enter, markers: &[Marker]) -> boo
 /// How a change of cue leaves this cue and enters it, how it plays as a stinger, and rules
 /// for changes to particular cues.
 fn cue_section(ui: &mut egui::Ui, ctx: &mut CueCtx<'_>, cue: &runtime::CueInfo) {
-    let CueCtx {
-        state,
-        bank_id,
-        cue_id,
-        ..
-    } = *ctx;
-    let engine = &mut *ctx.engine;
+    let state = ctx.state;
+    let edits = &mut ctx.edits;
+    let this_cue = (edits.bank_id, edits.cue_id);
     ui.strong(format!("Cue: {}", cue.name));
     ui.small(
         "When a game changes cue (transition_to), the cue playing carries on to its exit \
@@ -624,20 +573,12 @@ fn cue_section(ui: &mut egui::Ui, ctx: &mut CueCtx<'_>, cue: &runtime::CueInfo) 
 
     let mut leave = cue.leave.clone();
     if leave_editor(ui, &mut leave, session_fade) {
-        engine.send(EngineMessage::SetCueLeave {
-            bank_id,
-            cue_id,
-            leave,
-        });
+        edits.set_leave(leave);
     }
     ui.separator();
     let mut enter = cue.enter.clone();
     if enter_editor(ui, &mut enter, &cue.markers) {
-        engine.send(EngineMessage::SetCueEnter {
-            bank_id,
-            cue_id,
-            enter,
-        });
+        edits.set_enter(enter);
     }
 
     ui.separator();
@@ -679,18 +620,14 @@ fn cue_section(ui: &mut egui::Ui, ctx: &mut CueCtx<'_>, cue: &runtime::CueInfo) 
         );
     });
     if changed {
-        engine.send(EngineMessage::SetCueStinger {
-            bank_id,
-            cue_id,
-            stinger,
-        });
+        edits.set_stinger(stinger);
     }
 
     ui.separator();
     ui.strong("Changes to particular cues");
     let others: Vec<(u64, u64)> = all_cues(state)
         .into_iter()
-        .filter(|&key| key != (bank_id, cue_id))
+        .filter(|&key| key != this_cue)
         .collect();
     let mut remove = None;
     for (index, rule) in cue.rules.iter().enumerate() {
@@ -765,22 +702,13 @@ fn cue_section(ui: &mut egui::Ui, ctx: &mut CueCtx<'_>, cue: &runtime::CueInfo) 
                     });
             }
             if changed {
-                engine.send(EngineMessage::SetCueRule {
-                    bank_id,
-                    cue_id,
-                    index,
-                    rule: edited,
-                });
+                edits.set_rule(index, edited);
             }
             ui.separator();
         });
     }
     if let Some(index) = remove {
-        engine.send(EngineMessage::DeleteCueRule {
-            bank_id,
-            cue_id,
-            index,
-        });
+        edits.delete_rule(index);
     }
     let free = others
         .iter()
@@ -792,11 +720,7 @@ fn cue_section(ui: &mut egui::Ui, ctx: &mut CueCtx<'_>, cue: &runtime::CueInfo) 
         .clicked()
         && let Some(to) = free
     {
-        engine.send(EngineMessage::AddCueRule {
-            bank_id,
-            cue_id,
-            to,
-        });
+        edits.add_rule(to);
     }
 }
 
@@ -838,32 +762,13 @@ fn setting_ranges(kind: &EffectKind) -> &'static [(&'static str, &'static str, f
 /// The track's effects: add, remove, reorder, switch off, and each setting either fixed or
 /// following a parameter.
 fn effects_section(ui: &mut egui::Ui, ctx: &mut CueCtx<'_>, layer: &LayerInfo) {
-    let CueCtx {
-        state,
-        bank_id,
-        cue_id,
-        ..
-    } = *ctx;
-    let engine = &mut *ctx.engine;
+    let state = ctx.state;
     ui.strong("Effects");
     let mut effects = layer.effects.clone();
     let mut changed = false;
     // A drag on a field continues one undo step.
     let mut continues = false;
     let mut action: Option<(usize, i32)> = None;
-    let first_parameter = state
-        .session
-        .as_ref()
-        .and_then(|s| s.parameters.first())
-        .map_or("intensity".to_string(), |p| p.name.clone());
-    let parameter_range = |name: &str| {
-        state
-            .session
-            .as_ref()
-            .and_then(|s| s.parameters.iter().find(|p| p.name == name))
-            .and_then(|p| p.definition)
-            .map_or((0.0, 1.0), |d| (d.min, d.max))
-    };
     let count = effects.len();
     for (i, effect) in effects.iter_mut().enumerate() {
         ui.push_id(("effect", i), |ui| {
@@ -922,12 +827,9 @@ fn effects_section(ui: &mut egui::Ui, ctx: &mut CueCtx<'_>, layer: &LayerInfo) {
                         .changed()
                     {
                         if follows {
-                            let (p_lo, p_hi) = parameter_range(&first_parameter);
-                            effect.follow.push(Follow {
-                                setting: setting.to_string(),
-                                parameter: first_parameter.clone(),
-                                points: vec![(p_lo, values[k]), (p_hi, values[k])],
-                            });
+                            effect
+                                .follow
+                                .push(cue_edits::new_follow(state, setting, values[k]));
                             follow_at = Some(effect.follow.len() - 1);
                         } else if let Some(at) = follow_at {
                             effect.follow.remove(at);
@@ -951,7 +853,7 @@ fn effects_section(ui: &mut egui::Ui, ctx: &mut CueCtx<'_>, layer: &LayerInfo) {
                             .labelled_by(label.id)
                             .changed();
                     });
-                    let (p_lo, p_hi) = parameter_range(&follow.parameter);
+                    let (p_lo, p_hi) = cue_edits::parameter_range(state, &follow.parameter);
                     if follow.points.len() != 2 {
                         let v = follow.value(p_lo).unwrap_or(values[k]);
                         follow.points = vec![(p_lo, v), (p_hi, v)];
@@ -1007,46 +909,21 @@ fn effects_section(ui: &mut egui::Ui, ctx: &mut CueCtx<'_>, layer: &LayerInfo) {
         changed = true;
     }
     if changed {
-        if continues {
-            engine.continue_undo_step();
-        }
-        engine.send(EngineMessage::SetLayerEffects {
-            bank_id,
-            cue_id,
-            layer_id: layer.id,
-            effects,
-        });
+        ctx.edits.set_effects(layer.id, effects, continues);
     }
 }
 
 /// The track's volume following a parameter.
 fn track_volume(ui: &mut egui::Ui, ctx: &mut CueCtx<'_>, layer: &LayerInfo) {
-    let CueCtx {
-        state,
-        bank_id,
-        cue_id,
-        ..
-    } = *ctx;
-    let engine = &mut *ctx.engine;
-    let send = |engine: &mut AudioEngineHandle, curve: Option<VolumeCurve>| {
-        engine.send(EngineMessage::SetLayerVolumeCurve {
-            bank_id,
-            cue_id,
-            layer_id: layer.id,
-            curve,
-        });
-    };
+    let state = ctx.state;
+    let edits = &mut ctx.edits;
     // The parameter's range, widened to take in every point.
     let range = |name: &str, points: &[(f32, f32)]| {
-        let defined = state
-            .session
-            .as_ref()
-            .and_then(|s| s.parameters.iter().find(|p| p.name == name))
-            .and_then(|p| p.definition)
-            .map_or((0.0, 1.0), |d| (d.min, d.max));
         points
             .iter()
-            .fold(defined, |(lo, hi), p| (lo.min(p.0), hi.max(p.0)))
+            .fold(cue_edits::parameter_range(state, name), |(lo, hi), p| {
+                (lo.min(p.0), hi.max(p.0))
+            })
     };
     let mut follows = layer.volume_curve.is_some();
     if ui
@@ -1057,17 +934,8 @@ fn track_volume(ui: &mut egui::Ui, ctx: &mut CueCtx<'_>, layer: &LayerInfo) {
         )
         .changed()
     {
-        let curve = follows.then(|| {
-            // The first parameter the session knows, rising from silence across its range.
-            let name = state
-                .session
-                .as_ref()
-                .and_then(|s| s.parameters.first())
-                .map_or("intensity".to_string(), |p| p.name.clone());
-            let (lo, hi) = range(&name, &[]);
-            VolumeCurve::new(name, [(lo, f32::NEG_INFINITY), (hi, 0.0)])
-        });
-        send(engine, curve);
+        let curve = follows.then(|| cue_edits::new_volume_curve(state));
+        edits.set_volume_curve(layer.id, curve, false);
         return;
     }
     let Some(curve) = &layer.volume_curve else {
@@ -1081,22 +949,15 @@ fn track_volume(ui: &mut egui::Ui, ctx: &mut CueCtx<'_>, layer: &LayerInfo) {
             .labelled_by(label.id)
             .changed()
         {
-            send(
-                engine,
-                Some(VolumeCurve::new(name, curve.points().iter().copied())),
-            );
+            let renamed = VolumeCurve::new(name, curve.points().iter().copied());
+            edits.set_volume_curve(layer.id, Some(renamed), false);
         }
     });
     let (lo, hi) = range(&curve.parameter, curve.points());
-    let now = engine.parameter_now(&curve.parameter);
+    let now = edits.engine().parameter_now(&curve.parameter);
     if let Some(edit) = curve_editor(ui, curve.points(), (lo, hi), Some(now)) {
-        if edit.continues {
-            engine.continue_undo_step();
-        }
-        send(
-            engine,
-            Some(VolumeCurve::new(curve.parameter.clone(), edit.points)),
-        );
+        let moved = VolumeCurve::new(curve.parameter.clone(), edit.points);
+        edits.set_volume_curve(layer.id, Some(moved), edit.continues);
     }
     let gain = curve.gain(now);
     ui.small(if gain > 0.0 {
@@ -1136,12 +997,7 @@ fn clip_section(
                 .fixed_decimals(1)
                 .suffix(" dB"),
         );
-        let mut send = |gain_db: f32| {
-            engine.send(EngineMessage::SetClipGain {
-                clip_id: clip.id,
-                gain_db,
-            })
-        };
+        let mut send = |gain_db: f32| clip_edit::set_gain(engine, clip.id, gain_db);
         if drag.changed() {
             send(gain_db);
         }
@@ -1173,7 +1029,6 @@ fn clip_trim_fields(
 ) {
     let rate = sample_rate.max(1) as f64;
     let seconds = |samples: u64| samples as f64 / rate;
-    let samples = |seconds: f64| (seconds.max(0.0) * rate).round() as u64;
     let field = |ui: &mut egui::Ui, name: &str, value: &mut f64, max: f64, hover: &str| {
         let label = ui.label(name);
         ui.add(
@@ -1210,12 +1065,7 @@ fn clip_trim_fields(
         );
     });
     if trimmed {
-        engine.send(EngineMessage::SetClipTrim {
-            clip_id: clip.id,
-            element_offset_samples: clip.element_offset_samples,
-            source_offset_samples: samples(start),
-            length_samples: samples(length).max(1),
-        });
+        clip_edit::set_trim_seconds(engine, clip, start, length, sample_rate);
     }
     let (mut fade_in, mut fade_out) = (
         seconds(clip.fade_in_samples),
@@ -1245,25 +1095,14 @@ fn clip_trim_fields(
     };
     faded |= curve_combo(ui, "Fade curve", &mut curve, false);
     if faded {
-        engine.send(EngineMessage::SetClipFades {
-            clip_id: clip.id,
-            fade_in_samples: samples(fade_in),
-            fade_out_samples: samples(fade_out),
-            curve: runtime::CrossfadeCurve::from_name(
-                curve.as_deref(),
-                runtime::CrossfadeCurve::Linear,
-            ),
-        });
+        let curve =
+            runtime::CrossfadeCurve::from_name(curve.as_deref(), runtime::CrossfadeCurve::Linear);
+        clip_edit::set_fades_seconds(engine, clip.id, (fade_in, fade_out), curve, sample_rate);
     }
 }
 
 fn element_section(ui: &mut egui::Ui, ctx: &mut CueCtx<'_>, element: &ElementInfo) {
-    let CueCtx {
-        state,
-        bank_id,
-        cue_id,
-        ..
-    } = *ctx;
+    let state = ctx.state;
     ui.strong(format!("Element: {}", element.name));
     // What playback is doing with it: the pass and the clips chosen.
     match state.element_activity.get(&element.id) {
@@ -1288,16 +1127,12 @@ fn element_section(ui: &mut egui::Ui, ctx: &mut CueCtx<'_>, element: &ElementInf
     }
     ui.horizontal(|ui| {
         let label = ui.label("Name");
+        let (bank_id, cue_id) = (ctx.edits.bank_id, ctx.edits.cue_id);
         let id = egui::Id::unique(("element_name", bank_id, cue_id, element.id));
         let (field, renamed) = name_field(ui, id, &element.name, 180.0);
         field.labelled_by(label.id);
         if let Some(new_name) = renamed {
-            ctx.engine.send(EngineMessage::RenameElementInCue {
-                bank_id,
-                cue_id,
-                element_id: element.id,
-                new_name,
-            });
+            ctx.edits.rename_element(element.id, new_name);
         }
     });
     link_status(ui, ctx, element);
@@ -1311,12 +1146,7 @@ fn element_section(ui: &mut egui::Ui, ctx: &mut CueCtx<'_>, element: &ElementInf
             }
         });
     if element_type != element.element_type {
-        ctx.engine.send(EngineMessage::SetElementTypeInCue {
-            bank_id,
-            cue_id,
-            element_id: element.id,
-            element_type,
-        });
+        ctx.edits.set_element_type(element.id, element_type);
     }
 
     let kind = match element.element_type {
@@ -1325,12 +1155,7 @@ fn element_section(ui: &mut egui::Ui, ctx: &mut CueCtx<'_>, element: &ElementInf
         ElementType::Random => {
             let mut spec = random_spec(element.behavior_params.as_ref()).unwrap_or_default();
             if random_editor(ui, &mut spec, &element.clips) {
-                ctx.engine.send(EngineMessage::SetElementBehaviorParams {
-                    bank_id,
-                    cue_id,
-                    element_id: element.id,
-                    params: random_params(&spec),
-                });
+                ctx.edits.set_behavior(element.id, random_params(&spec));
             }
             return;
         }
@@ -1346,30 +1171,19 @@ fn element_section(ui: &mut egui::Ui, ctx: &mut CueCtx<'_>, element: &ElementInf
     let changed = match &mut mode {
         ElementPlaybackMode::Crossfade(spec) => crossfade_editor(ui, spec),
         ElementPlaybackMode::Conditional(spec) => {
-            let param = |name: &str| ctx.engine.parameter(name);
+            let param = |name: &str| ctx.edits.engine().parameter(name);
             conditional_editor(ui, spec, element, state.sample_rate, &param)
         }
         _ => false,
     };
     if changed {
-        ctx.engine.send(EngineMessage::SetElementBehaviorParams {
-            bank_id,
-            cue_id,
-            element_id: element.id,
-            params: behavior_params(&mode),
-        });
+        ctx.edits.set_behavior(element.id, behavior_params(&mode));
     }
 }
 
 /// Whether the element shares its contents with others, and a way to stop it.
 fn link_status(ui: &mut egui::Ui, ctx: &mut CueCtx<'_>, element: &ElementInfo) {
-    let CueCtx {
-        state,
-        bank_id,
-        cue_id,
-        ..
-    } = *ctx;
-    let engine = &mut *ctx.engine;
+    let state = ctx.state;
     let Some(link) = element.link else {
         return;
     };
@@ -1398,11 +1212,7 @@ fn link_status(ui: &mut egui::Ui, ctx: &mut CueCtx<'_>, element: &ElementInfo) {
             .on_hover_text("Keep this element's contents as they are, edited on its own")
             .clicked()
         {
-            engine.send(EngineMessage::UnlinkElement {
-                bank_id,
-                cue_id,
-                element_id: element.id,
-            });
+            ctx.edits.unlink_element(element.id);
         }
     });
 }
@@ -1986,12 +1796,6 @@ fn parameter_row(ui: &mut egui::Ui, engine: &mut AudioEngineHandle, parameter: &
         if !parameter.is_read {
             ui.small("Nothing reads it.");
         }
-        let define = |engine: &mut AudioEngineHandle, definition: Option<ParameterDef>| {
-            engine.send(EngineMessage::DefineParameter {
-                name: name.clone(),
-                definition,
-            });
-        };
         let Some(def) = def else {
             ui.horizontal(|ui| {
                 ui.small("Starts at 0; any value.");
@@ -2000,11 +1804,8 @@ fn parameter_row(ui: &mut egui::Ui, engine: &mut AudioEngineHandle, parameter: &
                     .on_hover_text("Give it a default and a range")
                     .clicked()
                 {
-                    let value = parameter.value;
-                    define(
-                        engine,
-                        Some(ParameterDef::new(0.0, value.min(0.0), value.max(1.0))),
-                    );
+                    let first = parameters::first_definition(parameter);
+                    parameters::define(engine, name, Some(first));
                 }
             });
             return;
@@ -2030,7 +1831,7 @@ fn parameter_row(ui: &mut egui::Ui, engine: &mut AudioEngineHandle, parameter: &
                 .on_hover_text("Lowest value")
                 .changed()
             {
-                max = max.max(min);
+                (min, max) = parameters::push_range(min, max, true);
                 changed = true;
             }
             ui.label("to");
@@ -2039,7 +1840,7 @@ fn parameter_row(ui: &mut egui::Ui, engine: &mut AudioEngineHandle, parameter: &
                 .on_hover_text("Highest value")
                 .changed()
             {
-                min = min.min(max);
+                (min, max) = parameters::push_range(min, max, false);
                 changed = true;
             }
             if ui
@@ -2047,7 +1848,7 @@ fn parameter_row(ui: &mut egui::Ui, engine: &mut AudioEngineHandle, parameter: &
                 .on_hover_text("Remove the definition: it starts at 0 and takes any value")
                 .clicked()
             {
-                define(engine, None);
+                parameters::define(engine, name, None);
             }
         });
         let (mut rise, mut fall) = (def.rise, def.fall);
@@ -2078,10 +1879,8 @@ fn parameter_row(ui: &mut egui::Ui, engine: &mut AudioEngineHandle, parameter: &
             );
         }
         if changed {
-            define(
-                engine,
-                Some(ParameterDef::new(default, min, max).with_speed(rise, fall)),
-            );
+            let definition = ParameterDef::new(default, min, max).with_speed(rise, fall);
+            parameters::define(engine, name, Some(definition));
         }
     });
 }
@@ -2126,7 +1925,8 @@ fn labels_editor(ui: &mut egui::Ui, engine: &mut AudioEngineHandle, parameter: &
                 .on_hover_text("Name a value, for the game to set the parameter by name")
                 .clicked()
             {
-                labels.push((format!("label {}", labels.len() + 1), parameter.value));
+                let label = parameters::new_label(parameter, &labels);
+                labels.push(label);
                 changed = true;
             }
             if !parameter.labels.is_empty() {
@@ -2147,10 +1947,7 @@ fn labels_editor(ui: &mut egui::Ui, engine: &mut AudioEngineHandle, parameter: &
             }
         });
         if changed {
-            engine.send(EngineMessage::SetParameterLabels {
-                name: name.clone(),
-                labels,
-            });
+            parameters::set_labels(engine, name, labels);
         }
     });
 }
@@ -2164,19 +1961,10 @@ fn speed_field(value: &mut f32) -> egui::DragValue<'_> {
         .suffix("/s")
 }
 
-/// Shortest element the timing fields allow, in seconds.
-const MIN_ELEMENT_SECONDS: f64 = 0.01;
-
 /// The element's start and length in seconds, editable. Dragging a field moves the element
 /// continuously, as one undo step.
 fn timing_fields(ui: &mut egui::Ui, ctx: &mut CueCtx<'_>, element: &ElementInfo) {
-    let CueCtx {
-        state,
-        bank_id,
-        cue_id,
-        ..
-    } = *ctx;
-    let engine = &mut *ctx.engine;
+    let state = ctx.state;
     let rate = state.sample_rate as f64;
     let mut start = element.start_time_samples as f64 / rate;
     let mut length = element.duration_samples as f64 / rate;
@@ -2200,13 +1988,7 @@ fn timing_fields(ui: &mut egui::Ui, ctx: &mut CueCtx<'_>, element: &ElementInfo)
         }
     });
     if changed {
-        engine.send(EngineMessage::MoveElementInCue {
-            bank_id,
-            cue_id,
-            element_id: element.id,
-            new_layer_id: element.layer_id,
-            new_start_time_samples: (start * rate).round() as u64,
-            new_duration_samples: ((length * rate).round() as u64).max(1),
-        });
+        ctx.edits
+            .set_element_timing(element, start, length, state.sample_rate);
     }
 }

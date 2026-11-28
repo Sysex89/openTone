@@ -143,6 +143,16 @@ command line:
 cargo run -p runtime --release --example play_export -- music.otex ["Bank name" "Cue name"]
 ```
 
+## The editor's code
+
+In `daw/src`, `ui/` draws the panels with egui and reports what the user changed;
+`handlers/` makes the edits, builds every engine message and holds the rules behind them
+(clamps, defaults, conversions, names); `state.rs` and `utils/` hold the editor's state and
+its geometry in the editor's own types. Two rules keep that split, and a grep checks both:
+nothing in `ui/` builds an `EngineMessage` or calls `continue_undo_step`, and nothing outside
+`ui/` uses egui except the app shell (`main.rs`, `app.rs`, `platform.rs`) and the theme
+colours in `config.rs`. Rules in `handlers/` are tested without a window.
+
 ## Checks (CI)
 
 CI runs locally:

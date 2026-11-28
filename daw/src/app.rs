@@ -22,7 +22,7 @@ impl DawApp {
         let mut state = DawState::new(sample_rate);
         state.recent =
             crate::recent::RecentProjects::default_file().map(crate::recent::RecentProjects::load);
-        crate::ui::status_panel::reopen_last_project(&mut state, &engine_handle);
+        crate::handlers::project::reopen_last_project(&mut state, &engine_handle);
 
         // Apply Windows 95 style visuals once at startup
         apply_windows95_style(&cc.egui_ctx, &state.theme);
@@ -160,9 +160,9 @@ fn handle_shortcuts(state: &mut DawState, engine: &mut AudioEngineHandle, ctx: &
     };
     // The more specific shortcut first: Ctrl+S also matches while Shift is held.
     if pressed(command_shift, Key::S) {
-        crate::ui::status_panel::save_project(state, engine, true);
+        crate::handlers::project::save_project(state, engine, true);
     } else if pressed(Modifiers::COMMAND, Key::S) {
-        crate::ui::status_panel::save_project(state, engine, false);
+        crate::handlers::project::save_project(state, engine, false);
     }
     // While a text field has the keyboard, undo, redo and plain keys belong to its text.
     if text_field_focused(ctx) {

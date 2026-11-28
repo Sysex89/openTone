@@ -641,7 +641,7 @@ fn a_bank_file_is_imported_as_a_new_bank() {
     harness.run_steps(2);
     let path = dir.join("Default Bank.rgxbank");
     let bank_file = daw::project_util::build_bank_project(&harness.state().state, 0).unwrap();
-    daw::ui::status_panel::write_project(&path, &bank_file).unwrap();
+    daw::handlers::project::write_project(&path, &bank_file).unwrap();
     harness
         .state_mut()
         .engine
@@ -1624,7 +1624,7 @@ fn imported_assets_are_an_unsaved_change() {
 /// Start loading the project at `path` (or importing its banks) and wait until it is in.
 fn load(harness: &mut Harness<'_, App>, path: &std::path::Path, import_banks: bool) {
     let app = harness.state_mut();
-    daw::ui::status_panel::start_project_load(
+    daw::handlers::project::start_project_load(
         &mut app.state,
         &app.engine,
         path.into(),
@@ -2633,7 +2633,7 @@ fn the_last_project_reopens_at_startup_unless_turned_off() {
         let (engine, audio) = create_engine(SR, 2);
         let mut state = DawState::new(SR);
         state.recent = Some(RecentProjects::load(list.to_path_buf()));
-        daw::ui::status_panel::reopen_last_project(&mut state, &engine);
+        daw::handlers::project::reopen_last_project(&mut state, &engine);
         harness(App {
             state,
             engine,
@@ -3921,7 +3921,7 @@ fn saving_clears_modified_after_shrinking_a_parameter_range_or_adding_label_only
     harness.run_steps(2);
     {
         let app = harness.state_mut();
-        daw::ui::status_panel::save_project(&mut app.state, &mut app.engine, false);
+        daw::handlers::project::save_project(&mut app.state, &mut app.engine, false);
     }
     harness.run_steps(2);
     assert!(
@@ -3971,7 +3971,8 @@ fn resizing_left_edge_past_right_edge_clamps_instead_of_teleporting() {
         el.start_time_samples,
         el.duration_samples
     );
-    assert_eq!(el.duration_samples, 1000);
+    let shortest = (daw::handlers::cue_edits::MIN_ELEMENT_SECONDS * SR as f64).round() as u64;
+    assert_eq!(el.duration_samples, shortest);
 }
 
 #[test]

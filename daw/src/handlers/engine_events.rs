@@ -1,5 +1,5 @@
-use crate::ui::status_panel::finish_project_load;
-use crate::ui::timeline_marks::MarkKind;
+use crate::handlers::mark_drag::MarkKind;
+use crate::handlers::project::finish_project_load;
 use crate::{
     AudioEngineHandle,
     state::{DawState, PendingDrop, PendingDropStage},

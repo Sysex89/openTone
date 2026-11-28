@@ -445,6 +445,22 @@ pub fn add_empty_element(
     });
 }
 
+/// Add an empty track at the bottom of the cue on show.
+pub fn add_track(state: &DawState, engine: &mut AudioEngineHandle) {
+    if let (Some(bank_id), Some(cue_id)) = (state.current_bank_id, state.current_cue_id) {
+        engine.send(EngineMessage::AddLayerToCue { bank_id, cue_id });
+    }
+}
+
+pub fn stop(engine: &mut AudioEngineHandle) {
+    engine.send(EngineMessage::Stop);
+}
+
+/// Start a new pass of every element now, as if the loop had wrapped.
+pub fn next_pass(engine: &mut AudioEngineHandle) {
+    engine.send(EngineMessage::NextPass);
+}
+
 /// Move the playhead to `time`.
 pub fn move_playhead(state: &mut DawState, engine: &mut AudioEngineHandle, time: u64) {
     state.playhead_position = time;
@@ -483,19 +499,39 @@ pub fn loop_selection(state: &mut DawState, engine: &mut AudioEngineHandle) {
     apply_loop(state, engine, start, end);
 }
 
-/// Loop from `start` to `end` (at least 10 ms, as the engine keeps it), turning the loop on.
+/// Loop from `start` to `end` (see [`send_loop_range`]), turning the loop on.
 fn apply_loop(state: &mut DawState, engine: &mut AudioEngineHandle, start: u64, end: u64) {
-    let min_len = (state.sample_rate as u64 / 100).max(1);
     state.loop_start = start;
-    state.loop_end = end.max(start + min_len);
+    state.loop_end = end;
     if !state.loop_enabled {
         state.loop_enabled = true;
         engine.send(EngineMessage::SetLoopEnabled { enabled: true });
     }
+    send_loop_range(state, engine);
+}
+
+/// Send the loop range `state` holds, its end moved to at least 10 ms after its start first,
+/// as the engine keeps it, so the editor shows the loop that plays.
+pub fn send_loop_range(state: &mut DawState, engine: &mut AudioEngineHandle) {
+    let min_len = (state.sample_rate as u64 / 100).max(1);
+    state.loop_end = state.loop_end.max(state.loop_start + min_len);
     engine.send(EngineMessage::SetLoopRange {
         start: state.loop_start,
         end: state.loop_end,
     });
+}
+
+/// Turn the loop on or off. Turned on with no range yet, it loops four seconds from where
+/// its start is.
+pub fn toggle_loop(state: &mut DawState, engine: &mut AudioEngineHandle) {
+    state.loop_enabled = !state.loop_enabled;
+    if state.loop_enabled && state.loop_end <= state.loop_start {
+        state.loop_end = state.loop_start + 4 * state.sample_rate as u64;
+    }
+    engine.send(EngineMessage::SetLoopEnabled {
+        enabled: state.loop_enabled,
+    });
+    send_loop_range(state, engine);
 }
 
 /// Which end of the loop range to set.
@@ -526,10 +562,27 @@ pub fn set_loop_end(state: &mut DawState, engine: &mut AudioEngineHandle, end: L
     }
     state.loop_enabled = true;
     engine.send(EngineMessage::SetLoopEnabled { enabled: true });
-    engine.send(EngineMessage::SetLoopRange {
-        start: state.loop_start,
-        end: state.loop_end,
-    });
+    send_loop_range(state, engine);
+}
+
+/// Put one end of the loop at `seconds`, as typed (not snapped). An end that would come
+/// at or before the start goes half a second after it.
+pub fn set_loop_end_seconds(
+    state: &mut DawState,
+    engine: &mut AudioEngineHandle,
+    end: LoopEnd,
+    seconds: f64,
+) {
+    let rate = state.sample_rate as u64;
+    let time = (seconds.max(0.0) * rate as f64).round() as u64;
+    match end {
+        LoopEnd::Start => state.loop_start = time,
+        LoopEnd::End => state.loop_end = time,
+    }
+    if state.loop_end <= state.loop_start {
+        state.loop_end = state.loop_start + rate / 2;
+    }
+    send_loop_range(state, engine);
 }
 
 /// Whether clips of this audio file are missing their file.
@@ -611,7 +664,7 @@ pub fn add_marker(state: &mut DawState, engine: &mut AudioEngineHandle, time: u6
         name: format!("Marker {}", count + 1),
         position: position as u64,
     });
-    state.selection.select_new_mark = Some(crate::ui::timeline_marks::MarkKind::Marker);
+    state.selection.select_new_mark = Some(crate::handlers::mark_drag::MarkKind::Marker);
 }
 
 /// Add a tempo marker at `time` (snapped), with the tempo and metre in force there (120
@@ -638,7 +691,7 @@ pub fn add_tempo_marker(state: &mut DawState, engine: &mut AudioEngineHandle, ti
         beats_per_bar,
         beat_unit,
     });
-    state.selection.select_new_mark = Some(crate::ui::timeline_marks::MarkKind::Tempo);
+    state.selection.select_new_mark = Some(crate::handlers::mark_drag::MarkKind::Tempo);
 }
 
 /// Length of a new jump region outside the loop range, in seconds.
@@ -663,7 +716,74 @@ pub fn add_jump(state: &mut DawState, engine: &mut AudioEngineHandle, time: u64)
         start,
         end,
     });
-    state.selection.select_new_mark = Some(crate::ui::timeline_marks::MarkKind::Jump);
+    state.selection.select_new_mark = Some(crate::handlers::mark_drag::MarkKind::Jump);
+}
+
+/// Snap the selected elements' starts, and their clips' offsets (or the selected clip's), to
+/// the grid.
+pub fn quantize_selection(state: &mut DawState, engine: &mut AudioEngineHandle) {
+    let snapper = state.snapper();
+    let (Some(bank_id), Some(cue_id)) = (state.current_bank_id, state.current_cue_id) else {
+        return;
+    };
+    let selected = selected_elements(state);
+    let Some(cue) = state.current_cue() else {
+        return;
+    };
+    let snap = |t: u64| snapper.snap_always(t as i64) as u64;
+    for layer in &cue.layers {
+        for element in &layer.elements {
+            let element_selected = selected.contains(&element.id);
+            let mut start = element.start_time_samples;
+            if element_selected {
+                start = snap(element.start_time_samples);
+                if start != element.start_time_samples {
+                    engine.send(EngineMessage::MoveElementInCue {
+                        bank_id,
+                        cue_id,
+                        element_id: element.id,
+                        new_layer_id: layer.id,
+                        new_start_time_samples: start,
+                        new_duration_samples: element.duration_samples,
+                    });
+                }
+            }
+            for clip in &element.clips {
+                if element_selected || state.selection.selected_clip_id == Some(clip.id) {
+                    // Offsets are relative to the element: snap the clip's place on the
+                    // timeline, then measure it from the element's (possibly snapped) start.
+                    let at = element.start_time_samples + clip.element_offset_samples;
+                    let offset = snap(at).saturating_sub(start);
+                    if offset != clip.element_offset_samples {
+                        engine.send(EngineMessage::MoveClip {
+                            clip_id: clip.id,
+                            new_element_offset_samples: offset,
+                            new_element_id: element.id,
+                        });
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Make every selected element (as Delete sees the selection) of type `element_type`.
+pub fn set_selection_type(
+    state: &DawState,
+    engine: &mut AudioEngineHandle,
+    element_type: runtime::ElementType,
+) {
+    let (Some(bank_id), Some(cue_id)) = (state.current_bank_id, state.current_cue_id) else {
+        return;
+    };
+    for element_id in selected_elements(state) {
+        engine.send(EngineMessage::SetElementTypeInCue {
+            bank_id,
+            cue_id,
+            element_id,
+            element_type,
+        });
+    }
 }
 
 #[cfg(test)]

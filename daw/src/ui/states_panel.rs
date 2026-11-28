@@ -2,8 +2,9 @@
 //! as collapsing sections of the bank browser.
 
 use eframe::egui;
-use runtime::{AudioEngineHandle, Ducking, EngineMessage, NamedState, StateVoice};
+use runtime::{AudioEngineHandle, Ducking, StateVoice};
 
+use crate::handlers::session;
 use crate::state::DawState;
 use crate::ui::icons::Icon;
 
@@ -42,7 +43,7 @@ pub fn ducking_section(ui: &mut egui::Ui, engine: &mut AudioEngineHandle, duck: 
                 }
             });
             if changed {
-                engine.send(EngineMessage::SetDucking { duck: edited });
+                session::set_ducking(engine, edited);
             }
             let mut ducked = engine.is_ducked();
             if ui
@@ -195,28 +196,21 @@ pub fn states_section(ui: &mut egui::Ui, engine: &mut AudioEngineHandle, state: 
                         changed = true;
                     }
                     if ui.button("Add a state").clicked() {
-                        edited.states.push(NamedState {
-                            name: format!("State {}", edited.states.len() + 1),
-                            cue: None,
-                        });
+                        let state = session::new_state(&edited);
+                        edited.states.push(state);
                         changed = true;
                     }
                     if changed {
-                        engine.send(EngineMessage::SetStateGroup {
-                            index,
-                            group: edited,
-                        });
+                        session::set_state_group(engine, index, edited);
                     }
                     ui.separator();
                 });
             }
             if let Some(index) = remove {
-                engine.send(EngineMessage::DeleteStateGroup { index });
+                session::delete_state_group(engine, index);
             }
             if ui.button("Add a state group").clicked() {
-                engine.send(EngineMessage::AddStateGroup {
-                    name: format!("Group {}", groups.len() + 1),
-                });
+                session::add_state_group(engine, &groups);
             }
         });
 }

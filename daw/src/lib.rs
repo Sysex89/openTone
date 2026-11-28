@@ -33,11 +33,17 @@ pub mod ui {
 
 // Event handling and business logic
 pub mod handlers {
+    pub mod banks;
     pub mod clip_edit;
     pub mod commands;
+    pub mod cue_edits;
     pub mod drag_drop;
     pub mod engine_events;
+    pub mod mark_drag;
+    pub mod parameters;
+    pub mod project;
     pub mod selection;
+    pub mod session;
 }
 
 // Utility modules

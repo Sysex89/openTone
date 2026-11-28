@@ -230,6 +230,69 @@ pub fn send(state: &mut DawState, engine: &mut AudioEngineHandle) {
     drag.sent = Some(edit);
 }
 
+/// Send the gain an Alt+drag has reached, if it changed. Every change after the first
+/// joins the first's undo step, so the whole drag undoes at once.
+pub fn send_gain_drag(state: &mut DawState, engine: &mut AudioEngineHandle) {
+    let Some(drag) = &mut state.interaction.gain_drag else {
+        return;
+    };
+    if drag.sent_db == Some(drag.db) || (drag.sent_db.is_none() && drag.db == drag.start_db) {
+        return;
+    }
+    if drag.sent_db.is_some() {
+        engine.continue_undo_step();
+    }
+    engine.send(EngineMessage::SetClipGain {
+        clip_id: drag.clip_id,
+        gain_db: drag.db,
+    });
+    drag.sent_db = Some(drag.db);
+}
+
+/// `seconds` at `rate` in samples, never below 0.
+fn samples(seconds: f64, rate: u32) -> u64 {
+    (seconds.max(0.0) * rate.max(1) as f64).round() as u64
+}
+
+/// Set a clip's gain in decibels (negative infinity for silence).
+pub fn set_gain(engine: &mut AudioEngineHandle, clip_id: u64, gain_db: f32) {
+    engine.send(EngineMessage::SetClipGain { clip_id, gain_db });
+}
+
+/// Play `length` seconds of `clip`'s file from `start` seconds into it, at `rate`; it
+/// stays where it is in its element. The engine keeps the trim inside the file.
+pub fn set_trim_seconds(
+    engine: &mut AudioEngineHandle,
+    clip: &ClipInfo,
+    start: f64,
+    length: f64,
+    rate: u32,
+) {
+    engine.send(EngineMessage::SetClipTrim {
+        clip_id: clip.id,
+        element_offset_samples: clip.element_offset_samples,
+        source_offset_samples: samples(start, rate),
+        length_samples: samples(length, rate).max(1),
+    });
+}
+
+/// Fade a clip in over its first `fade_in` seconds and out over its last `fade_out`, at
+/// `rate`, along `curve`. The engine shortens fades that together overrun the clip.
+pub fn set_fades_seconds(
+    engine: &mut AudioEngineHandle,
+    clip_id: u64,
+    (fade_in, fade_out): (f64, f64),
+    curve: runtime::CrossfadeCurve,
+    rate: u32,
+) {
+    engine.send(EngineMessage::SetClipFades {
+        clip_id,
+        fade_in_samples: samples(fade_in, rate),
+        fade_out_samples: samples(fade_out, rate),
+        curve,
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

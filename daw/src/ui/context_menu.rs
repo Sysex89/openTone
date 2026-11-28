@@ -2,13 +2,13 @@
 //! track, an element, a clip, or the time ruler.
 
 use crate::handlers::commands::{self, LoopEnd};
+use crate::handlers::{clip_edit, cue_edits::CueEdits};
 use crate::ui::icons::Icon;
 use crate::{
     AudioEngineHandle, ElementType,
     state::{ContextMenuState, DawState, MenuTarget},
 };
 use eframe::egui;
-use runtime::EngineMessage;
 
 pub struct ContextMenu;
 
@@ -48,36 +48,20 @@ impl ContextMenu {
                         MenuTarget::Clip { clip_id } => clip_menu(state, engine, ui, clip_id),
                         MenuTarget::Ruler { time } => ruler_menu(state, engine, ui, time),
                         MenuTarget::Marker { marker_id } => {
-                            mark_menu(state, engine, ui, "Delete Marker", |bank_id, cue_id| {
-                                EngineMessage::DeleteMarker {
-                                    bank_id,
-                                    cue_id,
-                                    marker_id,
-                                }
+                            mark_menu(state, engine, ui, "Delete Marker", |edits| {
+                                edits.delete_marker(marker_id)
                             })
                         }
-                        MenuTarget::Tempo { tempo_id } => mark_menu(
-                            state,
-                            engine,
-                            ui,
-                            "Delete Tempo Marker",
-                            |bank_id, cue_id| EngineMessage::DeleteTempoMarker {
-                                bank_id,
-                                cue_id,
-                                tempo_id,
-                            },
-                        ),
-                        MenuTarget::Jump { jump_id } => mark_menu(
-                            state,
-                            engine,
-                            ui,
-                            "Delete Jump Region",
-                            |bank_id, cue_id| EngineMessage::DeleteJump {
-                                bank_id,
-                                cue_id,
-                                jump_id,
-                            },
-                        ),
+                        MenuTarget::Tempo { tempo_id } => {
+                            mark_menu(state, engine, ui, "Delete Tempo Marker", |edits| {
+                                edits.delete_tempo_marker(tempo_id)
+                            })
+                        }
+                        MenuTarget::Jump { jump_id } => {
+                            mark_menu(state, engine, ui, "Delete Jump Region", |edits| {
+                                edits.delete_jump(jump_id)
+                            })
+                        }
                     };
                 });
             });
@@ -186,9 +170,6 @@ fn element_menu(
     ui: &mut egui::Ui,
     element_id: u64,
 ) -> bool {
-    let (Some(bank_id), Some(cue_id)) = (state.current_bank_id, state.current_cue_id) else {
-        return true;
-    };
     let Some(current_type) = state
         .current_cue()
         .into_iter()
@@ -213,14 +194,7 @@ fn element_menu(
                 .selectable_label(current_type == *element_type, element_type.name())
                 .clicked()
             {
-                for &element_id in &selected {
-                    engine.send(EngineMessage::SetElementTypeInCue {
-                        bank_id,
-                        cue_id,
-                        element_id,
-                        element_type: *element_type,
-                    });
-                }
+                commands::set_selection_type(state, engine, *element_type);
                 chosen = true;
             }
         }
@@ -299,7 +273,7 @@ fn element_menu(
         .on_disabled_hover_text("Turn Snap on to quantize")
         .clicked()
     {
-        quantize_selection(state, engine);
+        commands::quantize_selection(state, engine);
         return true;
     }
     false
@@ -355,10 +329,7 @@ fn clip_menu(
         .add_enabled(gain_db != 0.0, egui::Button::new("Reset Gain to 0 dB"))
         .clicked()
     {
-        engine.send(EngineMessage::SetClipGain {
-            clip_id,
-            gain_db: 0.0,
-        });
+        clip_edit::set_gain(engine, clip_id, 0.0);
         return true;
     }
     let silent = gain_db == f32::NEG_INFINITY;
@@ -367,7 +338,7 @@ fn clip_menu(
         .clicked()
     {
         let gain_db = if silent { 0.0 } else { f32::NEG_INFINITY };
-        engine.send(EngineMessage::SetClipGain { clip_id, gain_db });
+        clip_edit::set_gain(engine, clip_id, gain_db);
         return true;
     }
     ui.separator();
@@ -429,62 +400,14 @@ fn mark_menu(
     engine: &mut AudioEngineHandle,
     ui: &mut egui::Ui,
     label: &str,
-    delete: impl FnOnce(u64, u64) -> EngineMessage,
+    delete: impl FnOnce(&mut CueEdits),
 ) -> bool {
     if ui.add(Icon::Delete.button_with_text(ui, label)).clicked() {
         if let (Some(bank_id), Some(cue_id)) = (state.current_bank_id, state.current_cue_id) {
-            engine.send(delete(bank_id, cue_id));
+            delete(&mut CueEdits::new(engine, bank_id, cue_id));
         }
         state.clear_selection();
         return true;
     }
     false
-}
-
-/// Snap the selected elements' starts, and their clips' offsets (or the selected clip's), to
-/// the grid.
-fn quantize_selection(state: &mut DawState, engine: &mut AudioEngineHandle) {
-    let snapper = state.snapper();
-    let (Some(bank_id), Some(cue_id)) = (state.current_bank_id, state.current_cue_id) else {
-        return;
-    };
-    let selected = commands::selected_elements(state);
-    let Some(cue) = state.current_cue() else {
-        return;
-    };
-    let snap = |t: u64| snapper.snap_always(t as i64) as u64;
-    for layer in &cue.layers {
-        for element in &layer.elements {
-            let element_selected = selected.contains(&element.id);
-            let mut start = element.start_time_samples;
-            if element_selected {
-                start = snap(element.start_time_samples);
-                if start != element.start_time_samples {
-                    engine.send(EngineMessage::MoveElementInCue {
-                        bank_id,
-                        cue_id,
-                        element_id: element.id,
-                        new_layer_id: layer.id,
-                        new_start_time_samples: start,
-                        new_duration_samples: element.duration_samples,
-                    });
-                }
-            }
-            for clip in &element.clips {
-                if element_selected || state.selection.selected_clip_id == Some(clip.id) {
-                    // Offsets are relative to the element: snap the clip's place on the
-                    // timeline, then measure it from the element's (possibly snapped) start.
-                    let at = element.start_time_samples + clip.element_offset_samples;
-                    let offset = snap(at).saturating_sub(start);
-                    if offset != clip.element_offset_samples {
-                        engine.send(EngineMessage::MoveClip {
-                            clip_id: clip.id,
-                            new_element_offset_samples: offset,
-                            new_element_id: element.id,
-                        });
-                    }
-                }
-            }
-        }
-    }
 }

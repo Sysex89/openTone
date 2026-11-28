@@ -1,6 +1,6 @@
-use crate::{AudioEngineHandle, handlers::commands, state::DawState, ui::timeline_navigation};
+use crate::handlers::commands::{self, LoopEnd};
+use crate::{AudioEngineHandle, state::DawState, ui::timeline_navigation};
 use eframe::egui;
-use runtime::EngineMessage;
 
 /// Transport controls (play, pause, stop, etc.)
 pub struct TransportControls;
@@ -9,10 +9,8 @@ impl TransportControls {
     pub fn show(state: &mut DawState, engine_handle: &mut AudioEngineHandle, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
             // Add Track button
-            if ui.button("Add Track").clicked()
-                && let (Some(bank_id), Some(cue_id)) = (state.current_bank_id, state.current_cue_id)
-            {
-                engine_handle.send(EngineMessage::AddLayerToCue { bank_id, cue_id });
+            if ui.button("Add Track").clicked() {
+                commands::add_track(state, engine_handle);
             }
 
             // Delete Element button (only show if element is selected)
@@ -64,7 +62,7 @@ impl TransportControls {
                     ui.style().visuals.widgets.inactive.bg_fill
                 });
             if ui.add(stop_btn).clicked() {
-                engine_handle.send(EngineMessage::Stop);
+                commands::stop(engine_handle);
             }
             if ui
                 .button("Next Pass")
@@ -74,7 +72,7 @@ impl TransportControls {
                 )
                 .clicked()
             {
-                engine_handle.send(EngineMessage::NextPass);
+                commands::next_pass(engine_handle);
             }
 
             ui.separator();
@@ -115,17 +113,7 @@ impl TransportControls {
                 ui.style().visuals.widgets.inactive.bg_fill
             });
             if ui.add(loop_btn).clicked() {
-                state.loop_enabled = !state.loop_enabled;
-                if state.loop_enabled && state.loop_end <= state.loop_start {
-                    state.loop_end = state.loop_start + state.sample_rate as u64 * 4;
-                }
-                engine_handle.send(EngineMessage::SetLoopEnabled {
-                    enabled: state.loop_enabled,
-                });
-                engine_handle.send(EngineMessage::SetLoopRange {
-                    start: state.loop_start,
-                    end: state.loop_end,
-                });
+                commands::toggle_loop(state, engine_handle);
             }
 
             // Display and small adjust fields
@@ -135,26 +123,11 @@ impl TransportControls {
                 let mut end = state.loop_end as f64 / state.sample_rate as f64;
                 let start_resp = ui.add(egui::DragValue::new(&mut start).speed(0.1).prefix("S "));
                 let end_resp = ui.add(egui::DragValue::new(&mut end).speed(0.1).prefix("E "));
-                let mut changed = false;
                 if start_resp.changed() {
-                    state.loop_start = (start.max(0.0) * state.sample_rate as f64) as u64;
-                    if state.loop_start >= state.loop_end {
-                        state.loop_end = state.loop_start + state.sample_rate as u64 / 2;
-                    }
-                    changed = true;
+                    commands::set_loop_end_seconds(state, engine_handle, LoopEnd::Start, start);
                 }
                 if end_resp.changed() {
-                    state.loop_end = (end.max(0.0) * state.sample_rate as f64) as u64;
-                    if state.loop_end <= state.loop_start {
-                        state.loop_end = state.loop_start + state.sample_rate as u64 / 2;
-                    }
-                    changed = true;
-                }
-                if changed {
-                    engine_handle.send(EngineMessage::SetLoopRange {
-                        start: state.loop_start,
-                        end: state.loop_end,
-                    });
+                    commands::set_loop_end_seconds(state, engine_handle, LoopEnd::End, end);
                 }
             }
 

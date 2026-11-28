@@ -1130,3 +1130,23 @@ fn alt_click_moves_the_nearer_loop_end_snapped() {
     ed.sync();
     assert_eq!(ed.engine_loop(), (true, S / 2, 7 * S / 2), "the end");
 }
+
+#[test]
+fn a_loop_drawn_backwards_on_the_ruler_is_one_undo_step_with_its_switch() {
+    let mut ed = editor();
+    let before = ed.engine_loop();
+    commands::begin_loop_draw(&mut ed.state, 3 * S);
+    // Each step a frame of its own, backwards to 1.5 s.
+    for quarters in 1..=6 {
+        commands::draw_loop(&mut ed.state, &mut ed.engine, 3 * S - quarters * S / 4);
+        ed.sync();
+    }
+    assert_eq!(ed.engine_loop(), (true, 3 * S / 2, 3 * S));
+    assert_eq!(ed.state.playhead_position, 0, "the playhead stays");
+    ed.undo();
+    assert_eq!(
+        ed.engine_loop(),
+        before,
+        "one undo step, the switch with it"
+    );
+}

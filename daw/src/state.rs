@@ -251,6 +251,8 @@ pub struct InteractionState {
     pub mark_drag: Option<crate::handlers::mark_drag::MarkDrag>,
     /// An end of the loop being dragged. While it is, no other drag starts.
     pub loop_drag: Option<crate::handlers::commands::LoopDrag>,
+    /// A new loop being drawn by Shift+dragging on the ruler.
+    pub loop_draw: Option<crate::handlers::commands::LoopDraw>,
 }
 
 /// Alt+drag on a clip, setting its gain.
@@ -377,6 +379,7 @@ impl DawState {
                 clip_edit: None,
                 mark_drag: None,
                 loop_drag: None,
+                loop_draw: None,
             },
             config: DawConfig::default(),
             bank_browser_state: BankBrowserState::default(),
@@ -573,6 +576,7 @@ impl DawState {
         interaction.clip_edit = None;
         interaction.mark_drag = None;
         interaction.loop_drag = None;
+        interaction.loop_draw = None;
     }
 
     pub fn clear_selection(&mut self) {

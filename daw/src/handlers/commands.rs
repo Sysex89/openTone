@@ -615,6 +615,42 @@ pub fn drag_loop(state: &mut DawState, engine: &mut AudioEngineHandle, delta: i6
     state.interaction.loop_drag = Some(LoopDrag { sent: true, ..drag });
 }
 
+/// A new loop being drawn on the ruler, from where the drag began.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LoopDraw {
+    /// The time the drag began at, one end of the new loop.
+    pub anchor: u64,
+    /// Whether the drag has sent an edit yet: later ones join its undo step.
+    pub sent: bool,
+}
+
+/// Start drawing a new loop from `anchor`.
+pub fn begin_loop_draw(state: &mut DawState, anchor: u64) {
+    state.interaction.loop_draw = Some(LoopDraw {
+        anchor,
+        sent: false,
+    });
+}
+
+/// Loop from where the drawing began to `to`, in either order and snapped, turning the
+/// loop on. The whole drag, the switch with it, is one undo step.
+pub fn draw_loop(state: &mut DawState, engine: &mut AudioEngineHandle, to: u64) {
+    let Some(draw) = state.interaction.loop_draw else {
+        return;
+    };
+    let snap = |t: u64| state.snapper().snap(t as i64) as u64;
+    let snapped = (snap(draw.anchor.min(to)), snap(draw.anchor.max(to)));
+    let unchanged = snapped == (state.loop_start, state.loop_end) && state.loop_enabled;
+    if to == draw.anchor || unchanged {
+        return;
+    }
+    if draw.sent {
+        engine.continue_undo_step();
+    }
+    set_loop_range(state, engine, draw.anchor, to);
+    state.interaction.loop_draw = Some(LoopDraw { sent: true, ..draw });
+}
+
 /// Move whichever end of the loop is nearer `time` to it, snapped (Alt+click on the ruler).
 pub fn move_nearer_loop_end(state: &mut DawState, engine: &mut AudioEngineHandle, time: u64) {
     let to = state.snapper().snap(time as i64) as u64;

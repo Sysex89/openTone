@@ -173,28 +173,24 @@ impl Timeline {
 
         // Press or drag with the primary button to move the playhead; Shift+drag to draw a
         // loop range; right-click for the ruler's menu.
-        let anchor_id = ui.scope_id().with("ruler_loop_anchor");
         // From where the button went down: a drag is only recognised once the pointer has
         // moved a little.
         if ruler_response.drag_started_by(egui::PointerButton::Primary)
             && ui.input(|i| i.modifiers.shift)
+            && state.interaction.loop_drag.is_none()
             && let Some(pos) = ui.input(|i| i.pointer.press_origin())
         {
-            let anchor = time_at_x(state, timeline_rect, pos.x);
-            ui.memory_mut(|m| m.data.insert_temp(anchor_id, anchor));
+            commands::begin_loop_draw(state, time_at_x(state, timeline_rect, pos.x));
         }
-        let loop_anchor: Option<u64> = ui.memory(|m| m.data.get_temp(anchor_id));
-        if let Some(anchor) = loop_anchor {
+        if state.interaction.loop_draw.is_some() {
             if ruler_response.dragged()
                 && let Some(pos) = ruler_response.interact_pointer_pos()
             {
                 let time = time_at_x(state, timeline_rect, pos.x);
-                if time != anchor {
-                    commands::set_loop_range(state, engine_handle, anchor, time);
-                }
+                commands::draw_loop(state, engine_handle, time);
             }
             if !ruler_response.dragged() {
-                ui.memory_mut(|m| m.data.remove::<u64>(anchor_id));
+                state.interaction.loop_draw = None;
             }
         }
         if ruler_response.clicked_by(egui::PointerButton::Secondary)
@@ -204,7 +200,7 @@ impl Timeline {
             ContextMenu::open(state, pos, MenuTarget::Ruler { time });
         }
         if ruler_response.is_pointer_button_down_on()
-            && loop_anchor.is_none()
+            && state.interaction.loop_draw.is_none()
             && !ui.input(|i| i.modifiers.shift)
             && ui.input(|i| i.pointer.primary_down())
             && let Some(pos) = ruler_response.hover_pos()
@@ -1241,6 +1237,7 @@ impl Timeline {
             && interaction.clip_edit.is_none()
             && interaction.gain_drag.is_none()
             && interaction.mark_drag.is_none()
+            && interaction.loop_draw.is_none()
             && interaction.context_menu.is_none();
         let shift = ui.input(|i| i.modifiers.shift);
         let in_timeline = (timeline_rect.top()..=timeline_rect.bottom()).contains(&pos.y);

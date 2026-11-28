@@ -249,12 +249,12 @@ pub fn start_project_load(
 }
 
 /// If a project started by "Load Project" has finished loading, switch to it and restore the
-/// editor state saved alongside it.
+/// editor state saved alongside it (or, for a bank import, add its banks).
 pub fn finish_project_load(state: &mut DawState, engine_handle: &mut runtime::AudioEngineHandle) {
     let Some(pending) = &state.pending_project else {
         return;
     };
-    let ProjectLoad { project, loaded } = match pending.result.try_recv() {
+    let done = match pending.result.try_recv() {
         Ok(done) => done,
         Err(std::sync::mpsc::TryRecvError::Empty) => return,
         Err(std::sync::mpsc::TryRecvError::Disconnected) => {
@@ -266,84 +266,113 @@ pub fn finish_project_load(state: &mut DawState, engine_handle: &mut runtime::Au
             return;
         }
     };
-    let path = pending.path.clone();
-    for w in &loaded.warnings {
+    let (path, import_banks) = (pending.path.clone(), pending.import_banks);
+    state.pending_project = None;
+    for w in &done.loaded.warnings {
         eprintln!("Load warning: {w}");
     }
-    let problems = match loaded.warnings.len() {
-        0 => String::new(),
-        n => format!(" with {n} problem(s), e.g. {}", loaded.warnings[0]),
+    let problems = match done.loaded.warnings.first() {
+        None => String::new(),
+        Some(first) => format!(
+            " with {} problem(s), e.g. {first}",
+            done.loaded.warnings.len()
+        ),
     };
-    if pending.import_banks {
-        state.pending_project = None;
-        for asset in &project.assets {
-            if !state.imported_assets.contains(&asset.path) {
-                state.imported_assets.push(asset.path.clone());
-            }
-        }
-        // Bring the definitions and labels of the parameters the bank reads, unless already
-        // defined in this session.
-        for (name, definition) in loaded.session.parameters {
-            if !engine_handle.session().parameters.contains_key(&name) {
-                engine_handle.send(EngineMessage::DefineParameter {
-                    name,
-                    definition: Some(definition),
-                });
-            }
-        }
-        for (name, labels) in loaded.session.parameter_labels {
-            if !engine_handle.session().parameter_labels.contains_key(&name) {
-                engine_handle.send(EngineMessage::SetParameterLabels { name, labels });
-            }
-        }
-        let mut banks: Vec<runtime::Bank> = loaded.session.banks.into_values().collect();
-        banks.sort_by_key(|b| b.id);
-        let count = banks.len();
-        for bank in banks {
-            engine_handle.send(EngineMessage::AddBank(Box::new(bank)));
-        }
+    if import_banks {
+        let count = import_loaded_banks(state, engine_handle, done);
         state.status_message = Some(format!(
             "Imported {count} bank(s) from {}{problems}",
             path.display()
         ));
-        return;
+    } else {
+        switch_to_loaded(state, engine_handle, done);
+        state.status_message = Some(format!("Loaded {}{problems}", path.display()));
+        remember_project(state, &path);
     }
+}
+
+/// Add a loaded file's banks to the session, with its assets and the definitions and labels
+/// of the parameters they read where the session has none. Returns how many banks.
+fn import_loaded_banks(
+    state: &mut DawState,
+    engine: &mut runtime::AudioEngineHandle,
+    ProjectLoad { project, loaded }: ProjectLoad,
+) -> usize {
+    for asset in &project.assets {
+        if !state.imported_assets.contains(&asset.path) {
+            state.imported_assets.push(asset.path.clone());
+        }
+    }
+    for (name, definition) in loaded.session.parameters {
+        if !engine.session().parameters.contains_key(&name) {
+            engine.send(EngineMessage::DefineParameter {
+                name,
+                definition: Some(definition),
+            });
+        }
+    }
+    for (name, labels) in loaded.session.parameter_labels {
+        if !engine.session().parameter_labels.contains_key(&name) {
+            engine.send(EngineMessage::SetParameterLabels { name, labels });
+        }
+    }
+    let mut banks: Vec<runtime::Bank> = loaded.session.banks.into_values().collect();
+    banks.sort_by_key(|b| b.id);
+    let count = banks.len();
+    for bank in banks {
+        engine.send(EngineMessage::AddBank(Box::new(bank)));
+    }
+    count
+}
+
+/// Replace the session with a loaded project, and restore what the editor saved with it:
+/// its asset list, zoom and snapping, and the parameter values set to try out rules.
+fn switch_to_loaded(
+    state: &mut DawState,
+    engine: &mut runtime::AudioEngineHandle,
+    ProjectLoad { project, loaded }: ProjectLoad,
+) {
     state.reset_for_new_session();
     state.imported_assets = project.assets.iter().map(|a| a.path.clone()).collect();
     state.saved_assets = state.imported_assets.clone();
     state.removed_assets.clear();
     if let Some(ui) = &project.ui_state {
-        if let Some(zoom) = ui.zoom {
-            state.viewport.zoom = zoom.clamp(state.config.min_zoom, state.config.max_zoom);
-        }
-        if let Some(snap) = ui.snap_enabled {
-            state.snap_enabled = snap;
-        }
-        if let Some(interval) = ui.snap_interval_samples {
-            // A project with no rate is taken to be at the engine's.
-            let project_rate = match project.session.sample_rate {
-                0 => state.sample_rate,
-                rate => rate,
-            };
-            let rescaled =
-                interval as u128 * state.sample_rate as u128 / project_rate.max(1) as u128;
-            state.snap_interval_samples = u64::try_from(rescaled).unwrap_or(u64::MAX).max(1);
-        }
+        restore_view(state, ui, project.session.sample_rate);
     }
     state.viewport.view_offset_samples = 0;
-    engine_handle.replace_session(loaded.session, loaded.active_cue);
+    engine.replace_session(loaded.session, loaded.active_cue);
     for (name, value) in project
         .ui_state
         .iter()
         .flat_map(|ui| ui.parameter_values.iter())
     {
-        engine_handle.set_parameter(name, *value);
+        engine.set_parameter(name, *value);
     }
     // As the engine holds them (kept in range), so loading alone changes nothing.
-    state.saved_parameter_values = engine_handle.parameters_set();
+    state.saved_parameter_values = engine.parameters_set();
+}
 
-    state.status_message = Some(format!("Loaded {}{problems}", path.display()));
-    remember_project(state, &path);
+/// The zoom and snapping a project was saved with; its snap interval, saved at
+/// `project_rate` (0: none, taken to be the engine's), rescaled to the editor's.
+fn restore_view(
+    state: &mut DawState,
+    ui: &file_format::project::model::UiState,
+    project_rate: u32,
+) {
+    if let Some(zoom) = ui.zoom {
+        state.viewport.zoom = zoom.clamp(state.config.min_zoom, state.config.max_zoom);
+    }
+    if let Some(snap) = ui.snap_enabled {
+        state.snap_enabled = snap;
+    }
+    if let Some(interval) = ui.snap_interval_samples {
+        let project_rate = match project_rate {
+            0 => state.sample_rate,
+            rate => rate,
+        };
+        let rescaled = interval as u128 * state.sample_rate as u128 / project_rate as u128;
+        state.snap_interval_samples = u64::try_from(rescaled).unwrap_or(u64::MAX).max(1);
+    }
 }
 
 /// Put a project just loaded or saved at the top of the recent projects.

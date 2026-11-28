@@ -155,6 +155,10 @@ pub fn build_project_from_state(state: &DawState) -> Option<Project> {
     }
     let ui_state = UiState {
         last_selected_cue: state.current_cue().map(|c| c.name.clone()),
+        last_selected_bank: state
+            .current_cue()
+            .and(state.current_bank())
+            .map(|b| b.name.clone()),
         zoom: Some(state.viewport.zoom),
         snap_enabled: Some(state.snap_enabled),
         snap_interval_samples: Some(state.snap_interval_samples),
@@ -259,35 +263,8 @@ pub fn build_bank_project(state: &DawState, bank_id: BankId) -> Option<Project> 
             assets.push(clip.asset_path.clone());
         }
     }
-    // The definitions and labels of the parameters the bank reads (conditional rules, track
-    // volume curves, effect followers, and jump conditions).
-    let mut read: std::collections::HashSet<&str> = std::collections::HashSet::new();
-    for cue in &bank.cues {
-        for jump in &cue.jumps {
-            if let Some(cond) = &jump.condition {
-                read.insert(cond.key.as_str());
-            }
-        }
-        for layer in &cue.layers {
-            if let Some(curve) = &layer.volume_curve {
-                read.insert(curve.parameter.as_str());
-            }
-            for effect in &layer.effects {
-                for follow in &effect.follow {
-                    read.insert(follow.parameter.as_str());
-                }
-            }
-            for element in &layer.elements {
-                if let ElementPlaybackMode::Conditional(spec) = &element.behavior {
-                    for rule in &spec.rules {
-                        if let ConditionPredicate::ExternalParamCmp { key, .. } = &rule.predicate {
-                            read.insert(key.as_str());
-                        }
-                    }
-                }
-            }
-        }
-    }
+    // The definitions and labels of the parameters it reads come with it.
+    let read = parameters_read(&bank);
     project
         .session
         .parameters
@@ -305,6 +282,39 @@ pub fn build_bank_project(state: &DawState, bank_id: BankId) -> Option<Project> 
     project.ui_state = None;
     project.metadata = None;
     Some(project)
+}
+
+/// The parameters a bank of a project reads: in jump conditions, track volume curves,
+/// effect settings that follow one, and conditional rules.
+fn parameters_read(bank: &ProjectBank) -> std::collections::HashSet<&str> {
+    let mut read = std::collections::HashSet::new();
+    for cue in &bank.cues {
+        read.extend(
+            cue.jumps
+                .iter()
+                .filter_map(|j| j.condition.as_ref())
+                .map(|c| c.key.as_str()),
+        );
+        for layer in &cue.layers {
+            read.extend(layer.volume_curve.iter().map(|c| c.parameter.as_str()));
+            read.extend(
+                layer
+                    .effects
+                    .iter()
+                    .flat_map(|e| e.follow.iter())
+                    .map(|f| f.parameter.as_str()),
+            );
+            for element in &layer.elements {
+                if let ElementPlaybackMode::Conditional(spec) = &element.behavior {
+                    read.extend(spec.rules.iter().filter_map(|rule| match &rule.predicate {
+                        ConditionPredicate::ExternalParamCmp { key, .. } => Some(key.as_str()),
+                        _ => None,
+                    }));
+                }
+            }
+        }
+    }
+    read
 }
 
 /// A project file and the session built from it, ready to hand to the engine.
@@ -338,15 +348,107 @@ pub fn build_session_from_project(
     } else {
         project.session.sample_rate
     };
-    let scale = |samples: u64| -> u64 {
-        if project_rate == engine_rate {
-            samples
-        } else {
-            (samples as u128 * engine_rate as u128 / project_rate as u128) as u64
-        }
+    let rates = Rates {
+        project: project_rate,
+        engine: engine_rate,
     };
     let mut warnings = Vec::new();
+    let mut session = session_settings(project, engine_rate, path);
 
+    let ui_state = project.ui_state.as_ref();
+    let wanted_cue = ui_state.and_then(|u| u.last_selected_cue.clone());
+    // Older files name no bank: the first cue of the name, in any bank, is taken.
+    let wanted_bank = ui_state.and_then(|u| u.last_selected_bank.clone());
+    let mut active_cue: Option<(BankId, CueId)> = None;
+    let mut first_cue: Option<(BankId, CueId)> = None;
+
+    for (bank_index, pbank) in project.session.banks.iter().enumerate() {
+        let bank_id = bank_index as BankId;
+        // The editor loads every bank; the priority is for games.
+        let mut bank = Bank::new(bank_id, pbank.name.clone(), pbank.load_priority);
+        for (cue_index, pcue) in pbank.cues.iter().enumerate() {
+            let cue_id = cue_index as CueId;
+            let mut cue = Cue::new(cue_id, pcue.name.clone(), engine_rate);
+            cue.loop_enabled = pcue.loop_enabled.unwrap_or(false);
+            cue.loop_start = rates.scale(pcue.loop_start.unwrap_or(0));
+            cue.loop_end = rates.scale(pcue.loop_end.unwrap_or(0));
+            let scale = |samples| rates.scale(samples);
+            cue.set_timeline_from_file(
+                &pcue.markers,
+                &pcue.jumps,
+                &pcue.effective_leave(),
+                &pcue.effective_enter(),
+                &pcue.stinger,
+                scale,
+            );
+            cue.set_tempo_from_file(&pcue.tempo, scale);
+            for (layer_index, player) in pcue.layers.iter().enumerate() {
+                let mut place = ClipPlace {
+                    bank: &pbank.name,
+                    cue: &pcue.name,
+                    build_clip: &mut build_clip,
+                    warnings: &mut warnings,
+                };
+                let layer = layer_from_file(
+                    &mut cue,
+                    &mut session,
+                    player,
+                    layer_index,
+                    rates,
+                    &mut place,
+                );
+                cue.layers.push(layer);
+            }
+            first_cue.get_or_insert((bank_id, cue_id));
+            let wanted = wanted_cue.as_deref() == Some(pcue.name.as_str())
+                && wanted_bank.as_ref().is_none_or(|bank| *bank == pbank.name);
+            if active_cue.is_none() && wanted {
+                active_cue = Some((bank_id, cue_id));
+            }
+            bank.add_cue(cue);
+        }
+        session.add_bank(bank);
+        let _ = session.load_bank(bank_id);
+    }
+    resolve_cue_references(project, &mut session);
+
+    LoadedSession {
+        session,
+        active_cue: active_cue.or(first_cue),
+        warnings,
+    }
+}
+
+/// The project's rate and the engine's, to rescale sample positions saved at the one to
+/// the other.
+#[derive(Clone, Copy)]
+struct Rates {
+    project: u32,
+    engine: u32,
+}
+
+impl Rates {
+    fn scale(self, samples: u64) -> u64 {
+        if self.project == self.engine {
+            samples
+        } else {
+            (samples as u128 * self.engine as u128 / self.project as u128) as u64
+        }
+    }
+}
+
+/// Where clips being read go, and how they are made: the bank and cue (for warnings), the
+/// caller's clip builder, and the warnings so far.
+struct ClipPlace<'a, F> {
+    bank: &'a str,
+    cue: &'a str,
+    build_clip: &'a mut F,
+    warnings: &'a mut Vec<String>,
+}
+
+/// An empty session with the project's settings: title, rate, volume, fades, ducking,
+/// parameter definitions and labels, and its file.
+fn session_settings(project: &Project, engine_rate: u32, path: Option<PathBuf>) -> Session {
     let title = project
         .metadata
         .as_ref()
@@ -373,124 +475,128 @@ pub fn build_session_from_project(
             (p.name.clone(), def)
         })
         .collect();
+    session
+}
 
-    let wanted_cue = project
-        .ui_state
+/// A layer of `cue` as the file holds it: its mix, volume curve and effects, and its
+/// elements with their clips. Link IDs read raise `session.next_link_id` past them.
+fn layer_from_file<F: FnMut(&str, u64) -> anyhow::Result<Clip>>(
+    cue: &mut Cue,
+    session: &mut Session,
+    player: &ProjectLayer,
+    layer_index: usize,
+    rates: Rates,
+    place: &mut ClipPlace<'_, F>,
+) -> Layer {
+    let layer_id = cue.next_layer_id();
+    let name = player
+        .name
+        .clone()
+        .unwrap_or_else(|| format!("Layer {layer_index}"));
+    let mut layer = Layer::new(layer_id, name);
+    layer.volume = player.volume.unwrap_or(1.0);
+    layer.pan = player.pan.unwrap_or(0.0);
+    layer.mute = player.mute.unwrap_or(false);
+    layer.solo = player.solo.unwrap_or(false);
+    layer.volume_curve = player
+        .volume_curve
         .as_ref()
-        .and_then(|u| u.last_selected_cue.clone());
-    let mut active_cue: Option<(BankId, CueId)> = None;
-    let mut first_cue: Option<(BankId, CueId)> = None;
-
-    for (bank_index, pbank) in project.session.banks.iter().enumerate() {
-        let bank_id = bank_index as BankId;
-        // The editor loads every bank; the priority is for games.
-        let mut bank = Bank::new(bank_id, pbank.name.clone(), pbank.load_priority);
-        for (cue_index, pcue) in pbank.cues.iter().enumerate() {
-            let cue_id = cue_index as CueId;
-            let mut cue = Cue::new(cue_id, pcue.name.clone(), engine_rate);
-            cue.loop_enabled = pcue.loop_enabled.unwrap_or(false);
-            cue.loop_start = scale(pcue.loop_start.unwrap_or(0));
-            cue.loop_end = scale(pcue.loop_end.unwrap_or(0));
-            cue.set_timeline_from_file(
-                &pcue.markers,
-                &pcue.jumps,
-                &pcue.effective_leave(),
-                &pcue.effective_enter(),
-                &pcue.stinger,
-                scale,
-            );
-            cue.set_tempo_from_file(&pcue.tempo, scale);
-            for (layer_index, player) in pcue.layers.iter().enumerate() {
-                let layer_id = cue.next_layer_id();
-                let name = player
-                    .name
-                    .clone()
-                    .unwrap_or_else(|| format!("Layer {layer_index}"));
-                let mut layer = Layer::new(layer_id, name);
-                layer.volume = player.volume.unwrap_or(1.0);
-                layer.pan = player.pan.unwrap_or(0.0);
-                layer.mute = player.mute.unwrap_or(false);
-                layer.solo = player.solo.unwrap_or(false);
-                layer.volume_curve = player
-                    .volume_curve
-                    .as_ref()
-                    .map(|c| runtime::VolumeCurve::new(c.parameter.clone(), c.points_db()));
-                layer.effects = player
-                    .effects
-                    .iter()
-                    .map(runtime::Effect::from_file)
-                    .collect();
-                for pel in &player.elements {
-                    let element_id = cue.next_element_id();
-                    let mut element = Element::new(
-                        element_id,
-                        layer_id,
-                        element_type_for(&pel.behavior),
-                        pel.name.clone(),
-                        scale(pel.start_time_samples),
-                        scale(pel.duration_samples),
-                    );
-                    let mut params = behavior_params(&pel.behavior);
-                    if let Some(params) = &mut params {
-                        rescale_params(params, project_rate, engine_rate);
-                    }
-                    if matches!(pel.behavior, ElementPlaybackMode::Random) {
-                        params = pel.random.as_ref().and_then(random_params);
-                    }
-                    element.set_behavior_params(params);
-                    element.link = pel.link;
-                    if let Some(link) = pel.link {
-                        session.next_link_id = session.next_link_id.max(link.saturating_add(1));
-                    }
-                    for pclip in &pel.clips {
-                        let offset = scale(pclip.element_offset_samples);
-                        // A file that cannot be read keeps its clip as a silent placeholder,
-                        // so saving does not lose it and it can be relinked.
-                        let mut clip = build_clip(&pclip.asset_path, offset).unwrap_or_else(|e| {
-                            warnings.push(format!(
-                                "{} / {} / {}: {e}",
-                                pbank.name, pcue.name, pel.name
-                            ));
-                            Clip::missing(
-                                &pclip.asset_path,
-                                &pclip.name,
-                                offset,
-                                scale(pclip.length_samples),
-                            )
-                        });
-                        clip.id = cue.next_clip_id();
-                        clip.element_id = element_id;
-                        clip.set_gain_db(if pclip.silent {
-                            f32::NEG_INFINITY
-                        } else {
-                            pclip.gain_db.unwrap_or(0.0)
-                        });
-                        clip.set_trim(
-                            scale(pclip.source_offset_samples),
-                            scale(pclip.length_samples),
-                        );
-                        clip.set_fades(scale(pclip.fade_in_samples), scale(pclip.fade_out_samples));
-                        clip.fade_curve = fade_curve(pclip.fade_curve.unwrap_or_default());
-                        element.add_clip(clip);
-                    }
-                    layer.add_element(element);
-                }
-                cue.layers.push(layer);
-            }
-            if first_cue.is_none() {
-                first_cue = Some((bank_id, cue_id));
-            }
-            if active_cue.is_none() && wanted_cue.as_deref() == Some(pcue.name.as_str()) {
-                active_cue = Some((bank_id, cue_id));
-            }
-            bank.add_cue(cue);
+        .map(|c| runtime::VolumeCurve::new(c.parameter.clone(), c.points_db()));
+    layer.effects = player
+        .effects
+        .iter()
+        .map(runtime::Effect::from_file)
+        .collect();
+    for pel in &player.elements {
+        let element = element_from_file(cue, layer_id, pel, rates, place);
+        if let Some(link) = pel.link {
+            session.next_link_id = session.next_link_id.max(link.saturating_add(1));
         }
-        session.add_bank(bank);
-        let _ = session.load_bank(bank_id);
+        layer.add_element(element);
     }
-    // Rules name other cues: take them once every cue exists. A bank or cue name shared by
-    // several finds the first.
-    let find = |r: &CueRef| {
+    layer
+}
+
+/// An element as the file holds it, its behavior settings rescaled to the engine's rate.
+fn element_from_file<F: FnMut(&str, u64) -> anyhow::Result<Clip>>(
+    cue: &mut Cue,
+    layer_id: u64,
+    pel: &ProjectElement,
+    rates: Rates,
+    place: &mut ClipPlace<'_, F>,
+) -> Element {
+    let element_id = cue.next_element_id();
+    let mut element = Element::new(
+        element_id,
+        layer_id,
+        element_type_for(&pel.behavior),
+        pel.name.clone(),
+        rates.scale(pel.start_time_samples),
+        rates.scale(pel.duration_samples),
+    );
+    let params = if matches!(pel.behavior, ElementPlaybackMode::Random) {
+        pel.random.as_ref().and_then(random_params)
+    } else {
+        let mut params = behavior_params(&pel.behavior);
+        if let Some(params) = &mut params {
+            rescale_params(params, rates.project, rates.engine);
+        }
+        params
+    };
+    element.set_behavior_params(params);
+    element.link = pel.link;
+    for pclip in &pel.clips {
+        let mut clip = clip_from_file(pclip, &pel.name, rates, place);
+        clip.id = cue.next_clip_id();
+        clip.element_id = element_id;
+        element.add_clip(clip);
+    }
+    element
+}
+
+/// A clip as the file holds it, with its audio if it can be read. A file that cannot be
+/// read keeps its clip as a silent placeholder, so saving does not lose it and it can be
+/// relinked; the reason goes to the warnings.
+fn clip_from_file<F: FnMut(&str, u64) -> anyhow::Result<Clip>>(
+    pclip: &ProjectClip,
+    element_name: &str,
+    rates: Rates,
+    place: &mut ClipPlace<'_, F>,
+) -> Clip {
+    let offset = rates.scale(pclip.element_offset_samples);
+    let mut clip = (place.build_clip)(&pclip.asset_path, offset).unwrap_or_else(|e| {
+        place.warnings.push(format!(
+            "{} / {} / {element_name}: {e}",
+            place.bank, place.cue
+        ));
+        Clip::missing(
+            &pclip.asset_path,
+            &pclip.name,
+            offset,
+            rates.scale(pclip.length_samples),
+        )
+    });
+    clip.set_gain_db(if pclip.silent {
+        f32::NEG_INFINITY
+    } else {
+        pclip.gain_db.unwrap_or(0.0)
+    });
+    clip.set_trim(
+        rates.scale(pclip.source_offset_samples),
+        rates.scale(pclip.length_samples),
+    );
+    clip.set_fades(
+        rates.scale(pclip.fade_in_samples),
+        rates.scale(pclip.fade_out_samples),
+    );
+    clip.fade_curve = fade_curve(pclip.fade_curve.unwrap_or_default());
+    clip
+}
+
+/// The cues' rules and the state groups, whose cues the file names: taken once every cue
+/// exists. A bank or cue name shared by several finds the first.
+fn resolve_cue_references(project: &Project, session: &mut Session) {
+    let find = |session: &Session, r: &CueRef| {
         let bank = session.find_bank_by_name(&r.bank)?;
         Some((bank.id, bank.find_cue_by_name(&r.cue)?.id))
     };
@@ -506,7 +612,7 @@ pub fn build_session_from_project(
                         r.leave.as_ref(),
                         r.enter.as_ref(),
                         r.bridge.as_ref(),
-                        find,
+                        |c| find(session, c),
                     )
                 })
                 .collect();
@@ -527,7 +633,7 @@ pub fn build_session_from_project(
                 .iter()
                 .map(|state| runtime::NamedState {
                     name: state.name.clone(),
-                    cue: state.cue.as_ref().and_then(find),
+                    cue: state.cue.as_ref().and_then(|c| find(session, c)),
                 })
                 .collect(),
         })
@@ -540,12 +646,6 @@ pub fn build_session_from_project(
         {
             cue.rules = found;
         }
-    }
-
-    LoadedSession {
-        session,
-        active_cue: active_cue.or(first_cue),
-        warnings,
     }
 }
 
@@ -782,6 +882,7 @@ mod tests {
             },
             ui_state: Some(UiState {
                 last_selected_cue: Some("Hit".into()),
+                last_selected_bank: Some("SFX".into()),
                 zoom: Some(100.0),
                 snap_enabled: Some(true),
                 snap_interval_samples: Some(4800),

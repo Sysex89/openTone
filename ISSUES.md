@@ -25,3 +25,15 @@ when it is fixed; add new ones as they are found.
    `runtime/src/handle/edit.rs`), and renaming a bank, cue, state group or state accepts a
    name already taken. The editor's own new names ("Bank n", "Cue n", "Group n",
    "State n") skip those taken (`handlers::banks::free_name`).
+4. **Importing several banks at once loses what joins them.** Import adds a file's banks
+   one at a time (`EngineMessage::AddBank`), and `add_bank` in
+   `runtime/src/handle/edit.rs` keeps only what stays inside the one bank: it drops a
+   rule or bridge to a cue of another bank, and renumbers link IDs bank by bank. So
+   importing a project's banks together loses the rules and bridges from one imported
+   bank to another, and elements linked across them come in unlinked. Adding them in one
+   message, with IDs remapped across the whole import, would keep them.
+5. **Renaming a state group, or a state, loses which state is set.** The handle keeps the
+   state last set per group name (`states_now` in `runtime/src/handle.rs`), and
+   `SetStateGroup` replaces the group without carrying that over, nor does
+   `DeleteStateGroup` drop it. After a rename the editor no longer marks the state set
+   ("Set (now)"), and the old entry stays under the old name.

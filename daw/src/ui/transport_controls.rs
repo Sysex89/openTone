@@ -25,43 +25,23 @@ impl TransportControls {
 
             ui.separator();
 
-            // Play/Pause button
-            let play_pause_text = if engine_handle.is_playing() {
-                "Pause"
-            } else {
-                "Play"
-            };
-            let play_color_bg = if engine_handle.is_playing() {
-                egui::Color32::from_rgb(0, 100, 160)
-            } else {
-                ui.style().visuals.widgets.inactive.bg_fill
-            };
-            let play_btn = egui::Button::new(egui::RichText::new(play_pause_text).color(
-                if engine_handle.is_playing() {
-                    egui::Color32::WHITE
-                } else {
-                    ui.style().visuals.widgets.inactive.fg_stroke.color
-                },
-            ))
-            .fill(play_color_bg);
-            if ui.add(play_btn).on_hover_text("Space").clicked() {
+            let playing = engine_handle.is_playing();
+            let play = lit_button(
+                ui,
+                if playing { "Pause" } else { "Play" },
+                playing.then_some(egui::Color32::from_rgb(0, 100, 160)),
+            );
+            if ui.add(play).on_hover_text("Space").clicked() {
                 commands::toggle_play(engine_handle);
             }
-
-            // Stop button - highlight if not playing but playhead > 0
-            let stop_highlight = !engine_handle.is_playing() && state.playhead_position > 0;
-            let stop_btn =
-                egui::Button::new(egui::RichText::new("Stop").color(if stop_highlight {
-                    egui::Color32::WHITE
-                } else {
-                    ui.style().visuals.widgets.inactive.fg_stroke.color
-                }))
-                .fill(if stop_highlight {
-                    egui::Color32::from_rgb(120, 30, 30)
-                } else {
-                    ui.style().visuals.widgets.inactive.bg_fill
-                });
-            if ui.add(stop_btn).clicked() {
+            // Lit while stopped partway, where Stop goes back to the start.
+            let stopped_partway = !playing && state.playhead_position > 0;
+            let stop = lit_button(
+                ui,
+                "Stop",
+                stopped_partway.then_some(egui::Color32::from_rgb(120, 30, 30)),
+            );
+            if ui.add(stop).clicked() {
                 commands::stop(engine_handle);
             }
             if ui
@@ -94,25 +74,13 @@ impl TransportControls {
 
             ui.separator();
 
-            // Loop toggle
-            let loop_label = if state.loop_enabled {
-                "Loop On"
-            } else {
-                "Loop Off"
-            };
-            let loop_btn = egui::Button::new(egui::RichText::new(loop_label).color(
-                if state.loop_enabled {
-                    egui::Color32::WHITE
-                } else {
-                    ui.style().visuals.widgets.inactive.fg_stroke.color
-                },
-            ))
-            .fill(if state.loop_enabled {
-                egui::Color32::from_rgb(0, 120, 0)
-            } else {
-                ui.style().visuals.widgets.inactive.bg_fill
-            });
-            if ui.add(loop_btn).clicked() {
+            let looping = state.loop_enabled;
+            let loop_button = lit_button(
+                ui,
+                if looping { "Loop On" } else { "Loop Off" },
+                looping.then_some(egui::Color32::from_rgb(0, 120, 0)),
+            );
+            if ui.add(loop_button).clicked() {
                 commands::toggle_loop(state, engine_handle);
             }
 
@@ -142,4 +110,15 @@ impl TransportControls {
             }
         });
     }
+}
+
+/// A button with `text`, filled with `lit` (and its text white) when given, else drawn as
+/// buttons are.
+fn lit_button(ui: &egui::Ui, text: &str, lit: Option<egui::Color32>) -> egui::Button<'static> {
+    let idle = &ui.style().visuals.widgets.inactive;
+    let (fill, text_color) = match lit {
+        Some(fill) => (fill, egui::Color32::WHITE),
+        None => (idle.bg_fill, idle.fg_stroke.color),
+    };
+    egui::Button::new(egui::RichText::new(text).color(text_color)).fill(fill)
 }

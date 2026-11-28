@@ -1164,3 +1164,34 @@ fn a_loop_drawn_backwards_on_the_ruler_is_one_undo_step_with_its_switch() {
         "one undo step, the switch with it"
     );
 }
+
+#[test]
+fn a_project_reopens_on_the_cue_it_was_saved_on_even_where_names_repeat() {
+    use daw::handlers::banks;
+    let dir = temp_dir("reopen_cue");
+    let path = dir.join("song.rgxproj");
+    let mut ed = editor();
+    // Two banks, each with a cue named "Intro"; the second bank's on show.
+    banks::rename_cue(&mut ed.engine, 0, 0, "Intro");
+    banks::create_bank(&ed.state, &mut ed.engine);
+    ed.sync();
+    let second = ed.state.banks[1].clone();
+    banks::create_cue(&mut ed.engine, &second);
+    ed.sync();
+    banks::rename_cue(&mut ed.engine, second.id, 0, "Intro");
+    banks::show_cue(&mut ed.state, &mut ed.engine, second.id, Some(0));
+    ed.sync();
+    ed.send(EngineMessage::SaveProject { path: path.clone() });
+    daw::handlers::project::save_project(&mut ed.state, &mut ed.engine, false);
+    ed.sync();
+
+    daw::handlers::project::new_project(&mut ed.state, &mut ed.engine);
+    ed.sync();
+    ed.load(&path, false);
+    assert_eq!(
+        (ed.state.current_bank_id, ed.state.current_cue_id),
+        (Some(second.id), Some(0)),
+        "the second bank's Intro, not the first's"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

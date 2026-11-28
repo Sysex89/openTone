@@ -2,7 +2,7 @@
 //! as collapsing sections of the bank browser.
 
 use eframe::egui;
-use runtime::{AudioEngineHandle, Ducking, StateVoice};
+use runtime::{AudioEngineHandle, Ducking, StateGroup, StateVoice};
 
 use crate::handlers::session;
 use crate::state::DawState;
@@ -82,13 +82,6 @@ pub fn states_section(ui: &mut egui::Ui, engine: &mut AudioEngineHandle, state: 
             })
         })
         .collect();
-    let cue_name = |key: Option<(u64, u64)>| match key {
-        None => "nothing".to_string(),
-        Some(key) => cues
-            .iter()
-            .find(|(k, _)| *k == key)
-            .map_or("(gone)".to_string(), |(_, n)| n.clone()),
-    };
     egui::CollapsingHeader::new("States")
         .id_salt("states")
         .default_open(!groups.is_empty())
@@ -100,108 +93,12 @@ pub fn states_section(ui: &mut egui::Ui, engine: &mut AudioEngineHandle, state: 
             let mut remove = None;
             for (index, group) in groups.iter().enumerate() {
                 ui.push_id(("state_group", index), |ui| {
-                    let mut edited = group.clone();
-                    let mut changed = false;
-                    ui.horizontal(|ui| {
-                        let label = ui.label("Group");
-                        changed |= ui
-                            .add(egui::TextEdit::singleline(&mut edited.name).desired_width(90.0))
-                            .labelled_by(label.id)
-                            .changed();
-                        if ui
-                            .add(Icon::Delete.button(ui, "Remove group").small())
-                            .on_hover_text("Remove group")
-                            .clicked()
-                        {
-                            remove = Some(index);
-                        }
-                    });
-                    let on_bed = matches!(edited.voice, StateVoice::Bed(_));
-                    let mut choice = on_bed;
-                    egui::ComboBox::from_label("Plays on")
-                        .selected_text(if choice { "a bed" } else { "the music" })
-                        .show_ui(ui, |ui| {
-                            ui.selectable_value(&mut choice, false, "the music");
-                            ui.selectable_value(&mut choice, true, "a bed");
-                        });
-                    if choice != on_bed {
-                        edited.voice = if choice {
-                            StateVoice::Bed(edited.name.clone())
-                        } else {
-                            StateVoice::Music
-                        };
-                        changed = true;
-                    }
-                    if let StateVoice::Bed(bed) = &mut edited.voice {
-                        ui.horizontal(|ui| {
-                            let label = ui.label("Bed");
-                            changed |= ui
-                                .add(egui::TextEdit::singleline(bed).desired_width(90.0))
-                                .labelled_by(label.id)
-                                .on_hover_text("Groups naming the same bed share it")
-                                .changed();
-                        });
-                    }
-                    let now = engine.state(&group.name).map(str::to_string);
-                    let mut remove_state = None;
-                    for (i, named) in edited.states.iter_mut().enumerate() {
-                        ui.push_id(("state", i), |ui| {
-                            ui.horizontal(|ui| {
-                                let current = now.as_deref() == Some(named.name.as_str());
-                                if ui
-                                    .add_enabled(
-                                        engine.is_playing(),
-                                        egui::Button::new(if current {
-                                            "Set (now)"
-                                        } else {
-                                            "Set"
-                                        }),
-                                    )
-                                    .on_hover_text("Set this state, as a game does")
-                                    .on_disabled_hover_text("While the music plays")
-                                    .clicked()
-                                {
-                                    engine.set_state(&group.name, &named.name);
-                                }
-                                changed |= ui
-                                    .add(
-                                        egui::TextEdit::singleline(&mut named.name)
-                                            .desired_width(70.0),
-                                    )
-                                    .changed();
-                                egui::ComboBox::new("state_cue", "cue")
-                                    .selected_text(cue_name(named.cue))
-                                    .show_ui(ui, |ui| {
-                                        changed |= ui
-                                            .selectable_value(&mut named.cue, None, "nothing")
-                                            .changed();
-                                        for (key, name) in &cues {
-                                            changed |= ui
-                                                .selectable_value(&mut named.cue, Some(*key), name)
-                                                .changed();
-                                        }
-                                    });
-                                if ui
-                                    .add(Icon::Close.button(ui, "Remove state").small())
-                                    .on_hover_text("Remove state")
-                                    .clicked()
-                                {
-                                    remove_state = Some(i);
-                                }
-                            });
-                        });
-                    }
-                    if let Some(i) = remove_state {
-                        edited.states.remove(i);
-                        changed = true;
-                    }
-                    if ui.button("Add a state").clicked() {
-                        let state = session::new_state(&edited);
-                        edited.states.push(state);
-                        changed = true;
-                    }
-                    if changed {
+                    let (edited, removed) = group_editor(ui, engine, group, &cues);
+                    if let Some(edited) = edited {
                         session::set_state_group(engine, index, edited);
+                    }
+                    if removed {
+                        remove = Some(index);
                     }
                     ui.separator();
                 });
@@ -213,4 +110,133 @@ pub fn states_section(ui: &mut egui::Ui, engine: &mut AudioEngineHandle, state: 
                 session::add_state_group(engine, &groups);
             }
         });
+}
+
+/// A state group: its name, the voice it plays on, and its states. Returns the group as
+/// edited, if it changed, and whether it was removed.
+fn group_editor(
+    ui: &mut egui::Ui,
+    engine: &mut AudioEngineHandle,
+    group: &StateGroup,
+    cues: &[((u64, u64), String)],
+) -> (Option<StateGroup>, bool) {
+    let mut edited = group.clone();
+    let mut changed = false;
+    let mut removed = false;
+    ui.horizontal(|ui| {
+        let label = ui.label("Group");
+        let field = egui::TextEdit::singleline(&mut edited.name).desired_width(90.0);
+        changed |= ui.add(field).labelled_by(label.id).changed();
+        removed = ui
+            .add(Icon::Delete.button(ui, "Remove group").small())
+            .on_hover_text("Remove group")
+            .clicked();
+    });
+    changed |= voice_choice(ui, &mut edited);
+    let now = engine.state(&group.name).map(str::to_string);
+    let mut remove_state = None;
+    for (i, named) in edited.states.iter_mut().enumerate() {
+        ui.push_id(("state", i), |ui| {
+            let current = now.as_deref() == Some(named.name.as_str());
+            let (state_changed, state_removed) =
+                state_row(ui, engine, &group.name, named, current, cues);
+            changed |= state_changed;
+            if state_removed {
+                remove_state = Some(i);
+            }
+        });
+    }
+    if let Some(i) = remove_state {
+        edited.states.remove(i);
+        changed = true;
+    }
+    if ui.button("Add a state").clicked() {
+        let state = session::new_state(&edited);
+        edited.states.push(state);
+        changed = true;
+    }
+    (changed.then_some(edited), removed)
+}
+
+/// Whether a group plays on the music or on a bed, and which bed.
+fn voice_choice(ui: &mut egui::Ui, group: &mut StateGroup) -> bool {
+    let on_bed = matches!(group.voice, StateVoice::Bed(_));
+    let mut choice = on_bed;
+    egui::ComboBox::from_label("Plays on")
+        .selected_text(if choice { "a bed" } else { "the music" })
+        .show_ui(ui, |ui| {
+            ui.selectable_value(&mut choice, false, "the music");
+            ui.selectable_value(&mut choice, true, "a bed");
+        });
+    let mut changed = choice != on_bed;
+    if changed {
+        group.voice = if choice {
+            StateVoice::Bed(group.name.clone())
+        } else {
+            StateVoice::Music
+        };
+    }
+    if let StateVoice::Bed(bed) = &mut group.voice {
+        ui.horizontal(|ui| {
+            let label = ui.label("Bed");
+            changed |= ui
+                .add(egui::TextEdit::singleline(bed).desired_width(90.0))
+                .labelled_by(label.id)
+                .on_hover_text("Groups naming the same bed share it")
+                .changed();
+        });
+    }
+    changed
+}
+
+/// One state of group `group_name`: set it as a game does (while the music plays), its
+/// name, its cue. Returns whether it changed and whether it was removed.
+fn state_row(
+    ui: &mut egui::Ui,
+    engine: &mut AudioEngineHandle,
+    group_name: &str,
+    named: &mut runtime::NamedState,
+    current: bool,
+    cues: &[((u64, u64), String)],
+) -> (bool, bool) {
+    let cue_name = |key: Option<(u64, u64)>| match key {
+        None => "nothing".to_string(),
+        Some(key) => cues
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map_or("(gone)".to_string(), |(_, n)| n.clone()),
+    };
+    let mut changed = false;
+    let mut removed = false;
+    ui.horizontal(|ui| {
+        let set = egui::Button::new(if current { "Set (now)" } else { "Set" });
+        if ui
+            .add_enabled(engine.is_playing(), set)
+            .on_hover_text("Set this state, as a game does")
+            .on_disabled_hover_text("While the music plays")
+            .clicked()
+        {
+            engine.set_state(group_name, &named.name);
+        }
+        changed |= ui
+            .add(egui::TextEdit::singleline(&mut named.name).desired_width(70.0))
+            .changed();
+        egui::ComboBox::new("state_cue", "cue")
+            .selected_text(cue_name(named.cue))
+            .show_ui(ui, |ui| {
+                changed |= ui
+                    .selectable_value(&mut named.cue, None, "nothing")
+                    .changed();
+                for (key, name) in cues {
+                    changed |= ui
+                        .selectable_value(&mut named.cue, Some(*key), name)
+                        .changed();
+                }
+            });
+        removed = ui
+            .add(Icon::Close.button(ui, "Remove state").small())
+            .on_hover_text("Remove state")
+            .clicked();
+    });
+    (changed, removed)
 }

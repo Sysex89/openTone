@@ -1470,134 +1470,33 @@ fn conditional_editor(
     };
     let clip_count = element.clips.len() as u32;
 
-    let strategy_name = |s: &ConditionStrategy| match s {
-        ConditionStrategy::FirstMatch => "First match",
-        ConditionStrategy::Weighted => "Weighted mix",
-        ConditionStrategy::AllPass => "Equal mix",
-    };
-    egui::ComboBox::from_label("Strategy")
-        .selected_text(strategy_name(&spec.strategy))
-        .show_ui(ui, |ui| {
-            for (strategy, hint) in [
-                (
-                    ConditionStrategy::FirstMatch,
-                    "The first rule that holds (lowest priority number first) picks the clip",
-                ),
-                (
-                    ConditionStrategy::Weighted,
-                    "The clips of all rules that hold play together, mixed by weight",
-                ),
-                (
-                    ConditionStrategy::AllPass,
-                    "The clips of all rules that hold play together at equal level",
-                ),
-            ] {
-                let selected = strategy_name(&spec.strategy) == strategy_name(&strategy);
-                if ui
-                    .selectable_label(selected, strategy_name(&strategy))
-                    .on_hover_text(hint)
-                    .clicked()
-                    && !selected
-                {
-                    spec.strategy = strategy;
-                    changed = true;
-                }
-            }
-        });
-
-    let mut default_clip = spec.default_clip;
-    egui::ComboBox::from_label("Otherwise")
-        .selected_text(default_clip.map_or("First clip".to_string(), clip_label))
-        .show_ui(ui, |ui| {
-            ui.selectable_value(&mut default_clip, None, "First clip");
-            for index in 0..clip_count {
-                ui.selectable_value(&mut default_clip, Some(index), clip_label(index));
-            }
-        })
-        .response
-        .on_hover_text("The clip played when no rule holds");
-    if default_clip != spec.default_clip {
-        spec.default_clip = default_clip;
-        changed = true;
-    }
-    let (text, hover) = match fallback {
-        FallbackStanding::Plays => ("Otherwise plays now", "No rule holds with these values"),
-        FallbackStanding::Unused => ("Otherwise: not now", "A rule plays instead"),
-        FallbackStanding::DecidedInPlay => (
-            "Otherwise plays unless a rule decided in play holds",
-            "Rules that depend on the playhead, the pass or chance are decided as it plays",
-        ),
-    };
-    let color = match fallback {
-        FallbackStanding::Plays => PLAYS_COLOR,
-        FallbackStanding::Unused => ui.visuals().weak_text_color(),
-        FallbackStanding::DecidedInPlay => IN_PLAY_COLOR,
-    };
-    ui.label(egui::RichText::new(text).small().color(color))
-        .on_hover_text(hover);
+    changed |= strategy_choice(ui, &mut spec.strategy);
+    changed |= fallback_editor(
+        ui,
+        &mut spec.default_clip,
+        fallback,
+        clip_count,
+        &clip_label,
+    );
     changed |= switch_editor(ui, &mut spec.switch);
 
     ui.separator();
-    let first_match = matches!(spec.strategy, ConditionStrategy::FirstMatch);
-    let weighted = matches!(spec.strategy, ConditionStrategy::Weighted);
+    let context = RuleContext {
+        strategy: spec.strategy.clone(),
+        clip_count,
+        clip_label: &clip_label,
+        sample_rate,
+        param,
+    };
     let mut remove = None;
     for (index, rule) in spec.rules.iter_mut().enumerate() {
         ui.push_id(index, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(format!("Rule {}", index + 1));
-                if let Some(&standing) = standings.get(index) {
-                    standing_label(ui, standing, &rule.predicate, param);
-                }
-                if ui
-                    .add(Icon::Close.button(ui, "Remove rule").small())
-                    .on_hover_text("Remove rule")
-                    .clicked()
-                {
-                    remove = Some(index);
-                }
-            });
-            changed |= predicate_editor(ui, &mut rule.predicate, sample_rate);
-            let mut target = rule.target_clip;
-            egui::ComboBox::from_label("plays")
-                .selected_text(clip_label(target))
-                .show_ui(ui, |ui| {
-                    for clip in 0..clip_count.max(target + 1) {
-                        ui.selectable_value(&mut target, clip, clip_label(clip));
-                    }
-                });
-            if target != rule.target_clip {
-                rule.target_clip = target;
-                changed = true;
+            let standing = standings.get(index).copied();
+            let (edited, removed) = rule_row(ui, index, rule, standing, &context);
+            changed |= edited;
+            if removed {
+                remove = Some(index);
             }
-            ui.horizontal(|ui| {
-                if first_match {
-                    let mut priority = rule.priority.unwrap_or(0);
-                    ui.label("Priority");
-                    if ui
-                        .add(egui::DragValue::new(&mut priority).speed(0.1))
-                        .on_hover_text("Rules are tried from the lowest number up")
-                        .changed()
-                    {
-                        rule.priority = Some(priority);
-                        changed = true;
-                    }
-                }
-                if weighted {
-                    let mut weight = rule.weight.unwrap_or(1.0);
-                    ui.label("Weight");
-                    if ui
-                        .add(
-                            egui::DragValue::new(&mut weight)
-                                .range(0.0..=100.0)
-                                .speed(0.01),
-                        )
-                        .changed()
-                    {
-                        rule.weight = Some(weight);
-                        changed = true;
-                    }
-                }
-            });
             ui.separator();
         });
     }
@@ -1615,6 +1514,161 @@ fn conditional_editor(
         changed = true;
     }
     changed
+}
+
+/// How a Conditional element combines the rules that hold.
+fn strategy_choice(ui: &mut egui::Ui, strategy: &mut ConditionStrategy) -> bool {
+    let name = |s: &ConditionStrategy| match s {
+        ConditionStrategy::FirstMatch => "First match",
+        ConditionStrategy::Weighted => "Weighted mix",
+        ConditionStrategy::AllPass => "Equal mix",
+    };
+    let mut changed = false;
+    egui::ComboBox::from_label("Strategy")
+        .selected_text(name(strategy))
+        .show_ui(ui, |ui| {
+            for (option, hint) in [
+                (
+                    ConditionStrategy::FirstMatch,
+                    "The first rule that holds (lowest priority number first) picks the clip",
+                ),
+                (
+                    ConditionStrategy::Weighted,
+                    "The clips of all rules that hold play together, mixed by weight",
+                ),
+                (
+                    ConditionStrategy::AllPass,
+                    "The clips of all rules that hold play together at equal level",
+                ),
+            ] {
+                let selected = name(strategy) == name(&option);
+                if ui
+                    .selectable_label(selected, name(&option))
+                    .on_hover_text(hint)
+                    .clicked()
+                    && !selected
+                {
+                    *strategy = option;
+                    changed = true;
+                }
+            }
+        });
+    changed
+}
+
+/// The clip played when no rule holds, and whether it plays with the values now.
+fn fallback_editor(
+    ui: &mut egui::Ui,
+    default_clip: &mut Option<u32>,
+    fallback: FallbackStanding,
+    clip_count: u32,
+    clip_label: &dyn Fn(u32) -> String,
+) -> bool {
+    let mut chosen = *default_clip;
+    egui::ComboBox::from_label("Otherwise")
+        .selected_text(chosen.map_or("First clip".to_string(), clip_label))
+        .show_ui(ui, |ui| {
+            ui.selectable_value(&mut chosen, None, "First clip");
+            for index in 0..clip_count {
+                ui.selectable_value(&mut chosen, Some(index), clip_label(index));
+            }
+        })
+        .response
+        .on_hover_text("The clip played when no rule holds");
+    let (text, hover, color) = match fallback {
+        FallbackStanding::Plays => (
+            "Otherwise plays now",
+            "No rule holds with these values",
+            PLAYS_COLOR,
+        ),
+        FallbackStanding::Unused => (
+            "Otherwise: not now",
+            "A rule plays instead",
+            ui.visuals().weak_text_color(),
+        ),
+        FallbackStanding::DecidedInPlay => (
+            "Otherwise plays unless a rule decided in play holds",
+            "Rules that depend on the playhead, the pass or chance are decided as it plays",
+            IN_PLAY_COLOR,
+        ),
+    };
+    ui.label(egui::RichText::new(text).small().color(color))
+        .on_hover_text(hover);
+    let changed = chosen != *default_clip;
+    *default_clip = chosen;
+    changed
+}
+
+/// What every rule of a Conditional element is edited with.
+struct RuleContext<'a> {
+    strategy: ConditionStrategy,
+    clip_count: u32,
+    clip_label: &'a dyn Fn(u32) -> String,
+    sample_rate: u32,
+    param: &'a dyn Fn(&str) -> f32,
+}
+
+/// One rule: how it stands now, its condition, the clip it plays, and its priority (first
+/// match) or weight (weighted mix). Returns whether it changed and whether it was removed.
+fn rule_row(
+    ui: &mut egui::Ui,
+    index: usize,
+    rule: &mut ConditionRule,
+    standing: Option<RuleStanding>,
+    context: &RuleContext<'_>,
+) -> (bool, bool) {
+    let mut changed = false;
+    let mut removed = false;
+    ui.horizontal(|ui| {
+        ui.label(format!("Rule {}", index + 1));
+        if let Some(standing) = standing {
+            standing_label(ui, standing, &rule.predicate, context.param);
+        }
+        removed = ui
+            .add(Icon::Close.button(ui, "Remove rule").small())
+            .on_hover_text("Remove rule")
+            .clicked();
+    });
+    changed |= predicate_editor(ui, &mut rule.predicate, context.sample_rate);
+    let mut target = rule.target_clip;
+    egui::ComboBox::from_label("plays")
+        .selected_text((context.clip_label)(target))
+        .show_ui(ui, |ui| {
+            for clip in 0..context.clip_count.max(target + 1) {
+                ui.selectable_value(&mut target, clip, (context.clip_label)(clip));
+            }
+        });
+    if target != rule.target_clip {
+        rule.target_clip = target;
+        changed = true;
+    }
+    ui.horizontal(|ui| match context.strategy {
+        ConditionStrategy::FirstMatch => {
+            let mut priority = rule.priority.unwrap_or(0);
+            ui.label("Priority");
+            if ui
+                .add(egui::DragValue::new(&mut priority).speed(0.1))
+                .on_hover_text("Rules are tried from the lowest number up")
+                .changed()
+            {
+                rule.priority = Some(priority);
+                changed = true;
+            }
+        }
+        ConditionStrategy::Weighted => {
+            let mut weight = rule.weight.unwrap_or(1.0);
+            ui.label("Weight");
+            let field = egui::DragValue::new(&mut weight)
+                .range(0.0..=100.0)
+                .speed(0.01);
+            if ui.add(field).changed() {
+                rule.weight = Some(weight);
+                changed = true;
+            }
+        }
+        ConditionStrategy::AllPass => {}
+    });
+    (changed, removed)
 }
 
 /// Colour of a rule or fallback that plays with the values now.

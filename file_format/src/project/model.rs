@@ -625,6 +625,10 @@ pub struct ProjectAsset {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UiState {
     pub last_selected_cue: Option<String>,
+    /// The bank of `last_selected_cue`, which cues of other banks may share the name of
+    /// (added in project format 1.14; older files find the first cue of the name).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_selected_bank: Option<String>,
     pub zoom: Option<f32>,
     pub snap_enabled: Option<bool>,
     pub snap_interval_samples: Option<u64>,

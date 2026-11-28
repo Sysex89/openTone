@@ -252,6 +252,7 @@ fn sample_project() -> Project {
         },
         ui_state: Some(UiState {
             last_selected_cue: Some("C".into()),
+            last_selected_bank: Some("B".into()),
             zoom: Some(150.0),
             snap_enabled: Some(false),
             snap_interval_samples: Some(441),

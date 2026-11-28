@@ -513,8 +513,7 @@ fn apply_loop(state: &mut DawState, engine: &mut AudioEngineHandle, start: u64, 
 /// Send the loop range `state` holds, its end moved to at least 10 ms after its start first,
 /// as the engine keeps it, so the editor shows the loop that plays.
 pub fn send_loop_range(state: &mut DawState, engine: &mut AudioEngineHandle) {
-    let min_len = (state.sample_rate as u64 / 100).max(1);
-    state.loop_end = state.loop_end.max(state.loop_start + min_len);
+    state.loop_end = state.loop_end.max(state.loop_start + min_loop(state));
     engine.send(EngineMessage::SetLoopRange {
         start: state.loop_start,
         end: state.loop_end,
@@ -562,6 +561,69 @@ pub fn set_loop_end(state: &mut DawState, engine: &mut AudioEngineHandle, end: L
     }
     state.loop_enabled = true;
     engine.send(EngineMessage::SetLoopEnabled { enabled: true });
+    send_loop_range(state, engine);
+}
+
+/// The shortest loop, as the engine keeps it: 10 ms.
+fn min_loop(state: &DawState) -> u64 {
+    (state.sample_rate as u64 / 100).max(1)
+}
+
+/// One end of the loop being dragged on the timeline.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LoopDrag {
+    pub end: LoopEnd,
+    /// Where that end was when the drag began.
+    pub from: u64,
+    /// Whether the drag has sent an edit yet: later ones join its undo step.
+    pub sent: bool,
+}
+
+/// Take hold of one end of the loop.
+pub fn begin_loop_drag(state: &mut DawState, end: LoopEnd) {
+    let from = match end {
+        LoopEnd::Start => state.loop_start,
+        LoopEnd::End => state.loop_end,
+    };
+    state.interaction.loop_drag = Some(LoopDrag {
+        end,
+        from,
+        sent: false,
+    });
+}
+
+/// Move the end being dragged to `delta` samples from where it was taken, snapped, and
+/// never nearer the other end than the shortest loop. The whole drag is one undo step.
+pub fn drag_loop(state: &mut DawState, engine: &mut AudioEngineHandle, delta: i64) {
+    let Some(drag) = state.interaction.loop_drag else {
+        return;
+    };
+    let to = state.snapper().snap(drag.from as i64 + delta) as u64;
+    let min = min_loop(state);
+    let (start, end) = match drag.end {
+        LoopEnd::Start => (to.min(state.loop_end.saturating_sub(min)), state.loop_end),
+        LoopEnd::End => (state.loop_start, to.max(state.loop_start + min)),
+    };
+    if (start, end) == (state.loop_start, state.loop_end) {
+        return;
+    }
+    (state.loop_start, state.loop_end) = (start, end);
+    if drag.sent {
+        engine.continue_undo_step();
+    }
+    send_loop_range(state, engine);
+    state.interaction.loop_drag = Some(LoopDrag { sent: true, ..drag });
+}
+
+/// Move whichever end of the loop is nearer `time` to it, snapped (Alt+click on the ruler).
+pub fn move_nearer_loop_end(state: &mut DawState, engine: &mut AudioEngineHandle, time: u64) {
+    let to = state.snapper().snap(time as i64) as u64;
+    let min = min_loop(state);
+    if time.abs_diff(state.loop_start) <= time.abs_diff(state.loop_end) {
+        state.loop_start = to.min(state.loop_end.saturating_sub(min));
+    } else {
+        state.loop_end = to.max(state.loop_start + min);
+    }
     send_loop_range(state, engine);
 }
 

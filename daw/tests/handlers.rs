@@ -1070,3 +1070,63 @@ fn a_bank_file_is_imported_as_a_new_bank_with_its_parameter_definitions() {
     assert!(ed.engine.can_undo(), "an import can be undone");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// ---------- Dragging the loop's ends ----------
+
+#[test]
+fn a_loop_end_drag_is_one_undo_step() {
+    use commands::LoopEnd;
+    let mut ed = editor();
+    commands::set_loop_range(&mut ed.state, &mut ed.engine, S, 2 * S);
+    ed.sync();
+    // An edit to something else, so the drag starts an undo step of its own: edits to one
+    // thing less than a second apart join (see ISSUES.md).
+    ed.send(move_element(1, 3 * S, S));
+    commands::begin_loop_drag(&mut ed.state, LoopEnd::End);
+    // The drag's steps join through `continue_undo_step`, however far apart they come;
+    // here they come at once, so this checks the steps make one undo step, not the wait.
+    for tenths in 1..=5 {
+        commands::drag_loop(&mut ed.state, &mut ed.engine, tenths * S as i64 / 10);
+        ed.sync();
+    }
+    assert_eq!(ed.engine_loop(), (true, S, 25 * S / 10));
+    ed.undo();
+    assert_eq!(ed.engine_loop(), (true, S, 2 * S), "one undo step");
+}
+
+#[test]
+fn a_dragged_loop_end_stops_at_the_shortest_loop_and_leaves_the_other_end() {
+    use commands::LoopEnd;
+    let mut ed = editor();
+    commands::set_loop_range(&mut ed.state, &mut ed.engine, S, 2 * S);
+    ed.sync();
+    let ten_ms = S / 100;
+    commands::begin_loop_drag(&mut ed.state, LoopEnd::Start);
+    commands::drag_loop(&mut ed.state, &mut ed.engine, 5 * S as i64);
+    ed.sync();
+    assert_eq!(ed.engine_loop(), (true, 2 * S - ten_ms, 2 * S));
+    ed.state.interaction.loop_drag = None;
+    commands::begin_loop_drag(&mut ed.state, LoopEnd::End);
+    commands::drag_loop(&mut ed.state, &mut ed.engine, -5 * S as i64);
+    ed.sync();
+    assert_eq!(ed.engine_loop(), (true, 2 * S - ten_ms, 2 * S));
+}
+
+#[test]
+fn alt_click_moves_the_nearer_loop_end_snapped() {
+    let mut ed = editor();
+    ed.state.snap_enabled = true;
+    ed.state.snap_interval_samples = S / 2;
+    commands::set_loop_range(&mut ed.state, &mut ed.engine, S, 3 * S);
+    ed.sync();
+    commands::move_nearer_loop_end(&mut ed.state, &mut ed.engine, 7 * S / 10);
+    ed.sync();
+    assert_eq!(
+        ed.engine_loop(),
+        (true, S / 2, 3 * S),
+        "the start, to the grid"
+    );
+    commands::move_nearer_loop_end(&mut ed.state, &mut ed.engine, 33 * S / 10);
+    ed.sync();
+    assert_eq!(ed.engine_loop(), (true, S / 2, 7 * S / 2), "the end");
+}

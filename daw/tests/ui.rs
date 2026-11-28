@@ -3704,3 +3704,30 @@ fn deleting_the_selected_track_drops_its_selection() {
     daw::handlers::commands::delete_track(&mut app.state, &mut app.engine, 0);
     assert_eq!(harness.state().state.selection.selected_layer_id, None);
 }
+
+#[test]
+fn an_element_grabbed_on_a_loop_edge_moves_the_edge_and_not_the_element() {
+    let mut harness = drag_app(&[]);
+    harness
+        .state_mut()
+        .engine
+        .send(EngineMessage::SetLoopEnabled { enabled: true });
+    harness
+        .state_mut()
+        .engine
+        .send(EngineMessage::SetLoopRange {
+            start: 0,
+            end: 3 * S / 2,
+        });
+    // Element 1 (1 s to 2 s) selected, so it can be dragged; the loop ends inside it.
+    harness.state_mut().state.select_element(1);
+    harness.run_steps(3);
+    let from = timeline_pos(&harness, 1.5, 40.0);
+    drag(&mut harness, from, 30.0, |_| {});
+    assert_eq!(
+        harness.state().state.loop_end,
+        18 * S / 10,
+        "the edge moved"
+    );
+    assert_eq!(layout(&harness, 1).0, S, "the element stayed");
+}

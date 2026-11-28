@@ -159,7 +159,9 @@ impl DragDropHandler {
         pointer_pos: Pos,
         clip_rect_min: Pos,
     ) {
-        if state.selection.selected_clip_id == Some(clip_id) {
+        if state.selection.selected_clip_id == Some(clip_id)
+            && state.interaction.loop_drag.is_none()
+        {
             state.interaction.dragging_clip = Some(ClipDragState {
                 clip_id,
                 offset: pointer_pos - clip_rect_min,
@@ -178,7 +180,9 @@ impl DragDropHandler {
         lane: usize,
         total_lanes: usize,
     ) {
-        if state.selection.selected_clip_id == Some(clip_id) {
+        if state.selection.selected_clip_id == Some(clip_id)
+            && state.interaction.loop_drag.is_none()
+        {
             state.interaction.dragging_clip = Some(ClipDragState {
                 clip_id,
                 offset: pointer_pos - clip_rect_min,
@@ -196,6 +200,9 @@ impl DragDropHandler {
         element_rect_min: Pos,
     ) {
         // Check if this element is part of the current selection
+        if state.interaction.loop_drag.is_some() {
+            return;
+        }
         if state.selection.selected_element_id == Some(element_id)
             || state.selection.selected_element_ids.contains(&element_id)
         {
@@ -221,7 +228,9 @@ impl DragDropHandler {
 
     /// Start resizing an element
     pub fn start_element_resize(state: &mut DawState, element_id: u64, edge: ElementEdge) {
-        if state.selection.selected_element_id == Some(element_id) {
+        if state.selection.selected_element_id == Some(element_id)
+            && state.interaction.loop_drag.is_none()
+        {
             // Find the element to get its current dimensions
             if let Some(current_cue) = state.current_cue() {
                 for layer in &current_cue.layers {

@@ -249,6 +249,8 @@ pub struct InteractionState {
     pub clip_edit: Option<crate::handlers::clip_edit::ClipEditDrag>,
     /// A marker or jump region being dragged on the ruler.
     pub mark_drag: Option<crate::handlers::mark_drag::MarkDrag>,
+    /// An end of the loop being dragged. While it is, no other drag starts.
+    pub loop_drag: Option<crate::handlers::commands::LoopDrag>,
 }
 
 /// Alt+drag on a clip, setting its gain.
@@ -374,6 +376,7 @@ impl DawState {
                 gain_drag: None,
                 clip_edit: None,
                 mark_drag: None,
+                loop_drag: None,
             },
             config: DawConfig::default(),
             bank_browser_state: BankBrowserState::default(),
@@ -558,7 +561,6 @@ impl DawState {
         "No clip selected".to_string()
     }
 
-    /// Clear all selections
     /// Call off every drag and close the context menu: what they act on is gone (another
     /// cue or session).
     pub fn cancel_interactions(&mut self) {
@@ -570,6 +572,7 @@ impl DawState {
         interaction.gain_drag = None;
         interaction.clip_edit = None;
         interaction.mark_drag = None;
+        interaction.loop_drag = None;
     }
 
     pub fn clear_selection(&mut self) {

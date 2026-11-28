@@ -165,6 +165,9 @@ const MIN_CLIP_SECONDS: f64 = 0.01;
 
 /// Start dragging `part` of `clip`, whose element starts at `element_start`.
 pub fn begin(state: &mut DawState, clip: &ClipInfo, element_start: u64, part: ClipPart) {
+    if state.interaction.loop_drag.is_some() {
+        return;
+    }
     state.interaction.clip_edit = Some(ClipEditDrag {
         clip_id: clip.id,
         part,

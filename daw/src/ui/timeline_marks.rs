@@ -136,6 +136,7 @@ pub fn show(
             menu = Some((pos, MenuTarget::Jump { jump_id: jump.id }));
         }
         if response.drag_started_by(egui::PointerButton::Primary)
+            && state.interaction.loop_drag.is_none()
             && let Some(origin) = ui.input(|i| i.pointer.press_origin())
         {
             state.select_jump(jump.id);
@@ -201,7 +202,9 @@ pub fn show(
                 },
             ));
         }
-        if response.drag_started_by(egui::PointerButton::Primary) {
+        if response.drag_started_by(egui::PointerButton::Primary)
+            && state.interaction.loop_drag.is_none()
+        {
             state.select_marker(marker.id);
             state.interaction.mark_drag = Some(MarkDrag::Marker {
                 id: marker.id,
@@ -262,7 +265,9 @@ pub fn show(
                 },
             ));
         }
-        if response.drag_started_by(egui::PointerButton::Primary) {
+        if response.drag_started_by(egui::PointerButton::Primary)
+            && state.interaction.loop_drag.is_none()
+        {
             state.select_tempo(marker.id);
             state.interaction.mark_drag = Some(MarkDrag::Tempo {
                 from: marker.clone(),

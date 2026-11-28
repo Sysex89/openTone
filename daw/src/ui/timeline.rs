@@ -1,7 +1,8 @@
 use crate::{
     AudioEngineHandle,
     handlers::{
-        clip_edit, commands,
+        clip_edit,
+        commands::{self, LoopEnd},
         drag_drop::{self, DragDropHandler},
         selection::SelectionHandler,
     },
@@ -697,7 +698,10 @@ impl Timeline {
                 .filter(|_| clip_response.drag_started_by(egui::PointerButton::Primary));
             if let Some(part) = grabbed {
                 clip_edit::begin(state, clip, element.start_time_samples, part);
-            } else if clip_response.drag_started_by(egui::PointerButton::Primary) && alt_held {
+            } else if clip_response.drag_started_by(egui::PointerButton::Primary)
+                && alt_held
+                && state.interaction.loop_drag.is_none()
+            {
                 // Alt+drag sets the gain instead of moving the clip.
                 let start_db = clip.gain_db.max(MIN_CLIP_GAIN_DB);
                 state.interaction.gain_drag = Some(GainDragState {
@@ -1204,135 +1208,69 @@ impl Timeline {
         );
     }
 
+    /// Drags on the loop's ends (anywhere down the timeline, not with Shift, which draws a
+    /// new range on the ruler), and Alt+click on the ruler, which moves the nearer end there.
+    /// The drag is `state.interaction.loop_drag`; while it lasts no other drag starts.
     fn handle_loop_interaction(
         state: &mut DawState,
         engine_handle: &mut AudioEngineHandle,
         ui: &mut egui::Ui,
         timeline_rect: egui::Rect,
     ) {
-        let drag_start_id = ui.scope_id().with("loop_drag_start");
-        let drag_end_id = ui.scope_id().with("loop_drag_end");
-        let anchor_id = ui.scope_id().with("loop_drag_anchor");
+        let pointer = ui.input(|i| i.pointer.clone());
+        // Released, even outside the window (where `hover_pos()` is `None`), the drag ends.
+        if !state.loop_enabled || pointer.primary_released() || !pointer.primary_down() {
+            state.interaction.loop_drag = None;
+        }
         if !state.loop_enabled {
-            ui.memory_mut(|m| {
-                m.data.remove::<bool>(drag_start_id);
-                m.data.remove::<bool>(drag_end_id);
-                m.data.remove::<(f32, u64)>(anchor_id);
-            });
             return;
         }
-        let pointer = ui.input(|i| i.pointer.clone());
-        // Always release the drag when the primary button is no longer held, even if the
-        // pointer left the window (`hover_pos()` is `None`).
-        if pointer.primary_released() || !pointer.primary_down() {
-            ui.memory_mut(|m| {
-                m.data.remove::<bool>(drag_start_id);
-                m.data.remove::<bool>(drag_end_id);
-                m.data.remove::<(f32, u64)>(anchor_id);
-            });
+        let Some(pos) = pointer.hover_pos() else {
+            return;
+        };
+        let x_of = |t: u64| {
+            timeline_rect.min.x
+                + (t as i64 - state.viewport.view_offset_samples) as f32 * state.viewport.zoom
+                    / state.sample_rate as f32
+        };
+        let (start_x, end_x) = (x_of(state.loop_start), x_of(state.loop_end));
+        let interaction = &state.interaction;
+        let idle = interaction.dragging_clip.is_none()
+            && interaction.dragging_element.is_none()
+            && interaction.resizing_element.is_none()
+            && interaction.clip_edit.is_none()
+            && interaction.gain_drag.is_none()
+            && interaction.mark_drag.is_none()
+            && interaction.context_menu.is_none();
+        let shift = ui.input(|i| i.modifiers.shift);
+        let in_timeline = (timeline_rect.top()..=timeline_rect.bottom()).contains(&pos.y);
+        if pointer.primary_pressed() && !shift && idle && in_timeline {
+            // Within 6 px of an end; of both, the nearer.
+            const GRAB: f32 = 6.0;
+            let (to_start, to_end) = ((pos.x - start_x).abs(), (pos.x - end_x).abs());
+            if to_start <= GRAB && to_start <= to_end {
+                commands::begin_loop_drag(state, LoopEnd::Start);
+            } else if to_end <= GRAB {
+                commands::begin_loop_drag(state, LoopEnd::End);
+            }
         }
-        let samples_to_pixels = state.viewport.zoom / state.sample_rate as f32;
-        if let Some(pos) = pointer.hover_pos() {
-            let start_x = timeline_rect.min.x
-                + (state.loop_start as i64 - state.viewport.view_offset_samples) as f32
-                    * samples_to_pixels;
-            let end_x = timeline_rect.min.x
-                + (state.loop_end as i64 - state.viewport.view_offset_samples) as f32
-                    * samples_to_pixels;
-            let handle_w = 6.0;
-            let start_handle = egui::Rect::from_min_max(
-                egui::pos2(start_x - handle_w, timeline_rect.top()),
-                egui::pos2(start_x + handle_w, timeline_rect.bottom()),
-            );
-            let end_handle = egui::Rect::from_min_max(
-                egui::pos2(end_x - handle_w, timeline_rect.top()),
-                egui::pos2(end_x + handle_w, timeline_rect.bottom()),
-            );
-            let mut changed = false;
-            // Shift+drag on the ruler draws a new range instead.
-            let shift = ui.input(|i| i.modifiers.shift);
-            let idle = state.interaction.dragging_clip.is_none()
-                && state.interaction.dragging_element.is_none()
-                && state.interaction.resizing_element.is_none()
-                && state.interaction.clip_edit.is_none()
-                && state.interaction.mark_drag.is_none()
-                && state.interaction.context_menu.is_none();
-            if pointer.primary_pressed() && !shift && idle {
-                let in_start = start_handle.contains(pos);
-                let in_end = end_handle.contains(pos);
-                let pick_start =
-                    in_start && (!in_end || (pos.x - start_x).abs() <= (pos.x - end_x).abs());
-                if pick_start {
-                    ui.memory_mut(|m| {
-                        m.data.insert_temp::<bool>(drag_start_id, true);
-                        m.data.remove::<bool>(drag_end_id);
-                        m.data
-                            .insert_temp::<(f32, u64)>(anchor_id, (pos.x, state.loop_start));
-                    });
-                } else if in_end {
-                    ui.memory_mut(|m| {
-                        m.data.insert_temp::<bool>(drag_end_id, true);
-                        m.data.remove::<bool>(drag_start_id);
-                        m.data
-                            .insert_temp::<(f32, u64)>(anchor_id, (pos.x, state.loop_end));
-                    });
-                }
-            }
-            let dragging_start = ui
-                .memory(|m| m.data.get_temp::<bool>(drag_start_id))
-                .unwrap_or(false);
-            let dragging_end = ui
-                .memory(|m| m.data.get_temp::<bool>(drag_end_id))
-                .unwrap_or(false);
-            if (dragging_start || dragging_end)
-                && let Some((anchor_x, anchor_sample)) =
-                    ui.memory(|m| m.data.get_temp::<(f32, u64)>(anchor_id))
-            {
-                let delta_x = pos.x - anchor_x;
-                let delta_samples =
-                    (delta_x * (state.sample_rate as f32 / state.viewport.zoom)) as i64;
-                if dragging_start {
-                    let raw = (anchor_sample as i64 + delta_samples).max(0);
-                    let snapped = state.snapper().snap(raw) as u64;
-                    let new_start = snapped.min(state.loop_end.saturating_sub(1));
-                    if new_start != state.loop_start && new_start < state.loop_end {
-                        state.loop_start = new_start;
-                        changed = true;
-                    }
-                } else if dragging_end {
-                    let raw =
-                        (anchor_sample as i64 + delta_samples).max((state.loop_start + 1) as i64);
-                    let snapped = state.snapper().snap(raw) as u64;
-                    let new_end = snapped.max(state.loop_start + 1);
-                    if new_end != state.loop_end && new_end > state.loop_start {
-                        state.loop_end = new_end;
-                        changed = true;
-                    }
-                }
-            }
-            // Alt click fallback
-            if pointer.primary_pressed()
-                && ui.input(|i| i.modifiers.alt)
-                && pos.y >= timeline_rect.top()
-                && pos.y <= timeline_rect.top() + state.config.ruler_height
-            {
-                let clicked_samples = state.viewport.view_offset_samples
-                    + ((pos.x - timeline_rect.min.x) / samples_to_pixels) as i64;
-                if clicked_samples >= 0 {
-                    let cs = clicked_samples as u64;
-                    let dist_start = (cs as i64 - state.loop_start as i64).abs();
-                    let dist_end = (cs as i64 - state.loop_end as i64).abs();
-                    let snapped_cs = state.snapper().snap(cs as i64) as u64;
-                    if dist_start <= dist_end {
-                        state.loop_start = snapped_cs.min(state.loop_end.saturating_sub(1));
-                    } else {
-                        state.loop_end = snapped_cs.max(state.loop_start + 1);
-                    }
-                    changed = true;
-                }
-            }
-            if changed {
-                commands::send_loop_range(state, engine_handle);
+        if state.interaction.loop_drag.is_some()
+            && let Some(origin) = pointer.press_origin()
+        {
+            let delta = pixels_to_samples(pos.x - origin.x, state.viewport.zoom, state.sample_rate);
+            commands::drag_loop(state, engine_handle, delta);
+        }
+        let on_ruler = (timeline_rect.top()..=timeline_rect.top() + state.config.ruler_height)
+            .contains(&pos.y);
+        if pointer.primary_pressed() && ui.input(|i| i.modifiers.alt) && on_ruler {
+            let time = state.viewport.view_offset_samples
+                + pixels_to_samples(
+                    pos.x - timeline_rect.min.x,
+                    state.viewport.zoom,
+                    state.sample_rate,
+                );
+            if time >= 0 {
+                commands::move_nearer_loop_end(state, engine_handle, time as u64);
             }
         }
     }

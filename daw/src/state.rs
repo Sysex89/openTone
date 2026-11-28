@@ -1,6 +1,6 @@
 use crate::config::{DawConfig, Theme};
 use crate::ui::bank_browser::BankBrowserState;
-use eframe::egui;
+use crate::utils::geometry::{Pos, Rect, Vec2};
 use runtime::{BankId, BankInfo, CueId, CueInfo, SessionInfo};
 use std::collections::HashSet;
 
@@ -61,7 +61,7 @@ pub struct DawState {
     pub status_message: Option<String>,
     /// Elements copied or cut, to paste into any cue (of any project opened since).
     pub clipboard: Vec<crate::handlers::commands::CopiedElement>,
-    /// The message on show and the egui time it appeared.
+    /// The message on show and the UI clock's time when it appeared.
     pub status_shown: Option<(String, f64)>,
     /// Why audio output is unavailable, if it is (the engine then runs silently).
     pub audio_output_error: Option<String>,
@@ -133,7 +133,7 @@ pub struct ViewportState {
     pub zoom: f32, // pixels per second
     pub view_offset_samples: i64,
     /// Where the timeline was last drawn (its width is the visible span).
-    pub timeline_rect: egui::Rect,
+    pub timeline_rect: Rect,
     /// Turn the page when the playhead moves out of view.
     pub follow_playhead: bool,
     /// Draw each clip's waveform scaled to its own peak rather than at its true level.
@@ -249,7 +249,7 @@ pub struct GainDragState {
 #[derive(Debug)]
 pub struct ClipDragState {
     pub clip_id: u64,
-    pub offset: egui::Vec2,
+    pub offset: Vec2,
     pub lane: usize,        // Which lane the clip was in
     pub total_lanes: usize, // Total number of lanes in the element
 }
@@ -258,7 +258,7 @@ pub struct ClipDragState {
 #[derive(Debug)]
 pub struct ElementDragState {
     pub element_id: u64,
-    pub offset: egui::Vec2,
+    pub offset: Vec2,
     pub original_layer_id: u64,
 }
 
@@ -274,7 +274,7 @@ pub struct ElementResizeState {
 /// An open right-click menu: where it is and what was clicked.
 #[derive(Debug, Clone)]
 pub struct ContextMenuState {
-    pub position: egui::Pos2,
+    pub position: Pos,
     pub target: MenuTarget,
 }
 
@@ -332,7 +332,7 @@ impl DawState {
             viewport: ViewportState {
                 zoom: 100.0,
                 view_offset_samples: 0,
-                timeline_rect: egui::Rect::NOTHING,
+                timeline_rect: Rect::NOTHING,
                 follow_playhead: true,
                 normalize_waveforms: false,
                 last_playhead: 0,
@@ -621,7 +621,7 @@ impl DawState {
     }
 
     /// The timeline's current view (scroll position, zoom) for a widget drawn in `rect`.
-    pub fn timeline_view(&self, rect: egui::Rect) -> crate::utils::coordinates::TimelineView {
+    pub fn timeline_view(&self, rect: Rect) -> crate::utils::coordinates::TimelineView {
         crate::utils::coordinates::TimelineView {
             rect,
             view_offset_samples: self.viewport.view_offset_samples,

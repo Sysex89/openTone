@@ -4044,7 +4044,7 @@ fn a_drag_released_outside_the_window_ends() {
     // The pointer is away (released outside the window): the drag is called off.
     harness.state_mut().state.interaction.dragging_element = Some(daw::state::ElementDragState {
         element_id: 1,
-        offset: egui::Vec2::ZERO,
+        offset: daw::utils::geometry::Vec2::ZERO,
         original_layer_id: 0,
     });
     harness.run_steps(2);
@@ -4059,7 +4059,7 @@ fn a_drag_released_outside_the_window_ends() {
     let pos = timeline_pos(&harness, 3.0, 70.0);
     harness.state_mut().state.interaction.dragging_element = Some(daw::state::ElementDragState {
         element_id: 1,
-        offset: egui::Vec2::ZERO,
+        offset: daw::utils::geometry::Vec2::ZERO,
         original_layer_id: 0,
     });
     harness

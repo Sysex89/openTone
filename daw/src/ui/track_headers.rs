@@ -4,7 +4,7 @@ use crate::{
     AudioEngineHandle,
     handlers::commands,
     state::{DawState, MenuTarget},
-    utils::name_field::name_field,
+    ui::name_field::name_field,
 };
 use eframe::egui;
 use runtime::{EngineMessage, LayerInfo};

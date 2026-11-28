@@ -15,7 +15,10 @@ pub struct ContextMenu;
 impl ContextMenu {
     /// Open the menu for `target` at `position` (replacing any open one).
     pub fn open(state: &mut DawState, position: egui::Pos2, target: MenuTarget) {
-        state.interaction.context_menu = Some(ContextMenuState { position, target });
+        state.interaction.context_menu = Some(ContextMenuState {
+            position: position.into(),
+            target,
+        });
     }
 
     pub fn show(state: &mut DawState, engine: &mut AudioEngineHandle, ctx: &egui::Context) {
@@ -28,7 +31,7 @@ impl ContextMenu {
         }
         let mut close = false;
         let response = egui::Area::new(egui::Id::unique("context_menu"))
-            .fixed_pos(menu.position)
+            .fixed_pos(egui::Pos2::from(menu.position))
             .order(egui::Order::Foreground)
             .interactable(true)
             .movable(false)

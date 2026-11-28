@@ -1,7 +1,8 @@
 use crate::handlers::engine_events::send_add_element;
 use crate::utils::coordinates::{
-    ElementEdge, find_element_at_position, pixels_to_samples, track_top_y, y_to_track_index,
+    ElementEdge, find_element_at_position, pixels_to_samples, y_to_track_index,
 };
+use crate::utils::geometry::{Pos, Rect};
 use crate::{
     AudioEngineHandle,
     state::{
@@ -9,7 +10,6 @@ use crate::{
         PendingDropStage,
     },
 };
-use eframe::egui;
 use runtime::EngineMessage;
 use std::path::Path;
 
@@ -32,7 +32,7 @@ fn probe_wav_duration_samples(path: &str, target_sample_rate: u32) -> Option<u64
 pub fn place_dropped_files(
     state: &mut DawState,
     engine: &mut AudioEngineHandle,
-    pos: egui::Pos2,
+    pos: Pos,
     files: &[String],
 ) -> Option<String> {
     let (bank_id, cue_id) = (state.current_bank_id?, state.current_cue_id?);
@@ -155,8 +155,8 @@ impl DragDropHandler {
     pub fn start_clip_drag(
         state: &mut DawState,
         clip_id: u64,
-        pointer_pos: egui::Pos2,
-        clip_rect_min: egui::Pos2,
+        pointer_pos: Pos,
+        clip_rect_min: Pos,
     ) {
         if state.selection.selected_clip_id == Some(clip_id) {
             state.interaction.dragging_clip = Some(ClipDragState {
@@ -172,8 +172,8 @@ impl DragDropHandler {
     pub fn start_clip_drag_with_lane(
         state: &mut DawState,
         clip_id: u64,
-        pointer_pos: egui::Pos2,
-        clip_rect_min: egui::Pos2,
+        pointer_pos: Pos,
+        clip_rect_min: Pos,
         lane: usize,
         total_lanes: usize,
     ) {
@@ -191,8 +191,8 @@ impl DragDropHandler {
     pub fn start_element_drag(
         state: &mut DawState,
         element_id: u64,
-        pointer_pos: egui::Pos2,
-        element_rect_min: egui::Pos2,
+        pointer_pos: Pos,
+        element_rect_min: Pos,
     ) {
         // Check if this element is part of the current selection
         if state.selection.selected_element_id == Some(element_id)
@@ -249,8 +249,8 @@ impl DragDropHandler {
         state: &mut DawState,
         engine_handle: &mut AudioEngineHandle,
         asset_id: &str,
-        drop_pos: egui::Pos2,
-        timeline_rect: egui::Rect,
+        drop_pos: Pos,
+        timeline_rect: Rect,
     ) {
         let (Some(bank_id), Some(cue_id)) = (state.current_bank_id, state.current_cue_id) else {
             return;
@@ -322,8 +322,8 @@ impl DragDropHandler {
     pub fn complete_clip_drag(
         state: &mut DawState,
         engine_handle: &mut AudioEngineHandle,
-        new_pos: egui::Pos2,
-        timeline_rect: egui::Rect,
+        new_pos: Pos,
+        timeline_rect: Rect,
     ) {
         if let Some(drag) = state.interaction.dragging_clip.take()
             && let Some(drop) =
@@ -337,8 +337,8 @@ impl DragDropHandler {
     pub fn complete_element_drag(
         state: &mut DawState,
         engine_handle: &mut AudioEngineHandle,
-        new_pos: egui::Pos2,
-        timeline_rect: egui::Rect,
+        new_pos: Pos,
+        timeline_rect: Rect,
     ) {
         if let Some(drag_state) = &state.interaction.dragging_element {
             let new_element_pos = new_pos - drag_state.offset;
@@ -425,8 +425,8 @@ impl DragDropHandler {
     pub fn complete_element_resize(
         state: &mut DawState,
         engine_handle: &mut AudioEngineHandle,
-        mouse_pos: egui::Pos2,
-        timeline_rect: egui::Rect,
+        mouse_pos: Pos,
+        timeline_rect: Rect,
     ) {
         if let Some(resize_state) = &state.interaction.resizing_element {
             let x_pos = mouse_pos.x - timeline_rect.left();
@@ -481,104 +481,6 @@ impl DragDropHandler {
 
         state.interaction.resizing_element = None;
     }
-
-    /// Draw drag preview
-    pub fn draw_drag_preview(
-        state: &DawState,
-        ui: &mut egui::Ui,
-        pointer_pos: egui::Pos2,
-        timeline_rect: egui::Rect,
-    ) {
-        // Draw clip drag preview: where the clip will land, and the element's new outline
-        // if the drag stretches it.
-        if let Some(drag_state) = &state.interaction.dragging_clip {
-            let Some(drop) = plan_clip_drop(
-                state,
-                drag_state.clip_id,
-                pointer_pos - drag_state.offset,
-                timeline_rect,
-            ) else {
-                return;
-            };
-            let view = state.timeline_view(timeline_rect);
-            let x = |t: u64| {
-                view.rect.min.x
-                    + (t as i64 - view.view_offset_samples) as f32 * view.zoom
-                        / view.sample_rate as f32
-            };
-            let track_top = track_top_y(
-                drop.track_index,
-                timeline_rect,
-                state.config.ruler_height,
-                state.config.track_height,
-            );
-            let padding = state.config.clip_padding * 2.0;
-            let clip_start = drop.element_start + drop.offset;
-            let preview_rect = egui::Rect::from_min_max(
-                egui::pos2(x(clip_start), track_top + padding),
-                egui::pos2(
-                    x(clip_start + drop.clip_length),
-                    track_top + state.config.track_height - padding,
-                ),
-            );
-            ui.painter().rect_stroke(
-                preview_rect,
-                5.0,
-                egui::Stroke::new(2.0_f32, egui::Color32::YELLOW),
-                egui::StrokeKind::Middle,
-            );
-            if let Some(stretch) = drop.stretch {
-                let outline = egui::Rect::from_min_max(
-                    egui::pos2(x(stretch.start), track_top + state.config.element_padding),
-                    egui::pos2(
-                        x(stretch.start + stretch.duration),
-                        track_top + state.config.track_height - state.config.element_padding,
-                    ),
-                );
-                ui.painter().rect_stroke(
-                    outline,
-                    3.0,
-                    egui::Stroke::new(2.0_f32, egui::Color32::LIGHT_BLUE),
-                    egui::StrokeKind::Middle,
-                );
-            }
-            return;
-        }
-
-        // Draw element drag preview
-        if let Some(drag_state) = &state.interaction.dragging_element {
-            let new_element_pos = pointer_pos - drag_state.offset;
-
-            // Find the element being dragged to get its dimensions
-            if let Some(current_cue) = state.current_cue() {
-                for layer in &current_cue.layers {
-                    for element in &layer.elements {
-                        if element.id == drag_state.element_id {
-                            let samples_to_pixels = state.viewport.zoom / state.sample_rate as f32;
-                            let element_width = if element.duration_samples == 0 {
-                                200.0 // Default width for auto-sized elements
-                            } else {
-                                element.duration_samples as f32 * samples_to_pixels
-                            };
-
-                            let preview_rect = egui::Rect::from_min_size(
-                                new_element_pos,
-                                egui::vec2(element_width, state.config.track_height - 10.0),
-                            );
-
-                            ui.painter().rect_stroke(
-                                preview_rect,
-                                3.0,
-                                egui::Stroke::new(2.0_f32, egui::Color32::LIGHT_BLUE),
-                                egui::StrokeKind::Middle,
-                            );
-                            return;
-                        }
-                    }
-                }
-            }
-        }
-    }
 }
 
 /// Where a dragged clip lands.
@@ -616,8 +518,8 @@ pub struct Stretch {
 pub fn plan_clip_drop(
     state: &DawState,
     clip_id: u64,
-    clip_pos: egui::Pos2,
-    timeline_rect: egui::Rect,
+    clip_pos: Pos,
+    timeline_rect: Rect,
 ) -> Option<ClipDrop> {
     let cue = state.current_cue()?;
     let (home_index, home, clip) = cue.layers.iter().enumerate().find_map(|(index, layer)| {

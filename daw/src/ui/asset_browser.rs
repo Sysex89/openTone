@@ -1,7 +1,7 @@
 use crate::handlers::selection::SelectionHandler;
 use crate::state::DawState;
+use crate::ui::colors::color_from_string;
 use crate::ui::icons::Icon;
-use crate::utils::colors::color_from_string;
 use eframe::egui;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -332,7 +332,7 @@ impl AssetBrowser {
                 && let Some(placed) = crate::handlers::drag_drop::place_dropped_files(
                     state,
                     engine,
-                    pos,
+                    pos.into(),
                     &report.files,
                 )
             {

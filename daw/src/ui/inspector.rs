@@ -1,7 +1,7 @@
 use crate::ui::curve_editor::curve_editor;
 use crate::ui::icons::Icon;
 use crate::ui::timeline_marks::op_text;
-use crate::{AudioEngineHandle, state::DawState, utils::name_field::name_field};
+use crate::{AudioEngineHandle, state::DawState, ui::name_field::name_field};
 use eframe::egui;
 use file_format::behavior::DEFAULT_SWITCH_FADE_MS;
 use file_format::behavior::{behavior_from_params, behavior_params, random_params, random_spec};

@@ -1,14 +1,18 @@
 use crate::{
     AudioEngineHandle,
-    handlers::{clip_edit, commands, drag_drop::DragDropHandler, selection::SelectionHandler},
+    handlers::{
+        clip_edit, commands,
+        drag_drop::{self, DragDropHandler},
+        selection::SelectionHandler,
+    },
     state::{DawState, GainDragState, MenuTarget},
     ui::inspector::MIN_CLIP_GAIN_DB,
     ui::{
-        context_menu::ContextMenu, icons::Icon, timeline_marks, timeline_navigation,
+        colors::*, context_menu::ContextMenu, icons::Icon, timeline_marks, timeline_navigation,
         track_headers::TrackHeaders,
     },
-    utils::colors::*,
     utils::coordinates::*,
+    utils::geometry::Pos,
     utils::time_format::*,
 };
 use eframe::egui;
@@ -77,8 +81,8 @@ impl Timeline {
                 state,
                 engine_handle,
                 &asset_id_arc,
-                pos,
-                response.response.rect,
+                pos.into(),
+                response.response.rect.into(),
             );
         }
 
@@ -103,7 +107,7 @@ impl Timeline {
         }
 
         // Move the view: follow the playhead, then wheel/touchpad scrolling and zooming.
-        state.viewport.timeline_rect = timeline_rect;
+        state.viewport.timeline_rect = timeline_rect.into();
         timeline_navigation::follow_playhead(state);
         timeline_navigation::handle_scroll_and_zoom(state, ui, inner_response);
         timeline_navigation::handle_middle_drag(state, ui, inner_response);
@@ -381,7 +385,7 @@ impl Timeline {
         for (track_idx, track_data) in layers.into_iter().enumerate() {
             let track_top = track_top_y(
                 track_idx,
-                timeline_rect,
+                timeline_rect.into(),
                 state.config.ruler_height,
                 state.config.track_height,
             );
@@ -429,14 +433,15 @@ impl Timeline {
     ) {
         for element in &track.elements {
             // Draw element background
-            let element_rect = calculate_element_rect(
-                &state.timeline_view(timeline_rect),
+            let element_rect: egui::Rect = calculate_element_rect(
+                &state.timeline_view(timeline_rect.into()),
                 element.start_time_samples,
                 element.duration_samples,
                 track_top,
                 state.config.track_height,
                 state.config.element_padding,
-            );
+            )
+            .into();
 
             let element_response = ui.interact(
                 element_rect,
@@ -460,7 +465,7 @@ impl Timeline {
                 // Check if we're near an element edge for resizing
                 let edge_tolerance = 5.0; // pixels
                 if let Some(edge) = check_element_edge(
-                    &state.timeline_view(timeline_rect),
+                    &state.timeline_view(timeline_rect.into()),
                     pointer_pos.x,
                     element.start_time_samples,
                     element.duration_samples,
@@ -473,8 +478,8 @@ impl Timeline {
                     DragDropHandler::start_element_drag(
                         state,
                         element.id,
-                        pointer_pos,
-                        element_rect.min,
+                        pointer_pos.into(),
+                        element_rect.min.into(),
                     );
                 }
             }
@@ -594,14 +599,15 @@ impl Timeline {
         if num_lanes > 1 {
             for i in 1..num_lanes {
                 let y = track_top + (i as f32 * lane_height);
-                let element_rect = calculate_element_rect(
-                    &state.timeline_view(timeline_rect),
+                let element_rect: egui::Rect = calculate_element_rect(
+                    &state.timeline_view(timeline_rect.into()),
                     element.start_time_samples,
                     element.duration_samples,
                     track_top,
                     state.config.track_height,
                     state.config.element_padding,
-                );
+                )
+                .into();
 
                 // Draw a subtle line to separate lanes
                 ui.painter().line_segment(
@@ -636,14 +642,15 @@ impl Timeline {
             // Calculate absolute clip position: element start + clip offset
             let clip_absolute_start = element.start_time_samples + clip.element_offset_samples;
 
-            let clip_rect = calculate_clip_rect(
-                &state.timeline_view(timeline_rect),
+            let clip_rect: egui::Rect = calculate_clip_rect(
+                &state.timeline_view(timeline_rect.into()),
                 clip_absolute_start,
                 clip.length_samples,
                 track_top + lane_offset,
                 lane_height,
                 clip_padding,
-            );
+            )
+            .into();
 
             // Skip clips not in view
             if clip_rect.max.x < timeline_rect.min.x || clip_rect.min.x > timeline_rect.max.x {
@@ -661,8 +668,9 @@ impl Timeline {
                      trim · drag a handle at a top corner to fade",
                 );
             let samples_per_pixel = state.sample_rate as f32 / state.viewport.zoom;
-            let part_at =
-                |pos: egui::Pos2| clip_edit::part_at(clip_rect, clip, samples_per_pixel, pos);
+            let part_at = |pos: egui::Pos2| {
+                clip_edit::part_at(clip_rect.into(), clip, samples_per_pixel, pos.into())
+            };
             if clip_response
                 .hover_pos()
                 .is_some_and(|pos| part_at(pos).is_some())
@@ -705,8 +713,8 @@ impl Timeline {
                 DragDropHandler::start_clip_drag_with_lane(
                     state,
                     clip.id,
-                    pointer_pos,
-                    clip_rect.min,
+                    pointer_pos.into(),
+                    clip_rect.min.into(),
                     lane,
                     num_lanes,
                 );
@@ -817,7 +825,7 @@ impl Timeline {
         samples_per_pixel: f32,
         handles: bool,
     ) {
-        let (fade_in, fade_out) = clip_edit::fade_handles(rect, clip, samples_per_pixel);
+        let (fade_in, fade_out) = clip_edit::fade_handles(rect.into(), clip, samples_per_pixel);
         let stroke = egui::Stroke::new(1.5, state.theme.clip_playing_stroke);
         let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
         // `t` from 0 (silent) to 1 (full) between x positions `from` and `to`.
@@ -935,7 +943,7 @@ impl Timeline {
         let interact_pos = ui.input(|i| i.pointer.interact_pos());
         // Draw drag preview
         if let Some(pointer_pos) = interact_pos {
-            DragDropHandler::draw_drag_preview(state, ui, pointer_pos, timeline_rect);
+            Self::draw_drag_preview(state, ui, pointer_pos, timeline_rect);
 
             Self::send_gain_drag(state, engine_handle);
             if let Some(drag) = &mut state.interaction.clip_edit {
@@ -964,21 +972,124 @@ impl Timeline {
             return;
         };
         if state.interaction.dragging_clip.is_some() {
-            DragDropHandler::complete_clip_drag(state, engine_handle, pointer_pos, timeline_rect);
+            DragDropHandler::complete_clip_drag(
+                state,
+                engine_handle,
+                pointer_pos.into(),
+                timeline_rect.into(),
+            );
         } else if state.interaction.dragging_element.is_some() {
             DragDropHandler::complete_element_drag(
                 state,
                 engine_handle,
-                pointer_pos,
-                timeline_rect,
+                pointer_pos.into(),
+                timeline_rect.into(),
             );
         } else if state.interaction.resizing_element.is_some() {
             DragDropHandler::complete_element_resize(
                 state,
                 engine_handle,
-                pointer_pos,
-                timeline_rect,
+                pointer_pos.into(),
+                timeline_rect.into(),
             );
+        }
+    }
+
+    /// Outline where the clip or element being dragged would land.
+    fn draw_drag_preview(
+        state: &DawState,
+        ui: &mut egui::Ui,
+        pointer_pos: egui::Pos2,
+        timeline_rect: egui::Rect,
+    ) {
+        // Draw clip drag preview: where the clip will land, and the element's new outline
+        // if the drag stretches it.
+        if let Some(drag_state) = &state.interaction.dragging_clip {
+            let Some(drop) = drag_drop::plan_clip_drop(
+                state,
+                drag_state.clip_id,
+                Pos::from(pointer_pos) - drag_state.offset,
+                timeline_rect.into(),
+            ) else {
+                return;
+            };
+            let view = state.timeline_view(timeline_rect.into());
+            let x = |t: u64| {
+                view.rect.min.x
+                    + (t as i64 - view.view_offset_samples) as f32 * view.zoom
+                        / view.sample_rate as f32
+            };
+            let track_top = track_top_y(
+                drop.track_index,
+                timeline_rect.into(),
+                state.config.ruler_height,
+                state.config.track_height,
+            );
+            let padding = state.config.clip_padding * 2.0;
+            let clip_start = drop.element_start + drop.offset;
+            let preview_rect = egui::Rect::from_min_max(
+                egui::pos2(x(clip_start), track_top + padding),
+                egui::pos2(
+                    x(clip_start + drop.clip_length),
+                    track_top + state.config.track_height - padding,
+                ),
+            );
+            ui.painter().rect_stroke(
+                preview_rect,
+                5.0,
+                egui::Stroke::new(2.0_f32, egui::Color32::YELLOW),
+                egui::StrokeKind::Middle,
+            );
+            if let Some(stretch) = drop.stretch {
+                let outline = egui::Rect::from_min_max(
+                    egui::pos2(x(stretch.start), track_top + state.config.element_padding),
+                    egui::pos2(
+                        x(stretch.start + stretch.duration),
+                        track_top + state.config.track_height - state.config.element_padding,
+                    ),
+                );
+                ui.painter().rect_stroke(
+                    outline,
+                    3.0,
+                    egui::Stroke::new(2.0_f32, egui::Color32::LIGHT_BLUE),
+                    egui::StrokeKind::Middle,
+                );
+            }
+            return;
+        }
+
+        // Draw element drag preview
+        if let Some(drag_state) = &state.interaction.dragging_element {
+            let new_element_pos = pointer_pos - egui::Vec2::from(drag_state.offset);
+
+            // Find the element being dragged to get its dimensions
+            if let Some(current_cue) = state.current_cue() {
+                for layer in &current_cue.layers {
+                    for element in &layer.elements {
+                        if element.id == drag_state.element_id {
+                            let samples_to_pixels = state.viewport.zoom / state.sample_rate as f32;
+                            let element_width = if element.duration_samples == 0 {
+                                200.0 // Default width for auto-sized elements
+                            } else {
+                                element.duration_samples as f32 * samples_to_pixels
+                            };
+
+                            let preview_rect = egui::Rect::from_min_size(
+                                new_element_pos,
+                                egui::vec2(element_width, state.config.track_height - 10.0),
+                            );
+
+                            ui.painter().rect_stroke(
+                                preview_rect,
+                                3.0,
+                                egui::Stroke::new(2.0_f32, egui::Color32::LIGHT_BLUE),
+                                egui::StrokeKind::Middle,
+                            );
+                            return;
+                        }
+                    }
+                }
+            }
         }
     }
 

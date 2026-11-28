@@ -1,10 +1,10 @@
 //! Trimming a clip by dragging its edges, and setting its fades by dragging the handles at
 //! its top corners. Edits are sent while the drag goes on, as one undo step.
 
-use eframe::egui;
 use runtime::{AudioEngineHandle, ClipInfo, EngineMessage};
 
 use crate::state::DawState;
+use crate::utils::geometry::{Pos, Rect};
 
 /// How near an edge or fade handle the pointer must be to grab it, in pixels.
 pub const GRAB_PIXELS: f32 = 5.0;
@@ -81,12 +81,7 @@ pub enum ClipEdit {
 /// The part of `clip` (drawn in `rect`) at `pos`, if any: a fade handle in the band along
 /// its top, else an edge. On a narrow clip the grips narrow too, leaving its middle to move
 /// it by.
-pub fn part_at(
-    rect: egui::Rect,
-    clip: &ClipInfo,
-    samples_per_pixel: f32,
-    pos: egui::Pos2,
-) -> Option<ClipPart> {
+pub fn part_at(rect: Rect, clip: &ClipInfo, samples_per_pixel: f32, pos: Pos) -> Option<ClipPart> {
     let grab = GRAB_PIXELS.min(rect.width() / 4.0);
     if !rect.expand(grab).contains(pos) {
         return None;
@@ -111,7 +106,7 @@ pub fn part_at(
 }
 
 /// Horizontal positions of the fade-in and fade-out handles of `clip` drawn in `rect`.
-pub fn fade_handles(rect: egui::Rect, clip: &ClipInfo, samples_per_pixel: f32) -> (f32, f32) {
+pub fn fade_handles(rect: Rect, clip: &ClipInfo, samples_per_pixel: f32) -> (f32, f32) {
     let px = |samples: u64| samples as f32 / samples_per_pixel;
     (
         rect.left() + px(clip.fade_in_samples),

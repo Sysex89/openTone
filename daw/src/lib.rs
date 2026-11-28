@@ -12,11 +12,14 @@ pub mod waveform;
 pub mod ui {
     pub mod asset_browser;
     pub mod bank_browser;
+    pub mod colors;
     pub mod context_menu;
     pub mod curve_editor;
     pub mod game_panel;
+    pub mod geometry;
     pub mod icons;
     pub mod inspector;
+    pub mod name_field;
     pub mod shortcuts;
     pub mod states_panel;
     pub mod status_panel;
@@ -39,9 +42,8 @@ pub mod handlers {
 
 // Utility modules
 pub mod utils {
-    pub mod colors;
     pub mod coordinates;
-    pub mod name_field;
+    pub mod geometry;
     pub mod time_format;
 }
 

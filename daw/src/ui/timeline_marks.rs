@@ -77,7 +77,7 @@ pub fn show(
         return;
     };
     let (markers, jumps, tempo) = (cue.markers.clone(), cue.jumps.clone(), cue.tempo.clone());
-    let view = state.timeline_view(timeline_rect);
+    let view = state.timeline_view(timeline_rect.into());
     let pixels_per_sample = view.zoom / view.sample_rate as f32;
     let x_of = |samples: u64| {
         timeline_rect.min.x + (samples as i64 - view.view_offset_samples) as f32 * pixels_per_sample
@@ -453,7 +453,7 @@ pub fn draw_marker_lines(state: &DawState, ui: &egui::Ui, timeline_rect: egui::R
     let Some(cue) = state.current_cue() else {
         return;
     };
-    let view = state.timeline_view(timeline_rect);
+    let view = state.timeline_view(timeline_rect.into());
     let pixels_per_sample = view.zoom / view.sample_rate as f32;
     let stroke = egui::Stroke::new(1.0, state.theme.marker_line);
     for marker in &cue.markers {

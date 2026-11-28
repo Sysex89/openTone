@@ -1,11 +1,11 @@
 //! Coordinate conversion utilities for the timeline.
 
-use eframe::egui;
+use crate::utils::geometry::{Pos, Rect, pos, vec2};
 
 /// The visible part of the timeline: where it is on screen and which samples it shows.
 #[derive(Debug, Clone, Copy)]
 pub struct TimelineView {
-    pub rect: egui::Rect,
+    pub rect: Rect,
     pub view_offset_samples: i64,
     /// Pixels per second.
     pub zoom: f32,
@@ -16,7 +16,7 @@ pub struct TimelineView {
 /// first track.
 pub fn y_to_track_index(
     y: f32,
-    timeline_rect: egui::Rect,
+    timeline_rect: Rect,
     ruler_height: f32,
     track_height: f32,
 ) -> usize {
@@ -27,7 +27,7 @@ pub fn y_to_track_index(
 /// The top edge of a track, below the ruler.
 pub fn track_top_y(
     track_index: usize,
-    timeline_rect: egui::Rect,
+    timeline_rect: Rect,
     ruler_height: f32,
     track_height: f32,
 ) -> f32 {
@@ -42,7 +42,7 @@ pub fn calculate_clip_rect(
     track_top: f32,
     track_height: f32,
     padding: f32,
-) -> egui::Rect {
+) -> Rect {
     let TimelineView {
         rect: timeline_rect,
         view_offset_samples,
@@ -53,9 +53,9 @@ pub fn calculate_clip_rect(
     let clip_start_x = (start_samples as i64 - view_offset_samples) as f32 * samples_to_pixels;
     let clip_end_x = clip_start_x + length_samples as f32 * samples_to_pixels;
 
-    egui::Rect::from_min_max(
-        egui::pos2(timeline_rect.min.x + clip_start_x, track_top + padding),
-        egui::pos2(
+    Rect::from_min_max(
+        pos(timeline_rect.min.x + clip_start_x, track_top + padding),
+        pos(
             timeline_rect.min.x + clip_end_x,
             track_top + track_height - padding,
         ),
@@ -70,7 +70,7 @@ pub fn calculate_element_rect(
     track_top: f32,
     track_height: f32,
     padding: f32,
-) -> egui::Rect {
+) -> Rect {
     let TimelineView {
         rect: timeline_rect,
         view_offset_samples,
@@ -86,14 +86,14 @@ pub fn calculate_element_rect(
         duration_samples as f32 * samples_to_pixels
     };
 
-    egui::Rect::from_min_size(
-        egui::pos2(timeline_rect.min.x + element_start_x, track_top + padding),
-        egui::vec2(element_width, track_height - 2.0 * padding),
+    Rect::from_min_size(
+        pos(timeline_rect.min.x + element_start_x, track_top + padding),
+        vec2(element_width, track_height - 2.0 * padding),
     )
 }
 
 /// Check if a point is within a rectangle
-pub fn point_in_rect(point: egui::Pos2, rect: egui::Rect) -> bool {
+pub fn point_in_rect(point: Pos, rect: Rect) -> bool {
     rect.contains(point)
 }
 
@@ -180,7 +180,7 @@ pub fn calculate_ruler_tick_x(
     time_seconds: f64,
     view_start_seconds: f64,
     zoom: f32,
-    timeline_rect: egui::Rect,
+    timeline_rect: Rect,
 ) -> f32 {
     timeline_rect.min.x + ((time_seconds - view_start_seconds) * zoom as f64) as f32
 }
@@ -201,7 +201,7 @@ mod tests {
 
     #[test]
     fn tracks_start_below_the_ruler() {
-        let rect = egui::Rect::from_min_size(egui::pos2(0.0, 100.0), egui::vec2(500.0, 300.0));
+        let rect = Rect::from_min_size(pos(0.0, 100.0), vec2(500.0, 300.0));
         let (ruler, track) = (25.0, 80.0);
         assert_eq!(track_top_y(1, rect, ruler, track), 205.0);
         // The whole of each track maps to it, down to its last pixel.

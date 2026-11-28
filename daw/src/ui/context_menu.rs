@@ -329,7 +329,7 @@ fn clip_menu(
         .add_enabled(gain_db != 0.0, egui::Button::new("Reset Gain to 0 dB"))
         .clicked()
     {
-        clip_edit::set_gain(engine, clip_id, 0.0);
+        clip_edit::set_gain(engine, clip_id, 0.0, false);
         return true;
     }
     let silent = gain_db == f32::NEG_INFINITY;
@@ -338,7 +338,7 @@ fn clip_menu(
         .clicked()
     {
         let gain_db = if silent { 0.0 } else { f32::NEG_INFINITY };
-        clip_edit::set_gain(engine, clip_id, gain_db);
+        clip_edit::set_gain(engine, clip_id, gain_db, false);
         return true;
     }
     ui.separator();

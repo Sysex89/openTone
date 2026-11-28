@@ -3858,3 +3858,50 @@ fn a_rule_made_to_compare_a_parameter_reads_the_sessions_first() {
     // The session has no parameter yet: the one the editor offers everywhere else.
     assert_eq!(rule["predicate"]["key"], "intensity");
 }
+
+#[test]
+fn a_number_field_dragged_with_a_pause_undoes_in_one_step() {
+    let mut harness = harness(app());
+    harness.state_mut().state.select_element(1);
+    harness.run_steps(3);
+    let field = harness
+        .get_by_role_and_label(egui::accesskit::Role::SpinButton, "Start")
+        .rect()
+        .center();
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    harness
+        .input_mut()
+        .events
+        .extend([egui::Event::PointerMoved(field), button(field, true)]);
+    harness.run_steps(1);
+    // Right in steps, pausing longer than the engine joins edits in halfway.
+    for step in 1..=10 {
+        let pos = field + egui::vec2(3.0 * step as f32, 0.0);
+        harness
+            .input_mut()
+            .events
+            .push(egui::Event::PointerMoved(pos));
+        harness.run_steps(1);
+        if step == 5 {
+            std::thread::sleep(std::time::Duration::from_millis(1100));
+        }
+    }
+    let to = field + egui::vec2(30.0, 0.0);
+    harness.input_mut().events.push(button(to, false));
+    harness.run_steps(2);
+    assert!(
+        element(&harness, 1).start_time_samples > SR as u64,
+        "the drag moved it"
+    );
+    press(&mut harness, Modifiers::COMMAND, Key::Z);
+    assert_eq!(
+        element(&harness, 1).start_time_samples,
+        SR as u64,
+        "one undo, the whole drag"
+    );
+}

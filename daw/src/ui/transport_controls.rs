@@ -92,10 +92,24 @@ impl TransportControls {
                 let start_resp = ui.add(egui::DragValue::new(&mut start).speed(0.1).prefix("S "));
                 let end_resp = ui.add(egui::DragValue::new(&mut end).speed(0.1).prefix("E "));
                 if start_resp.changed() {
-                    commands::set_loop_end_seconds(state, engine_handle, LoopEnd::Start, start);
+                    let dragging = crate::ui::drag::drag_under_way(ui);
+                    commands::set_loop_end_seconds(
+                        state,
+                        engine_handle,
+                        LoopEnd::Start,
+                        start,
+                        dragging,
+                    );
                 }
                 if end_resp.changed() {
-                    commands::set_loop_end_seconds(state, engine_handle, LoopEnd::End, end);
+                    let dragging = crate::ui::drag::drag_under_way(ui);
+                    commands::set_loop_end_seconds(
+                        state,
+                        engine_handle,
+                        LoopEnd::End,
+                        end,
+                        dragging,
+                    );
                 }
             }
 

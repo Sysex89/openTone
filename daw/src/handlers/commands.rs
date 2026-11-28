@@ -666,14 +666,19 @@ pub fn move_nearer_loop_end(state: &mut DawState, engine: &mut AudioEngineHandle
     send_loop_range(state, engine);
 }
 
-/// Put one end of the loop at `seconds`, as typed (not snapped). An end that would come
-/// at or before the start goes half a second after it.
+/// Put one end of the loop at `seconds`, as typed (not snapped); with `continues`, as part
+/// of a drag's undo step. An end that would come at or before the start goes half a second
+/// after it.
 pub fn set_loop_end_seconds(
     state: &mut DawState,
     engine: &mut AudioEngineHandle,
     end: LoopEnd,
     seconds: f64,
+    continues: bool,
 ) {
+    if continues {
+        engine.continue_undo_step();
+    }
     let rate = state.sample_rate as u64;
     let time = (seconds.max(0.0) * rate as f64).round() as u64;
     match end {

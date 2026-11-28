@@ -44,7 +44,7 @@ pub fn ducking_section(ui: &mut egui::Ui, engine: &mut AudioEngineHandle, duck: 
                 }
             });
             if changed {
-                session::set_ducking(engine, edited);
+                session::set_ducking(engine, edited, crate::ui::drag::drag_under_way(ui));
             }
             let mut ducked = engine.is_ducked();
             if ui

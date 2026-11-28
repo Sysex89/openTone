@@ -106,6 +106,8 @@ pub struct CueEdits<'a> {
     engine: &'a mut AudioEngineHandle,
     pub bank_id: BankId,
     pub cue_id: CueId,
+    /// Edits carry on a drag of a field under way since an earlier frame.
+    during_drag: bool,
 }
 
 impl<'a> CueEdits<'a> {
@@ -114,7 +116,15 @@ impl<'a> CueEdits<'a> {
             engine,
             bank_id,
             cue_id,
+            during_drag: false,
         }
+    }
+
+    /// The edits made from here on carry on a drag of a field that `dragging` says is under
+    /// way, as one undo step with the drag's earlier edits.
+    pub fn during_drag(mut self, dragging: bool) -> Self {
+        self.during_drag = dragging;
+        self
     }
 
     /// The engine, to read from (parameter values, what plays).
@@ -125,7 +135,7 @@ impl<'a> CueEdits<'a> {
     /// Send `message`; with `continues`, as part of the undo step before it (a field being
     /// dragged).
     fn send(&mut self, message: EngineMessage, continues: bool) {
-        if continues {
+        if continues || self.during_drag {
             self.engine.continue_undo_step();
         }
         self.engine.send(message);

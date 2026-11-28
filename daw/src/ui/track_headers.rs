@@ -173,7 +173,11 @@ impl TrackHeaders {
             .label("Master")
             .on_hover_text("Level of everything the session plays");
         if mix_slider(&mut row, &mut volume, 0.0..=2.0, Label::Of(label.id)).changed() {
-            crate::handlers::session::set_master_volume(engine_handle, volume);
+            crate::handlers::session::set_master_volume(
+                engine_handle,
+                volume,
+                crate::ui::drag::drag_under_way(&row),
+            );
         }
     }
 
@@ -243,7 +247,9 @@ impl TrackHeaders {
                 mute,
                 solo,
             };
-            CueEdits::new(engine_handle, bank_id, cue_id).set_layer_mix(layer.id, mix);
+            CueEdits::new(engine_handle, bank_id, cue_id)
+                .during_drag(crate::ui::drag::drag_under_way(ui))
+                .set_layer_mix(layer.id, mix);
         }
         edit
     }

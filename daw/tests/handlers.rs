@@ -449,10 +449,10 @@ fn a_typed_loop_end_before_its_start_goes_half_a_second_after() {
     use commands::LoopEnd;
     let mut ed = editor();
     commands::set_loop_range(&mut ed.state, &mut ed.engine, S, 2 * S);
-    commands::set_loop_end_seconds(&mut ed.state, &mut ed.engine, LoopEnd::Start, 3.0);
+    commands::set_loop_end_seconds(&mut ed.state, &mut ed.engine, LoopEnd::Start, 3.0, false);
     ed.sync();
     assert_eq!(ed.engine_loop(), (true, 3 * S, 3 * S + S / 2));
-    commands::set_loop_end_seconds(&mut ed.state, &mut ed.engine, LoopEnd::End, 1.0);
+    commands::set_loop_end_seconds(&mut ed.state, &mut ed.engine, LoopEnd::End, 1.0, false);
     ed.sync();
     assert_eq!(ed.engine_loop(), (true, 3 * S, 3 * S + S / 2));
 }
@@ -961,6 +961,7 @@ fn parameter_definitions_and_test_values_are_saved_and_load_back_unmodified() {
         &mut ed.engine,
         "tension",
         Some(runtime::ParameterDef::new(0.0, 0.0, 1.0)),
+        false,
     );
     ed.sync();
     assert!(ed.is_modified(), "a definition is an unsaved change");
@@ -992,7 +993,7 @@ fn parameter_definitions_and_test_values_are_saved_and_load_back_unmodified() {
     );
 
     // Removing the definition is undoable.
-    daw::handlers::parameters::define(&mut ed.engine, "tension", None);
+    daw::handlers::parameters::define(&mut ed.engine, "tension", None, false);
     ed.sync();
     assert_eq!(ed.engine.session().parameters.get("tension"), None);
     ed.undo();
@@ -1046,12 +1047,12 @@ fn a_bank_file_is_imported_as_a_new_bank_with_its_parameter_definitions() {
             "predicate": {"kind": "ExternalParamCmp", "key": "tension", "op": "Gt", "value": 0.5}}]})),
     });
     let definition = runtime::ParameterDef::new(0.5, 0.0, 2.0);
-    daw::handlers::parameters::define(&mut ed.engine, "tension", Some(definition));
+    daw::handlers::parameters::define(&mut ed.engine, "tension", Some(definition), false);
     ed.sync();
     let path = dir.join("Default Bank.rgxbank");
     let bank_file = daw::project_util::build_bank_project(&ed.state, 0).unwrap();
     daw::handlers::project::write_project(&path, &bank_file).unwrap();
-    daw::handlers::parameters::define(&mut ed.engine, "tension", None);
+    daw::handlers::parameters::define(&mut ed.engine, "tension", None, false);
     ed.sync();
 
     ed.load(&path, true);
@@ -1230,4 +1231,60 @@ fn undo_in_the_middle_of_a_drag_ends_the_drag() {
         ed.undo();
     }
     assert_eq!(ed.element(1).name, "Renamed", "the rename stays");
+}
+
+#[test]
+fn deleting_the_cue_on_show_stays_in_its_bank() {
+    use daw::handlers::banks;
+    let mut ed = editor();
+    let bank = ed.state.banks[0].clone();
+    banks::create_cue(&mut ed.engine, &bank);
+    ed.sync();
+    // The fixture's cue 0 on show, and deleted.
+    banks::delete_cue(&mut ed.engine, 0, 0);
+    ed.sync();
+    assert_eq!(ed.state.current_bank_id, Some(0), "still in its bank");
+    assert_eq!(ed.state.current_cue_id, Some(1), "on the cue left in it");
+    assert_eq!(
+        ed.engine.active_cue(),
+        Some((0, 1)),
+        "which the engine plays and edits"
+    );
+    // The last cue of the bank deleted: the bank stays on show, empty.
+    banks::delete_cue(&mut ed.engine, 0, 1);
+    ed.sync();
+    assert_eq!(
+        (ed.state.current_bank_id, ed.state.current_cue_id),
+        (Some(0), None)
+    );
+}
+
+#[test]
+fn a_field_dragged_with_pauses_is_one_undo_step() {
+    use daw::handlers::cue_edits::CueEdits;
+    let mut ed = editor();
+    // An edit of something else first, so the drag starts a step of its own.
+    CueEdits::new(&mut ed.engine, 0, 0).rename_element(0, "Renamed".into());
+    ed.sync();
+    // Element 1's Start field dragged from 1 s to 1.3 s, pausing past the engine's
+    // one-second join halfway: the frames after the first are during the drag.
+    let element = ed.element(1);
+    for (step, start) in [1.1, 1.2, 1.3].into_iter().enumerate() {
+        if step == 2 {
+            past_undo_merge();
+        }
+        let info = runtime::ElementInfo::from(&element);
+        CueEdits::new(&mut ed.engine, 0, 0)
+            .during_drag(step > 0)
+            .set_element_timing(&info, start, 1.0, SR);
+        ed.sync();
+    }
+    assert_eq!(ed.element(1).start_time_samples, 13 * S / 10);
+    ed.undo();
+    assert_eq!(
+        ed.element(1).start_time_samples,
+        S,
+        "the whole drag undone at once"
+    );
+    assert_eq!(ed.element(0).name, "Renamed", "and nothing before it");
 }

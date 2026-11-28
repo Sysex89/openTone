@@ -91,7 +91,7 @@ fn session_settings(ui: &mut egui::Ui, state: &DawState, engine: &mut AudioEngin
              to fade in when it resumes partway through a cue (0 cuts at once)",
         );
         if response.changed() {
-            session::set_fade_time(engine, fade_ms);
+            session::set_fade_time(engine, fade_ms, crate::ui::drag::drag_under_way(ui));
         }
     });
     crate::ui::states_panel::ducking_section(ui, engine, info.global_settings.duck);

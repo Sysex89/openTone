@@ -15,6 +15,7 @@ pub mod ui {
     pub mod colors;
     pub mod context_menu;
     pub mod curve_editor;
+    pub mod drag;
     pub mod game_panel;
     pub mod geometry;
     pub mod icons;

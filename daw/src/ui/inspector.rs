@@ -65,7 +65,8 @@ impl Inspector {
                             .cloned()
                     });
                     let mut ctx = CueCtx {
-                        edits: CueEdits::new(&mut *engine, bank_id, cue_id),
+                        edits: CueEdits::new(&mut *engine, bank_id, cue_id)
+                            .during_drag(crate::ui::drag::drag_under_way(ui)),
                         state: &*state,
                     };
                     if let Some(clip) = &selected_clip {
@@ -1079,7 +1080,8 @@ fn clip_section(
                 .fixed_decimals(1)
                 .suffix(" dB"),
         );
-        let mut send = |gain_db: f32| clip_edit::set_gain(engine, clip.id, gain_db);
+        let dragging = crate::ui::drag::drag_under_way(ui);
+        let mut send = |gain_db: f32| clip_edit::set_gain(engine, clip.id, gain_db, dragging);
         if drag.changed() {
             send(gain_db);
         }
@@ -1147,7 +1149,14 @@ fn clip_trim_fields(
         );
     });
     if trimmed {
-        clip_edit::set_trim_seconds(engine, clip, start, length, sample_rate);
+        clip_edit::set_trim_seconds(
+            engine,
+            clip,
+            start,
+            length,
+            sample_rate,
+            crate::ui::drag::drag_under_way(ui),
+        );
     }
     let (mut fade_in, mut fade_out) = (
         seconds(clip.fade_in_samples),
@@ -1179,7 +1188,15 @@ fn clip_trim_fields(
     if faded {
         let curve =
             runtime::CrossfadeCurve::from_name(curve.as_deref(), runtime::CrossfadeCurve::Linear);
-        clip_edit::set_fades_seconds(engine, clip.id, (fade_in, fade_out), curve, sample_rate);
+        let dragging = crate::ui::drag::drag_under_way(ui);
+        clip_edit::set_fades_seconds(
+            engine,
+            clip.id,
+            (fade_in, fade_out),
+            curve,
+            sample_rate,
+            dragging,
+        );
     }
 }
 
@@ -1977,7 +1994,7 @@ fn parameter_row(ui: &mut egui::Ui, engine: &mut AudioEngineHandle, parameter: &
                     .clicked()
                 {
                     let first = parameters::first_definition(parameter);
-                    parameters::define(engine, name, Some(first));
+                    parameters::define(engine, name, Some(first), false);
                 }
             });
             return;
@@ -2020,7 +2037,7 @@ fn parameter_row(ui: &mut egui::Ui, engine: &mut AudioEngineHandle, parameter: &
                 .on_hover_text("Remove the definition: it starts at 0 and takes any value")
                 .clicked()
             {
-                parameters::define(engine, name, None);
+                parameters::define(engine, name, None, false);
             }
         });
         let (mut rise, mut fall) = (def.rise, def.fall);
@@ -2052,7 +2069,12 @@ fn parameter_row(ui: &mut egui::Ui, engine: &mut AudioEngineHandle, parameter: &
         }
         if changed {
             let definition = ParameterDef::new(default, min, max).with_speed(rise, fall);
-            parameters::define(engine, name, Some(definition));
+            parameters::define(
+                engine,
+                name,
+                Some(definition),
+                crate::ui::drag::drag_under_way(ui),
+            );
         }
     });
 }
@@ -2119,7 +2141,7 @@ fn labels_editor(ui: &mut egui::Ui, engine: &mut AudioEngineHandle, parameter: &
             }
         });
         if changed {
-            parameters::set_labels(engine, name, labels);
+            parameters::set_labels(engine, name, labels, crate::ui::drag::drag_under_way(ui));
         }
     });
 }

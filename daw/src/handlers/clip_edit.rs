@@ -252,13 +252,22 @@ pub fn send_gain_drag(state: &mut DawState, engine: &mut AudioEngineHandle) {
     drag.sent_db = Some(drag.db);
 }
 
+/// With `continues`, make the next edit part of the undo step before it (a drag's).
+fn join(engine: &mut AudioEngineHandle, continues: bool) {
+    if continues {
+        engine.continue_undo_step();
+    }
+}
+
 /// `seconds` at `rate` in samples, never below 0.
 fn samples(seconds: f64, rate: u32) -> u64 {
     (seconds.max(0.0) * rate.max(1) as f64).round() as u64
 }
 
-/// Set a clip's gain in decibels (negative infinity for silence).
-pub fn set_gain(engine: &mut AudioEngineHandle, clip_id: u64, gain_db: f32) {
+/// Set a clip's gain in decibels (negative infinity for silence); with `continues`, as
+/// part of a drag's undo step.
+pub fn set_gain(engine: &mut AudioEngineHandle, clip_id: u64, gain_db: f32, continues: bool) {
+    join(engine, continues);
     engine.send(EngineMessage::SetClipGain { clip_id, gain_db });
 }
 
@@ -270,7 +279,9 @@ pub fn set_trim_seconds(
     start: f64,
     length: f64,
     rate: u32,
+    continues: bool,
 ) {
+    join(engine, continues);
     engine.send(EngineMessage::SetClipTrim {
         clip_id: clip.id,
         element_offset_samples: clip.element_offset_samples,
@@ -287,7 +298,9 @@ pub fn set_fades_seconds(
     (fade_in, fade_out): (f64, f64),
     curve: runtime::CrossfadeCurve,
     rate: u32,
+    continues: bool,
 ) {
+    join(engine, continues);
     engine.send(EngineMessage::SetClipFades {
         clip_id,
         fade_in_samples: samples(fade_in, rate),

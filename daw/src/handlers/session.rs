@@ -5,18 +5,26 @@ use runtime::{AudioEngineHandle, Ducking, EngineMessage, NamedState, StateGroup}
 
 use crate::handlers::banks::free_name;
 
-/// How long playback fades out on stopping or changing cue, and in on resuming.
-pub fn set_fade_time(engine: &mut AudioEngineHandle, ms: u32) {
-    engine.send(EngineMessage::SetFadeTime { ms });
+/// How long playback fades out on stopping or changing cue, and in on resuming. With
+/// `continues` (here and below), as part of a drag's undo step.
+pub fn set_fade_time(engine: &mut AudioEngineHandle, ms: u32, continues: bool) {
+    send(engine, EngineMessage::SetFadeTime { ms }, continues);
 }
 
-pub fn set_master_volume(engine: &mut AudioEngineHandle, volume: f32) {
-    engine.send(EngineMessage::SetMasterVolume { volume });
+pub fn set_master_volume(engine: &mut AudioEngineHandle, volume: f32, continues: bool) {
+    send(engine, EngineMessage::SetMasterVolume { volume }, continues);
 }
 
 /// How far, and how fast, the music and beds dip while a game ducks them.
-pub fn set_ducking(engine: &mut AudioEngineHandle, duck: Ducking) {
-    engine.send(EngineMessage::SetDucking { duck });
+pub fn set_ducking(engine: &mut AudioEngineHandle, duck: Ducking, continues: bool) {
+    send(engine, EngineMessage::SetDucking { duck }, continues);
+}
+
+fn send(engine: &mut AudioEngineHandle, message: EngineMessage, continues: bool) {
+    if continues {
+        engine.continue_undo_step();
+    }
+    engine.send(message);
 }
 
 /// Replace the state group at `index`.

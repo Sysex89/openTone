@@ -16,7 +16,12 @@ pub fn handle_engine_events(state: &mut DawState, engine_handle: &mut AudioEngin
                 state.playhead_position = position;
             }
             UIEvent::SessionUpdated(session_info) => {
+                let shown = (state.current_bank_id, state.current_cue_id);
+                let engine_has_cue = session_info.active_cue.is_some();
                 state.update_session(session_info);
+                if !engine_has_cue {
+                    stay_in_bank(state, engine_handle, shown);
+                }
                 session_changed = true;
                 select_new_mark(state);
             }
@@ -138,4 +143,25 @@ fn select_new_mark(state: &mut DawState) {
         (MarkKind::Tempo, Some(id)) => state.select_tempo(id),
         _ => {}
     }
+}
+
+/// After the cue on show (`shown`, as bank and cue) is deleted and the engine has no cue
+/// to follow: stay in its bank, on the first cue left in it (none, if it is empty now),
+/// and have the engine play and edit that cue.
+fn stay_in_bank(
+    state: &mut DawState,
+    engine: &mut AudioEngineHandle,
+    shown: (Option<runtime::BankId>, Option<runtime::CueId>),
+) {
+    let (Some(bank_id), Some(cue_id)) = shown else {
+        return;
+    };
+    let Some(bank) = state.banks.iter().find(|b| b.id == bank_id) else {
+        return; // the bank went too
+    };
+    if bank.cue_infos.iter().any(|c| c.id == cue_id) {
+        return; // the cue is still there
+    }
+    let first = bank.cue_infos.first().map(|c| c.id);
+    crate::handlers::banks::show_cue(state, engine, bank_id, first);
 }

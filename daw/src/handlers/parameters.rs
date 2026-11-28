@@ -3,8 +3,17 @@
 
 use runtime::{AudioEngineHandle, EngineMessage, ParameterDef, ParameterInfo};
 
-/// Give `name` a definition, or take it away (it then starts at 0 and takes any value).
-pub fn define(engine: &mut AudioEngineHandle, name: &str, definition: Option<ParameterDef>) {
+/// Give `name` a definition, or take it away (it then starts at 0 and takes any value);
+/// with `continues`, as part of a drag's undo step.
+pub fn define(
+    engine: &mut AudioEngineHandle,
+    name: &str,
+    definition: Option<ParameterDef>,
+    continues: bool,
+) {
+    if continues {
+        engine.continue_undo_step();
+    }
     engine.send(EngineMessage::DefineParameter {
         name: name.to_string(),
         definition,
@@ -33,8 +42,16 @@ pub fn new_label(parameter: &ParameterInfo, labels: &[(String, f32)]) -> (String
     (format!("label {}", labels.len() + 1), parameter.value)
 }
 
-/// Replace the labelled values of `name`.
-pub fn set_labels(engine: &mut AudioEngineHandle, name: &str, labels: Vec<(String, f32)>) {
+/// Replace the labelled values of `name`; with `continues`, as part of a drag's undo step.
+pub fn set_labels(
+    engine: &mut AudioEngineHandle,
+    name: &str,
+    labels: Vec<(String, f32)>,
+    continues: bool,
+) {
+    if continues {
+        engine.continue_undo_step();
+    }
     engine.send(EngineMessage::SetParameterLabels {
         name: name.to_string(),
         labels,

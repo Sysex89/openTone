@@ -61,7 +61,7 @@ impl TrackHeaders {
         let mut menu = None;
         let mut picked = None;
         let selected = state.selection.selected_layer_id;
-        let accent = state.theme.clip_playing_stroke;
+        let accent = crate::ui::theme::theme().clip_playing_stroke;
         let last = cue.layers.len().saturating_sub(1);
         for (index, layer) in cue.layers.iter().enumerate() {
             let rect = egui::Rect::from_min_size(
@@ -79,7 +79,7 @@ impl TrackHeaders {
             }
             painter.line_segment(
                 [rect.left_top(), rect.right_top()],
-                egui::Stroke::new(1.0, state.theme.track_separator),
+                egui::Stroke::new(1.0, crate::ui::theme::theme().track_separator),
             );
             // Sensed before the controls, so they keep their own clicks.
             let background = ui.interact(
@@ -130,7 +130,7 @@ impl TrackHeaders {
         // The line between the headers and the lanes.
         ui.painter().line_segment(
             [column.right_top(), column.right_bottom()],
-            egui::Stroke::new(1.0, state.theme.track_separator),
+            egui::Stroke::new(1.0, crate::ui::theme::theme().track_separator),
         );
         if let Some(layer_id) = picked {
             state.select_layer(layer_id);

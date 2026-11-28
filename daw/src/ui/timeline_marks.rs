@@ -45,7 +45,7 @@ pub fn show(
         timeline_rect.min,
         egui::pos2(timeline_rect.max.x, top + STRIP_HEIGHT),
     ));
-    let theme = state.theme.clone();
+    let theme = crate::ui::theme::theme().clone();
     let selected = (
         state.selection.selected_marker_id,
         state.selection.selected_jump_id,
@@ -326,7 +326,7 @@ pub fn draw_marker_lines(state: &DawState, ui: &egui::Ui, timeline_rect: egui::R
     };
     let view = state.timeline_view(timeline_rect.into());
     let pixels_per_sample = view.zoom / view.sample_rate as f32;
-    let stroke = egui::Stroke::new(1.0, state.theme.marker_line);
+    let stroke = egui::Stroke::new(1.0, crate::ui::theme::theme().marker_line);
     for marker in &cue.markers {
         let x = timeline_rect.min.x
             + (marker.position as i64 - view.view_offset_samples) as f32 * pixels_per_sample;

@@ -134,30 +134,3 @@ fn connect_dialog(state: &mut DawState, ctx: &egui::Context) {
         state.connect_open = false;
     }
 }
-
-/// What the connected game's music is doing on the cue on show.
-#[derive(Debug, Clone)]
-pub struct GameView {
-    /// Its playhead, at the editor's rate.
-    pub playhead: u64,
-    /// What its elements chose: element name, clip names.
-    pub chosen: Vec<(String, Vec<String>)>,
-}
-
-/// The game's music, if it plays the cue named `bank` / `cue`: its playhead (at `rate`) and
-/// what its elements chose, by element name.
-pub fn game_on_cue(state: &DawState, bank: &str, cue: &str, rate: u32) -> Option<GameView> {
-    let snapshot = state.live.as_ref()?.snapshot()?;
-    let music = snapshot.voices.iter().find(|v| v.voice == 0)?;
-    if music.bank != bank || music.cue != cue {
-        return None;
-    }
-    let playhead =
-        (music.playhead as u128 * rate as u128 / snapshot.sample_rate.max(1) as u128) as u64;
-    let chosen = snapshot
-        .elements
-        .into_iter()
-        .map(|e| (e.name, e.clips))
-        .collect();
-    Some(GameView { playhead, chosen })
-}

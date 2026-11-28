@@ -4,15 +4,6 @@ use crate::{AudioEngineHandle, state::DawState};
 use eframe::egui;
 use runtime::{BankId, CueId, LoadPriority};
 
-/// The bank list's rename dialogs: which is open, and the name being typed.
-#[derive(Default, Debug)]
-pub struct BankBrowserState {
-    pub show_rename_bank_dialog: Option<BankId>,
-    pub show_rename_cue_dialog: Option<(BankId, CueId)>,
-    pub rename_bank_name: String,
-    pub rename_cue_name: String,
-}
-
 pub struct BankBrowser;
 
 impl BankBrowser {

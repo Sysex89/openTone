@@ -23,6 +23,7 @@ pub mod ui {
     pub mod shortcuts;
     pub mod states_panel;
     pub mod status_panel;
+    pub mod theme;
     pub mod timeline;
     pub mod timeline_marks;
     pub mod timeline_navigation;

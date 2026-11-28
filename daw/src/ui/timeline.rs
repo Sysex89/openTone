@@ -98,12 +98,15 @@ impl Timeline {
     ) {
         // Draw background
         ui.painter()
-            .rect_filled(timeline_rect, 0.0, state.theme.timeline_bg);
+            .rect_filled(timeline_rect, 0.0, crate::ui::theme::theme().timeline_bg);
 
         // Visual cue for dropping
         if inner_response.dnd_hover_payload::<Arc<String>>().is_some() {
-            ui.painter()
-                .rect_filled(timeline_rect, 0.0, state.theme.dnd_hover_overlay);
+            ui.painter().rect_filled(
+                timeline_rect,
+                0.0,
+                crate::ui::theme::theme().dnd_hover_overlay,
+            );
         }
 
         // Move the view: follow the playhead, then wheel/touchpad scrolling and zooming.
@@ -118,7 +121,7 @@ impl Timeline {
             .zip(state.current_cue())
             .map(|(bank, cue)| (bank.name.clone(), cue.name.clone()))
             .and_then(|(bank, cue)| {
-                crate::ui::game_panel::game_on_cue(state, &bank, &cue, state.sample_rate)
+                crate::live_client::game_on_cue(state, &bank, &cue, state.sample_rate)
             });
 
         // Draw time ruler
@@ -239,7 +242,7 @@ impl Timeline {
 
             ui.painter().line_segment(
                 [egui::pos2(x, y_start), egui::pos2(x, ruler_rect.bottom())],
-                egui::Stroke::new(1.0_f32, state.theme.ruler_lines),
+                egui::Stroke::new(1.0_f32, crate::ui::theme::theme().ruler_lines),
             );
 
             if is_major_tick {
@@ -248,7 +251,7 @@ impl Timeline {
                     egui::Align2::LEFT_TOP,
                     format_time_ruler(time),
                     egui::FontId::proportional(10.0),
-                    state.theme.ruler_text,
+                    crate::ui::theme::theme().ruler_text,
                 );
             }
         }
@@ -290,7 +293,7 @@ impl Timeline {
                     egui::pos2(x, ruler_rect.bottom() - height),
                     egui::pos2(x, ruler_rect.bottom()),
                 ],
-                egui::Stroke::new(1.0_f32, state.theme.marker),
+                egui::Stroke::new(1.0_f32, crate::ui::theme::theme().marker),
             );
             if bar_line && x - last_label > 24.0 {
                 ui.painter().text(
@@ -298,7 +301,7 @@ impl Timeline {
                     egui::Align2::LEFT_BOTTOM,
                     beat.bar.to_string(),
                     egui::FontId::proportional(8.0),
-                    state.theme.marker,
+                    crate::ui::theme::theme().marker,
                 );
                 last_label = x;
             }
@@ -307,7 +310,7 @@ impl Timeline {
         ui.painter().rect_stroke(
             ruler_rect,
             0.0,
-            egui::Stroke::new(1.0_f32, state.theme.track_separator),
+            egui::Stroke::new(1.0_f32, crate::ui::theme::theme().track_separator),
             egui::StrokeKind::Middle,
         );
         // Markers and jump regions along its top, over the ruler's own clicks.
@@ -395,11 +398,11 @@ impl Timeline {
             );
 
             // Draw track background
-            let bg_color = track_background_color(track_idx, &state.theme);
+            let bg_color = track_background_color(track_idx, crate::ui::theme::theme());
             ui.painter().rect_filled(track_rect, 0.0, bg_color);
             ui.painter().line_segment(
                 [track_rect.left_top(), track_rect.right_top()],
-                egui::Stroke::new(1.0_f32, state.theme.track_separator),
+                egui::Stroke::new(1.0_f32, crate::ui::theme::theme().track_separator),
             );
 
             // Handle right-click on track
@@ -494,12 +497,12 @@ impl Timeline {
             }
 
             let element_color = if state.selection.selected_element_id == Some(element.id) {
-                state.theme.element_bg_selected
+                crate::ui::theme::theme().element_bg_selected
             } else if state.selection.selected_element_ids.contains(&element.id) {
                 // Multi-selected but not primary selection
-                state.theme.element_bg_multi
+                crate::ui::theme::theme().element_bg_multi
             } else {
-                state.theme.element_bg
+                crate::ui::theme::theme().element_bg
             };
 
             ui.painter().rect_filled(element_rect, 3.0, element_color);
@@ -508,9 +511,9 @@ impl Timeline {
             let name_color = if state.selection.selected_element_id == Some(element.id)
                 || state.selection.selected_element_ids.contains(&element.id)
             {
-                state.theme.element_text_selected
+                crate::ui::theme::theme().element_text_selected
             } else {
-                state.theme.element_name_text
+                crate::ui::theme::theme().element_name_text
             };
             // A linked element says so, with how many share its contents.
             let title = match element.link {
@@ -544,7 +547,7 @@ impl Timeline {
                     egui::Align2::LEFT_TOP,
                     format!("pass {}", activity.pass),
                     egui::FontId::proportional(9.0),
-                    state.theme.pass_text,
+                    crate::ui::theme::theme().pass_text,
                 );
             }
 
@@ -556,7 +559,7 @@ impl Timeline {
                 egui::Align2::RIGHT_TOP,
                 type_str,
                 egui::FontId::proportional(8.0),
-                state.theme.element_type_text,
+                crate::ui::theme::theme().element_type_text,
             );
 
             // Draw overlap indicator if clips are stacked
@@ -569,7 +572,7 @@ impl Timeline {
                     egui::Align2::RIGHT_TOP,
                     format!("{num_lanes} lanes"),
                     egui::FontId::proportional(8.0),
-                    state.theme.stack_indicator_text,
+                    crate::ui::theme::theme().stack_indicator_text,
                 );
             }
 
@@ -614,7 +617,7 @@ impl Timeline {
                         egui::pos2(element_rect.min.x, y),
                         egui::pos2(element_rect.max.x, y),
                     ],
-                    egui::Stroke::new(0.5_f32, state.theme.lane_divider),
+                    egui::Stroke::new(0.5_f32, crate::ui::theme::theme().lane_divider),
                 );
             }
         }
@@ -726,14 +729,14 @@ impl Timeline {
                 .is_some_and(|drag_state| drag_state.clip_id == clip.id);
 
             let fill_color = if state.selection.selected_clip_id == Some(clip.id) {
-                state.theme.clip_bg_selected
+                crate::ui::theme::theme().clip_bg_selected
             } else {
-                state.theme.clip_bg
+                crate::ui::theme::theme().clip_bg
             };
             // A missing file shows red; clips of an unloaded bank (no audio in memory) faded.
             let missing = commands::is_missing(state, &clip.asset_id);
             let fill_color = if missing {
-                state.theme.clip_missing_bg
+                crate::ui::theme::theme().clip_missing_bg
             } else if clip.is_loaded {
                 fill_color
             } else {
@@ -741,12 +744,12 @@ impl Timeline {
             };
 
             let (stroke_width, stroke_color) = if is_being_dragged {
-                (1.0, state.theme.clip_dragging_stroke)
+                (1.0, crate::ui::theme::theme().clip_dragging_stroke)
             } else if is_chosen {
                 // The clip its element is playing (or would play here) on this pass.
-                (2.5, state.theme.clip_playing_stroke)
+                (2.5, crate::ui::theme::theme().clip_playing_stroke)
             } else {
-                (1.0, state.theme.clip_stroke)
+                (1.0, crate::ui::theme::theme().clip_stroke)
             };
 
             ui.painter().rect_filled(clip_rect, 5.0, fill_color);
@@ -755,7 +758,7 @@ impl Timeline {
             }
             let show_handles =
                 clip_response.hovered() || state.selection.selected_clip_id == Some(clip.id);
-            Self::draw_fades(state, ui, clip, clip_rect, samples_per_pixel, show_handles);
+            Self::draw_fades(ui, clip, clip_rect, samples_per_pixel, show_handles);
             ui.painter().rect_stroke(
                 clip_rect,
                 5.0,
@@ -766,7 +769,7 @@ impl Timeline {
                 ui.painter().rect_stroke(
                     clip_rect.shrink(3.0),
                     4.0,
-                    egui::Stroke::new(1.5, state.theme.marker),
+                    egui::Stroke::new(1.5, crate::ui::theme::theme().marker),
                     egui::StrokeKind::Middle,
                 );
             }
@@ -790,7 +793,7 @@ impl Timeline {
                     egui::Align2::LEFT_CENTER,
                     format!("{:+.1} dB", drag.db),
                     egui::FontId::proportional(12.0),
-                    state.theme.clip_playing_stroke,
+                    crate::ui::theme::theme().clip_playing_stroke,
                 );
             }
 
@@ -798,7 +801,7 @@ impl Timeline {
             let mut name_pos = clip_rect.min + egui::vec2(5.0, 5.0);
             let name = if missing {
                 let icon_rect = egui::Rect::from_min_size(name_pos, egui::vec2(12.0, 12.0));
-                Icon::Warning.paint(ui, icon_rect, state.theme.clip_text);
+                Icon::Warning.paint(ui, icon_rect, crate::ui::theme::theme().clip_text);
                 name_pos.x += 15.0;
                 format!("{} (missing)", clip.name)
             } else {
@@ -809,7 +812,7 @@ impl Timeline {
                 egui::Align2::LEFT_TOP,
                 name,
                 egui::FontId::proportional(12.0),
-                state.theme.clip_text,
+                crate::ui::theme::theme().clip_text,
             );
         }
     }
@@ -817,7 +820,6 @@ impl Timeline {
     /// The clip's fades as curves over it (gain rising from its bottom edge to its top), and
     /// with `handles`, the handles that set them.
     fn draw_fades(
-        state: &DawState,
         ui: &egui::Ui,
         clip: &runtime::ClipInfo,
         rect: egui::Rect,
@@ -825,7 +827,7 @@ impl Timeline {
         handles: bool,
     ) {
         let (fade_in, fade_out) = clip_edit::fade_handles(rect.into(), clip, samples_per_pixel);
-        let stroke = egui::Stroke::new(1.5, state.theme.clip_playing_stroke);
+        let stroke = egui::Stroke::new(1.5, crate::ui::theme::theme().clip_playing_stroke);
         let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
         // `t` from 0 (silent) to 1 (full) between x positions `from` and `to`.
         let fade = |from: f32, to: f32| {
@@ -850,7 +852,7 @@ impl Timeline {
                     egui::pos2(x, rect.top() + clip_edit::HANDLE_BAND / 2.0),
                     egui::vec2(7.0, 7.0),
                 );
-                painter.rect_filled(handle, 1.0, state.theme.clip_playing_stroke);
+                painter.rect_filled(handle, 1.0, crate::ui::theme::theme().clip_playing_stroke);
             }
         }
     }
@@ -891,7 +893,7 @@ impl Timeline {
             10f32.powf(clip.gain_db / 20.0)
         };
         let y = |sample: f32| center - (sample * gain).clamp(-1.0, 1.0) * half_height;
-        let stroke = egui::Stroke::new(1.0_f32, state.theme.clip_waveform);
+        let stroke = egui::Stroke::new(1.0_f32, crate::ui::theme::theme().clip_waveform);
         let mut lines = Vec::new();
         let mut x = visible.min.x.floor();
         while x < visible.max.x {
@@ -1123,7 +1125,10 @@ impl Timeline {
                     egui::pos2(x, timeline_rect.top()),
                     egui::pos2(x, timeline_rect.bottom()),
                 ],
-                egui::Stroke::new(2.0_f32, state.theme.playhead.gamma_multiply(0.45)),
+                egui::Stroke::new(
+                    2.0_f32,
+                    crate::ui::theme::theme().playhead.gamma_multiply(0.45),
+                ),
             );
         }
         let playhead_x = timeline_rect.min.x
@@ -1135,7 +1140,7 @@ impl Timeline {
                 egui::pos2(playhead_x, timeline_rect.top()),
                 egui::pos2(playhead_x, timeline_rect.bottom()),
             ],
-            egui::Stroke::new(2.0_f32, state.theme.playhead),
+            egui::Stroke::new(2.0_f32, crate::ui::theme::theme().playhead),
         );
     }
 
@@ -1348,14 +1353,14 @@ impl Timeline {
             egui::Align2::RIGHT_TOP,
             indicator_text,
             egui::FontId::proportional(11.0),
-            state.theme.cue_indicator_text,
+            crate::ui::theme::theme().cue_indicator_text,
         );
         if cue_name.is_some() {
             let icon_rect = egui::Rect::from_min_size(
                 egui::pos2(text_rect.min.x - 15.0, text_rect.min.y),
                 egui::vec2(12.0, 12.0),
             );
-            Icon::Music.paint(ui, icon_rect, state.theme.cue_indicator_text);
+            Icon::Music.paint(ui, icon_rect, crate::ui::theme::theme().cue_indicator_text);
         }
     }
 
@@ -1370,7 +1375,7 @@ impl Timeline {
 
         // Draw subtle background
         ui.painter()
-            .rect_filled(message_rect, 0.0, state.theme.empty_cue_bg);
+            .rect_filled(message_rect, 0.0, crate::ui::theme::theme().empty_cue_bg);
 
         // Draw message text in the center
         let text = if state.current_cue().is_none() {
@@ -1379,7 +1384,7 @@ impl Timeline {
             "Drag an audio file here to create the first track"
         };
         let font_id = egui::FontId::proportional(14.0);
-        let text_color = state.theme.empty_cue_text;
+        let text_color = crate::ui::theme::theme().empty_cue_text;
 
         ui.painter().text(
             message_rect.center(),

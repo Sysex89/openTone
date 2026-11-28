@@ -1,8 +1,9 @@
 use crate::handlers::project::project_name;
 use crate::handlers::project::{attempt_export, save_project};
 use crate::state::DawState;
+use crate::state::GuardedAction;
 use crate::ui::icons::Icon;
-use crate::ui::unsaved_prompt::{self, GuardedAction};
+use crate::ui::unsaved_prompt;
 use crate::utils::time_format::format_time;
 use eframe::egui;
 

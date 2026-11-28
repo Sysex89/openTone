@@ -141,8 +141,8 @@ fn workspace_root() -> PathBuf {
         .to_path_buf()
 }
 
-/// Files outside `ui/` that may use egui: the app shell and the theme colours.
-const EGUI_ALLOWED: &[&str] = &["main.rs", "app.rs", "platform.rs", "config.rs"];
+/// Files outside `ui/` that may use egui: the app shell.
+const EGUI_ALLOWED: &[&str] = &["main.rs", "app.rs", "platform.rs"];
 
 /// What the editor's code under `src` (its `daw/src`) does against its two rules: nothing
 /// in `ui/` builds an engine message or joins undo steps, and nothing outside `ui/` but

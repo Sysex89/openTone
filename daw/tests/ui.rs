@@ -1573,7 +1573,7 @@ fn parameters_are_defined_in_the_inspector() {
 
 /// Top edges of the waveform lines painted in the last frame, left to right.
 fn waveform_tops(harness: &Harness<'_, App>) -> Vec<(f32, f32)> {
-    let color = harness.state().state.theme.clip_waveform;
+    let color = daw::ui::theme::theme().clip_waveform;
     let mut tops: Vec<(f32, f32)> = harness
         .output()
         .shapes
@@ -1890,7 +1890,7 @@ fn render(harness: &mut Harness<'_, App>, frames: usize) {
 }
 
 fn outlined_clips(harness: &Harness<'_, App>) -> usize {
-    let color = harness.state().state.theme.clip_playing_stroke;
+    let color = daw::ui::theme::theme().clip_playing_stroke;
     harness
         .output()
         .shapes

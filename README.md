@@ -151,7 +151,8 @@ In `daw/src`, `ui/` draws the panels with egui and reports what the user changed
 its geometry in the editor's own types. Two rules keep that split, and `cargo xtask ci`
 checks both first: nothing in `ui/` builds an `EngineMessage` or calls
 `continue_undo_step`, and nothing outside `ui/` uses egui except the app shell (`main.rs`,
-`app.rs`, `platform.rs`) and the theme colours in `config.rs`.
+`app.rs`, `platform.rs`). The editor's state holds no UI types: the colours are the UI's
+own fixed palette (`ui/theme.rs`).
 
 Rules in `handlers/` are tested without a window, in `daw/tests/handlers.rs` and beside the
 code; `daw/tests/ui.rs` drives the panels through egui_kittest and checks that their

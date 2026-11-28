@@ -25,7 +25,7 @@ impl DawApp {
         crate::handlers::project::reopen_last_project(&mut state, &engine_handle);
 
         // Apply Windows 95 style visuals once at startup
-        apply_windows95_style(&cc.egui_ctx, &state.theme);
+        apply_windows95_style(&cc.egui_ctx, crate::ui::theme::theme());
 
         Self {
             engine_handle,
@@ -270,7 +270,7 @@ fn take_key_press(ctx: &egui::Context, modifiers: egui::Modifiers, key: egui::Ke
 }
 
 /// Apply a Windows95 inspired egui style (three-tone greys, inset/outset look)
-fn apply_windows95_style(ctx: &egui::Context, theme: &crate::config::Theme) {
+fn apply_windows95_style(ctx: &egui::Context, theme: &crate::ui::theme::Theme) {
     use egui::{Stroke, Visuals, style::Selection};
     let mut style = (*ctx.global_style()).clone();
 

@@ -2,19 +2,9 @@
 //! project, loading another one, or closing the window.
 
 use crate::handlers::project;
+use crate::state::GuardedAction;
 use crate::{AudioEngineHandle, state::DawState};
 use eframe::egui;
-
-/// An action that replaces or ends the session, so asks first if there are unsaved edits.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum GuardedAction {
-    NewProject,
-    /// Ask for a project file and load it.
-    LoadProject,
-    /// Load this project file (from the recent projects).
-    LoadPath(std::path::PathBuf),
-    CloseWindow,
-}
 
 impl GuardedAction {
     fn before(&self) -> &'static str {

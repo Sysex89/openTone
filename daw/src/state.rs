@@ -1,5 +1,4 @@
-use crate::config::{DawConfig, Theme};
-use crate::ui::bank_browser::BankBrowserState;
+use crate::config::DawConfig;
 use crate::utils::geometry::{Pos, Rect, Vec2};
 use runtime::{BankId, BankInfo, CueId, CueInfo, SessionInfo};
 use std::collections::HashSet;
@@ -43,7 +42,6 @@ pub struct DawState {
 
     // Configuration
     pub config: DawConfig,
-    pub theme: Theme,
 
     // UI state
     pub bank_browser_state: BankBrowserState,
@@ -75,7 +73,7 @@ pub struct DawState {
     /// The shortcut list (`?`) is open.
     pub shortcuts_open: bool,
     /// An action waiting for an answer to "save changes?".
-    pub unsaved_prompt: Option<crate::ui::unsaved_prompt::GuardedAction>,
+    pub unsaved_prompt: Option<GuardedAction>,
     /// The projects opened or saved most recently; none where there is nowhere to keep
     /// the list (and in tests, which must not touch the user's list).
     pub recent: Option<crate::recent::RecentProjects>,
@@ -90,7 +88,27 @@ pub struct DawState {
     pub connect_open: bool,
     /// The connected game's music, if it plays the cue on show: its playhead (at the
     /// editor's rate) and what its elements chose, by element name. Updated each frame.
-    pub game_view: Option<crate::ui::game_panel::GameView>,
+    pub game_view: Option<crate::live_client::GameView>,
+}
+
+/// The bank list's rename dialogs: which is open, and the name being typed.
+#[derive(Default, Debug)]
+pub struct BankBrowserState {
+    pub show_rename_bank_dialog: Option<BankId>,
+    pub show_rename_cue_dialog: Option<(BankId, CueId)>,
+    pub rename_bank_name: String,
+    pub rename_cue_name: String,
+}
+
+/// An action that replaces or ends the session, so asks first if there are unsaved edits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GuardedAction {
+    NewProject,
+    /// Ask for a project file and load it.
+    LoadProject,
+    /// Load this project file (from the recent projects).
+    LoadPath(std::path::PathBuf),
+    CloseWindow,
 }
 
 /// A project being loaded on a background thread; decoding its audio can take a while.
@@ -358,7 +376,6 @@ impl DawState {
                 mark_drag: None,
             },
             config: DawConfig::default(),
-            theme: Theme::default(),
             bank_browser_state: BankBrowserState::default(),
             snap_enabled: true,
             snap_interval_samples: (sample_rate as f32 * 0.1) as u64, // default 100ms
@@ -628,11 +645,6 @@ impl DawState {
             zoom: self.viewport.zoom,
             sample_rate: self.sample_rate,
         }
-    }
-
-    /// Swap the active UI theme at runtime
-    pub fn set_theme(&mut self, new_theme: crate::config::Theme) {
-        self.theme = new_theme;
     }
 }
 #[cfg(test)]

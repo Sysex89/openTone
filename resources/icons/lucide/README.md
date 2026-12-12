@@ -6,4 +6,4 @@ from Feather under MIT; both texts are in [LICENSE](LICENSE).
 
 Downloaded from the Iconify API in white (`https://api.iconify.design/lucide/<name>.svg?color=%23ffffff`)
 so the editor can tint them to any colour. Add an icon the same way and list it in
-`daw/src/ui/icons.rs`.
+`daw_ui/src/ui/icons.rs`.

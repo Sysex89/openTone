@@ -1,7 +1,8 @@
 [workspace]
 members = [
     "runtime",
-    "daw",
+    "daw_core",
+    "daw_ui",
     "file_format",
     "xtask",
 ]

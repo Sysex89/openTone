@@ -5,7 +5,10 @@ An adaptive-audio toolkit in Rust:
 - `runtime/`: a real-time audio engine (sessions → banks → cues → layers → elements → clips)
   with interactive clip behaviors, built on cpal. Plays sessions built in code, by the
   editor, or loaded from a runtime export.
-- `daw/`: an egui desktop editor that drives the engine.
+- `daw_core/`: the editor without its window: its state and the handlers that make every
+  edit. No egui; any host can draw it.
+- `daw_ui/`: the editor's egui panels over `daw_core`, and the desktop app (`daw`) that hosts
+  them.
 - `file_format/`: the editable project format (`.rgxproj`) and the runtime export (`.otex`).
 
 ## Building
@@ -145,17 +148,23 @@ cargo run -p runtime --release --example play_export -- music.otex ["Bank name" 
 
 ## The editor's code
 
-In `daw/src`, `ui/` draws the panels with egui and reports what the user changed;
-`handlers/` makes the edits, builds every engine message and holds the rules behind them
-(clamps, defaults, conversions, names); `state.rs` and `utils/` hold the editor's state and
-its geometry in the editor's own types. These rules keep that split, and `cargo xtask ci`
-checks them first: nothing in `ui/` builds an `EngineMessage` or calls
-`continue_undo_step`, and nothing outside `ui/` uses egui or refers to `ui/` except the app
-shell (`main.rs`, `app.rs`, `platform.rs`). The editor's state holds no UI types: the colours are the UI's
-own fixed palette (`ui/theme.rs`).
+The editor is two crates. `daw_core` is the editor without its window: `handlers/` makes
+the edits, builds every engine message and holds the rules behind them (clamps, defaults,
+conversions, names); `state.rs` and `utils/` hold the editor's state and its geometry in the
+editor's own types. What lies outside the editor (file dialogs, for now) it asks of its host
+through a trait (`dialogs::FileDialogs`). `daw_ui` draws the panels with egui in `ui/` and
+reports what the user changed; its app shell (`main.rs`, `app.rs`, `platform.rs`,
+`dialogs.rs`) is the desktop host. So a game's own editor can host `daw_core` with its own
+panels, or embed `daw_ui`'s.
 
-Rules in `handlers/` are tested without a window, in `daw/tests/handlers.rs` and beside the
-code; `daw/tests/ui.rs` drives the panels through egui_kittest and checks that their
+The compiler keeps egui out of `daw_core`, which does not depend on it; `cargo xtask ci`
+checks first that its manifest names no UI crate (egui, eframe, winit, rfd and the like), and
+that nothing in `daw_ui`'s `ui/` builds an `EngineMessage` or calls `continue_undo_step`. The
+editor's state holds no UI types: the colours are the UI's own fixed palette
+(`ui/theme.rs`), and `ui/geometry.rs` converts between egui's geometry and the state's.
+
+Rules in `handlers/` are tested without a window, in `daw_core/tests/handlers.rs` and beside
+the code; `daw_ui/tests/ui.rs` drives the panels through egui_kittest and checks that their
 controls reach those rules.
 
 ## Checks (CI)

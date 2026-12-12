@@ -84,8 +84,8 @@ fn run_cargo(args: &[&str]) -> bool {
 fn ci() -> ExitCode {
     let started = Instant::now();
     let total = CI_STEPS.len() + 1;
-    println!("\n==> [1/{total}] layers: the editor's ui/ and handlers/ split (see README)");
-    let broken = check_layers(&workspace_root().join("daw/src"));
+    println!("\n==> [1/{total}] layers: the editor's daw_core and daw_ui split (see README)");
+    let broken = check_layers(&workspace_root());
     if !broken.is_empty() {
         for line in &broken {
             eprintln!("{line}");
@@ -141,58 +141,77 @@ fn workspace_root() -> PathBuf {
         .to_path_buf()
 }
 
-/// Files outside `ui/` that may use egui and `ui/`: the app shell.
-const EGUI_ALLOWED: &[&str] = &["main.rs", "app.rs", "platform.rs"];
+/// Crates that draw or open windows, which `daw_core` must not depend on: it is the editor
+/// without its window, for any host to draw.
+const UI_CRATES: &[&str] = &[
+    "egui",
+    "eframe",
+    "egui_extras",
+    "egui_kittest",
+    "winit",
+    "rfd",
+];
 
-/// What the editor's code under `src` (its `daw/src`) does against its rules: nothing in
-/// `ui/` builds an engine message or joins undo steps, and nothing outside `ui/` but the
-/// files in [`EGUI_ALLOWED`] uses egui or refers to `ui/`. One line per offence, as
-/// `path:line: why`.
-fn check_layers(src: &Path) -> Vec<String> {
-    let mut files = Vec::new();
-    rust_files(src, &mut files);
-    files.sort();
+/// What the editor's crates under the workspace `root` do against their rules: `daw_core`
+/// depends on none of [`UI_CRATES`] (so the compiler keeps egui out of its code), and nothing
+/// in `daw_ui`'s `ui/` builds an engine message or joins undo steps (`daw_core::handlers`
+/// does). One line per offence, as `path:line: why`.
+fn check_layers(root: &Path) -> Vec<String> {
     let mut broken = Vec::new();
+    let manifest = fs::read_to_string(root.join("daw_core/Cargo.toml")).unwrap_or_default();
+    for (line, why) in manifest_offences(&manifest) {
+        broken.push(format!("daw_core/Cargo.toml:{line}: {why}"));
+    }
+    let ui = root.join("daw_ui/src/ui");
+    let mut files = Vec::new();
+    rust_files(&ui, &mut files);
+    files.sort();
     for path in files {
-        let relative = path.strip_prefix(src).unwrap_or(&path);
-        let in_ui = relative.starts_with("ui");
-        let allowed = EGUI_ALLOWED.iter().any(|f| relative == Path::new(f));
+        let relative = path.strip_prefix(&ui).unwrap_or(&path);
         let text = fs::read_to_string(&path).unwrap_or_default();
-        for (line, why) in layer_offences(&text, in_ui, allowed) {
-            broken.push(format!("daw/src/{}:{line}: {why}", relative.display()));
+        for (line, why) in ui_offences(&text) {
+            broken.push(format!(
+                "daw_ui/src/ui/{}:{line}: {why}",
+                relative.display()
+            ));
         }
     }
     broken
 }
 
-/// The offending lines of one file's `text` (1-based) and why. Comments do not count.
-fn layer_offences(text: &str, in_ui: bool, egui_allowed: bool) -> Vec<(usize, &'static str)> {
+/// The lines of `daw_core`'s Cargo.toml (1-based) that name a crate of [`UI_CRATES`] as a
+/// dependency, and why. Comments do not count.
+fn manifest_offences(text: &str) -> Vec<(usize, &'static str)> {
+    let mut found = Vec::new();
+    for (i, line) in text.lines().enumerate() {
+        let code = line.split('#').next().unwrap_or("");
+        let Some((name, _)) = code.split_once('=') else {
+            continue;
+        };
+        let name = name.split('.').next().unwrap_or("").trim();
+        if UI_CRATES.contains(&name) {
+            found.push((
+                i + 1,
+                "daw_core depends on a UI crate; draw in daw_ui, or ask the host",
+            ));
+        }
+    }
+    found
+}
+
+/// The offending lines of one `ui/` file's `text` (1-based) and why. Comments do not count.
+fn ui_offences(text: &str) -> Vec<(usize, &'static str)> {
     let mut found = Vec::new();
     for (i, line) in text.lines().enumerate() {
         let code = line.split("//").next().unwrap_or("");
-        if in_ui {
-            if code.contains("EngineMessage") {
-                found.push((
-                    i + 1,
-                    "ui/ builds an EngineMessage; make the edit in handlers/",
-                ));
-            }
-            if code.contains("continue_undo_step") {
-                found.push((i + 1, "ui/ joins undo steps; do it in handlers/"));
-            }
-        } else if !egui_allowed {
-            if code.contains("egui") {
-                found.push((
-                    i + 1,
-                    "egui outside ui/; convert at the drawing edge (ui/geometry.rs)",
-                ));
-            }
-            if code.contains("crate::ui") {
-                found.push((
-                    i + 1,
-                    "state or a handler reaches into ui/; move what it uses out",
-                ));
-            }
+        if code.contains("EngineMessage") {
+            found.push((
+                i + 1,
+                "ui/ builds an EngineMessage; make the edit in daw_core::handlers",
+            ));
+        }
+        if code.contains("continue_undo_step") {
+            found.push((i + 1, "ui/ joins undo steps; do it in daw_core::handlers"));
         }
     }
     found
@@ -218,26 +237,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_layer_rules_skip_comments_and_allowed_files() {
+    fn the_layer_rules_skip_comments() {
         let ui = "use runtime::EngineMessage;\n// EngineMessage in a comment\nengine.continue_undo_step();";
-        let lines: Vec<usize> = layer_offences(ui, true, false)
-            .iter()
-            .map(|o| o.0)
-            .collect();
+        let lines: Vec<usize> = ui_offences(ui).iter().map(|o| o.0).collect();
         assert_eq!(lines, [1, 3]);
-        assert!(layer_offences("use eframe::egui; // shell", false, true).is_empty());
-        assert_eq!(layer_offences("let p: egui::Pos2;", false, false).len(), 1);
-        assert!(layer_offences("//! egui's names", false, false).is_empty());
-        assert_eq!(
-            layer_offences("crate::ui::theme::theme()", false, false).len(),
-            1
-        );
-        assert!(layer_offences("/// See [`crate::ui::x`].", false, false).is_empty());
+        let manifest = "[dependencies]\nruntime = { path = \"../runtime\" }\n# egui = \"0.37\"\negui = \"0.37\"\neframe.workspace = true";
+        let lines: Vec<usize> = manifest_offences(manifest).iter().map(|o| o.0).collect();
+        assert_eq!(lines, [4, 5]);
     }
 
     #[test]
     fn the_editor_keeps_its_layers() {
-        let broken = check_layers(&workspace_root().join("daw/src"));
+        let broken = check_layers(&workspace_root());
         assert!(broken.is_empty(), "{broken:#?}");
     }
 }

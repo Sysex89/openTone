@@ -116,14 +116,19 @@ pub struct GameView {
 }
 
 /// The game's music, if it plays the cue named `bank` / `cue`: its playhead (at `rate`) and
-/// what its elements chose, by element name.
+/// what its elements chose, by element name. Nothing once the game has gone, though its
+/// last snapshot is kept.
 pub fn game_on_cue(
     state: &crate::state::DawState,
     bank: &str,
     cue: &str,
     rate: u32,
 ) -> Option<GameView> {
-    let snapshot = state.live.as_ref()?.snapshot()?;
+    let snapshot = state
+        .live
+        .as_ref()
+        .filter(|live| live.is_connected())?
+        .snapshot()?;
     let music = snapshot.voices.iter().find(|v| v.voice == 0)?;
     if music.bank != bank || music.cue != cue {
         return None;
@@ -197,5 +202,35 @@ mod tests {
         game.write_all(&line).unwrap();
         assert!(wait_for(&client, |c| c.snapshot().is_some()));
         assert_eq!(client.snapshot().unwrap().session, "next");
+    }
+
+    #[test]
+    fn a_game_that_has_gone_plays_no_cue() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let mut state = crate::state::DawState::new(48_000);
+        state.live = Some(LiveClient::connect(port).unwrap());
+        let (mut game, _) = listener.accept().unwrap();
+        let mut line = serde_json::to_vec(&LiveSnapshot {
+            sample_rate: 48_000,
+            voices: vec![file_format::live::LiveVoice {
+                voice: 0,
+                bank: "B".into(),
+                cue: "C".into(),
+                playhead: 480,
+                playing: true,
+            }],
+            ..Default::default()
+        })
+        .unwrap();
+        line.push(b'\n');
+        game.write_all(&line).unwrap();
+        let client = state.live.as_ref().unwrap();
+        assert!(wait_for(client, |c| c.snapshot().is_some()));
+        assert_eq!(game_on_cue(&state, "B", "C", 48_000).unwrap().playhead, 480);
+
+        drop(game);
+        assert!(wait_for(state.live.as_ref().unwrap(), |c| !c.is_connected()));
+        assert!(game_on_cue(&state, "B", "C", 48_000).is_none());
     }
 }

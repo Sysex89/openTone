@@ -7,11 +7,6 @@ when it is fixed; add new ones as they are found.
 
 ### Medium
 
-- **live_client::game_on_cue ignores LiveClient::is_connected(), keeping frozen game state
-  after disconnect**
-  - daw_core/src/live_client.rs:120-139
-  - When game_panel isn't drawn (e.g., embedded timeline-only host), game_on_cue continues
-    returning the disconnected game's last playhead/selection indefinitely.
 - **assets::wav_files_in follows directory symlinks without cycle detection (infinite loop /
   OOM)**
   - daw_core/src/handlers/assets.rs:93-114

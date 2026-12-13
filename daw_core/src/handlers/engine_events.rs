@@ -23,7 +23,6 @@ pub fn handle_engine_events(state: &mut DawState, engine_handle: &mut AudioEngin
                     stay_in_bank(state, engine_handle, shown);
                 }
                 session_changed = true;
-                select_new_mark(state);
             }
             UIEvent::OutputUnavailable(reason) => {
                 state.audio_output_error = Some(reason);
@@ -60,6 +59,9 @@ pub fn handle_engine_events(state: &mut DawState, engine_handle: &mut AudioEngin
         }
     }
     if session_changed {
+        // Against the session as it is now: an earlier update of this frame's may predate
+        // the mark.
+        select_new_mark(state);
         advance_pending_drops(state, engine_handle);
     }
     finish_project_load(state, engine_handle);

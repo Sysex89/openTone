@@ -1885,3 +1885,24 @@ fn in_memory_project_round_trips_with_relative_asset_root_and_mark_saved() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_marker_added_after_another_edit_in_the_same_frame_is_the_one_selected() {
+    let mut ed = editor();
+    ed.send(EngineMessage::AddMarker {
+        bank_id: 0,
+        cue_id: 0,
+        name: "Old".into(),
+        position: S,
+    });
+    // Another edit, then the new marker, before the editor next hears from the engine.
+    ed.engine.send(EngineMessage::AddLayerToCue {
+        bank_id: 0,
+        cue_id: 0,
+    });
+    commands::add_marker(&mut ed.state, &mut ed.engine, 2 * S);
+    ed.sync();
+    let cue = ed.state.current_cue().unwrap();
+    let new = cue.markers.iter().find(|m| m.position == 2 * S).unwrap().id;
+    assert_eq!(ed.state.selection.selected_marker_id, Some(new));
+}

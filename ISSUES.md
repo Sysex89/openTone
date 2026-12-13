@@ -9,8 +9,6 @@ when it is fixed; add new ones as they are found.
 
 ### Low
 
-- **select_new_mark runs inside the poll_events loop instead of after all SessionUpdated
-  events — daw_core/src/handlers/engine_events.rs:26.**
 - **new_project does not reset viewport.view_offset_samples —
   daw_core/src/handlers/project.rs:128-139.**
 - **Path rebasing/resolution edge cases — daw_core/src/project_util.rs:655-708:

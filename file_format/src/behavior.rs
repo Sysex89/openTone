@@ -126,10 +126,11 @@ pub fn behavior_from_params(kind: &str, params: Option<&Value>) -> ElementPlayba
                 Some("AllPass") => ConditionStrategy::AllPass,
                 _ => ConditionStrategy::FirstMatch,
             };
+            // A clip number too large for any clip names none (not one wrapped round to).
             let default_clip = p
                 .get("default_clip")
                 .and_then(Value::as_u64)
-                .map(|v| v as u32);
+                .and_then(|v| u32::try_from(v).ok());
             let rules = p
                 .get("rules")
                 .and_then(Value::as_array)
@@ -179,7 +180,8 @@ pub fn rescale_params(params: &mut Value, from: u32, to: u32) {
         }
         for bound in ["start", "end"] {
             if let Some(samples) = pred.get(bound).and_then(Value::as_u64) {
-                let scaled = (samples as u128 * to as u128 / from as u128) as u64;
+                let scaled = samples as u128 * to as u128 / from as u128;
+                let scaled = u64::try_from(scaled).unwrap_or(u64::MAX);
                 pred[bound] = Value::Number(scaled.into());
             }
         }
@@ -253,6 +255,8 @@ fn rule_to_json(r: &ConditionRule) -> Value {
 fn rule_from_json(v: &Value) -> Option<ConditionRule> {
     let pred = v.get("predicate")?;
     let u64_field = |k: &str| pred.get(k).and_then(Value::as_u64);
+    // Too large to hold, it does not hold: the rule is left out, not wrapped round.
+    let u32_field = |k: &str| u64_field(k).and_then(|x| u32::try_from(x).ok());
     let f32_field = |k: &str| pred.get(k).and_then(Value::as_f64).map(|x| x as f32);
     let predicate = match pred.get("kind").and_then(Value::as_str)? {
         "Always" => ConditionPredicate::Always,
@@ -261,8 +265,8 @@ fn rule_from_json(v: &Value) -> Option<ConditionRule> {
             end: u64_field("end")?,
         },
         "LoopCountModulo" => ConditionPredicate::LoopCountModulo {
-            modulo: u64_field("modulo")? as u32,
-            equals: u64_field("equals")? as u32,
+            modulo: u32_field("modulo")?,
+            equals: u32_field("equals")?,
         },
         "RandomChance" => ConditionPredicate::RandomChance {
             probability: f32_field("probability")?,
@@ -276,8 +280,12 @@ fn rule_from_json(v: &Value) -> Option<ConditionRule> {
     };
     Some(ConditionRule {
         predicate,
-        target_clip: v.get("target_clip").and_then(Value::as_u64)? as u32,
+        target_clip: u32::try_from(v.get("target_clip").and_then(Value::as_u64)?).ok()?,
         weight: v.get("weight").and_then(Value::as_f64).map(|x| x as f32),
-        priority: v.get("priority").and_then(Value::as_u64).map(|x| x as u8),
+        // Above the highest priority: the highest.
+        priority: v
+            .get("priority")
+            .and_then(Value::as_u64)
+            .map(|x| u8::try_from(x).unwrap_or(u8::MAX)),
     })
 }

@@ -2,13 +2,3 @@
 
 Known problems and missing pieces, roughly by priority within each group. Remove an entry
 when it is fixed; add new ones as they are found.
-
-## Bugs
-
-### Medium
-
-### Low
-
-- **Silent u64 / u32 / u8 wraparound in rescale, rescale_params, behavior_from_params, and
-  rule_from_json — file_format/src/export/build.rs:236-242,
-  file_format/src/behavior.rs:129-187, file_format/src/behavior.rs:263-282.**

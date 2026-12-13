@@ -283,12 +283,14 @@ fn cue_ref(cue: &crate::project::model::CueRef) -> String {
     format!("{} / {}", cue.bank, cue.cue)
 }
 
-/// Convert a sample count from `rates.0` Hz to `rates.1` Hz.
+/// Convert a sample count from `rates.0` Hz to `rates.1` Hz (one too large to count at the
+/// new rate is the largest there is).
 fn rescale(samples: u64, rates: (u32, u32)) -> u64 {
     if rates.0 == rates.1 {
         samples
     } else {
-        (samples as u128 * rates.1 as u128 / rates.0 as u128) as u64
+        let scaled = samples as u128 * rates.1 as u128 / rates.0 as u128;
+        u64::try_from(scaled).unwrap_or(u64::MAX)
     }
 }
 

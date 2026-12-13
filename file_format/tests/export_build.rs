@@ -546,3 +546,52 @@ fn references_to_cues_that_are_not_there_are_reported() {
         "the references that are there are not reported"
     );
 }
+
+#[test]
+fn positions_too_far_to_count_at_a_higher_rate_are_the_furthest_there_are() {
+    let mut project = demo_project();
+    project.session.sample_rate = 24_000;
+    let far = u64::MAX / 2 + 1; // 2^64 at twice the rate
+    let element = &mut project.session.banks[0].cues[0].layers[0].elements[0];
+    element.start_time_samples = far;
+    let opts = ExportOptions::default(); // 48 kHz
+    let session = build_export(&project, &opts).unwrap().session;
+    assert_eq!(
+        session.cues[0].layers[0].elements[0].start_samples,
+        u64::MAX
+    );
+
+    let mut params = serde_json::json!({"rules": [{"target_clip": 0, "predicate":
+        {"kind": "PlayheadRange", "start": far, "end": far}}]});
+    file_format::behavior::rescale_params(&mut params, 24_000, 48_000);
+    assert_eq!(params["rules"][0]["predicate"]["start"], u64::MAX);
+}
+
+#[test]
+fn numbers_too_large_for_a_rule_do_not_wrap_round() {
+    use file_format::behavior::behavior_from_params;
+    let beyond = 1u64 << 32;
+    let params = serde_json::json!({
+        "default_clip": beyond,
+        "rules": [
+            {"target_clip": beyond, "predicate": {"kind": "Always"}},
+            {"target_clip": 1, "predicate": {"kind": "LoopCountModulo", "modulo": beyond, "equals": 0}},
+            {"target_clip": 1, "priority": 256, "predicate": {"kind": "Always"}},
+        ]
+    });
+    let ElementPlaybackMode::Conditional(spec) = behavior_from_params("Conditional", Some(&params))
+    else {
+        panic!("conditional");
+    };
+    assert_eq!(spec.default_clip, None, "no clip 0 by wrapping round");
+    assert_eq!(
+        spec.rules.len(),
+        1,
+        "rules naming what cannot be are left out"
+    );
+    assert_eq!(
+        spec.rules[0].priority,
+        Some(u8::MAX),
+        "the highest there is"
+    );
+}

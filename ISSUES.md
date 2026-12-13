@@ -7,19 +7,6 @@ when it is fixed; add new ones as they are found.
 
 ### High
 
-- **Timeline snap grid is 100% occluded by opaque track fills and has no spacing cap**
-  - daw_ui/src/ui/timeline.rs:106-145, daw_ui/src/ui/timeline.rs:341-398,
-    daw_ui/src/ui/timeline.rs:422-423
-  - draw_snap_grid (and dnd_hover_overlay) paint before draw_tracks_and_clips /
-    draw_no_cue_message, which fill the exact same area with opaque track/empty backgrounds.
-  - draw_snap_grid has no minimum pixel-spacing guard (unlike draw_beats): at low zoom with
-    a small snap interval (e.g. 1–5 ms), it emits 24,000–120,000 hidden line segments per
-    frame.
-- **Timeline drawing is unclipped, painting over Track Headers when scrolled horizontally**
-  - daw_ui/src/ui/timeline.rs:60-76, daw_ui/src/ui/timeline.rs:1167-1241
-  - scope_builder inherits the parent clip rect covering TrackHeaders. When
-    view_offset_samples > 0, draw_playhead, unclamped loop handles in draw_loop_region,
-    elements, and clips paint directly across the Track Headers column.
 - **Permanent NaN audio output lockup on +Infinity master or layer volume**
   - runtime/src/handle/edit.rs:56-58, runtime/src/handle/edit.rs:414-419,
     runtime/src/export.rs:94, runtime/src/engine.rs:1391-1403, runtime/src/graph.rs:843-857

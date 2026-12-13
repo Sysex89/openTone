@@ -21,6 +21,9 @@ use daw_core::{
 use std::collections::HashMap;
 use std::sync::Arc;
 
+/// The snap grid's lines come no closer together than this, in pixels.
+const MIN_GRID_SPACING: f32 = 4.0;
+
 /// Decibels per pixel of vertical Alt+drag on a clip: 50 px for 10 dB.
 const GAIN_DB_PER_PIXEL: f32 = 0.2;
 
@@ -59,6 +62,9 @@ impl Timeline {
         let timeline_frame = egui::Frame::default().inner_margin(0.0);
         let (response, dropped_payload) = ui
             .scope_builder(egui::UiBuilder::new().max_rect(lanes), |ui| {
+                // Scrolled sideways, elements, clips and the playhead lie partly left of the
+                // lanes; the track headers are there.
+                ui.shrink_clip_rect(lanes);
                 ui.dnd_drop_zone::<Arc<String>, ()>(timeline_frame, |ui| {
                     let size = egui::Vec2::new(ui.available_width(), timeline_height);
                     let (timeline_rect, background) =
@@ -102,15 +108,6 @@ impl Timeline {
         ui.painter()
             .rect_filled(timeline_rect, 0.0, crate::ui::theme::for_ui(ui).timeline_bg);
 
-        // Visual cue for dropping
-        if inner_response.dnd_hover_payload::<Arc<String>>().is_some() {
-            ui.painter().rect_filled(
-                timeline_rect,
-                0.0,
-                crate::ui::theme::for_ui(ui).dnd_hover_overlay,
-            );
-        }
-
         // Move the view: follow the playhead, then wheel/touchpad scrolling and zooming.
         state.viewport.timeline_rect = timeline_rect.to_core();
         timeline_navigation::follow_playhead(state);
@@ -129,19 +126,36 @@ impl Timeline {
         // Draw time ruler
         Self::draw_time_ruler(state, engine_handle, ui, timeline_rect);
 
-        // Draw vertical grid lines at snap interval (beneath tracks but above background)
-        Self::draw_snap_grid(state, ui, timeline_rect);
-
         // Draw cue indicator
         Self::draw_cue_indicator(state, ui, timeline_rect);
 
-        // Determine number of layers
-        let layer_count = state.current_cue().map(|c| c.layers.len()).unwrap_or(0);
-        // Draw tracks, elements, and clips (now from selected cue)
-        if layer_count == 0 {
+        // The tracks' backgrounds (or the message standing in for them), the snap grid and
+        // the drop cue over those, then the elements and clips over all of it.
+        let layers = state
+            .current_cue()
+            .map(|c| c.layers.clone())
+            .unwrap_or_default();
+        if layers.is_empty() {
             Self::draw_no_cue_message(state, ui, timeline_rect);
         } else {
-            Self::draw_tracks_and_clips(state, ui, timeline_rect);
+            Self::draw_tracks(state, ui, &layers, timeline_rect);
+        }
+        Self::draw_snap_grid(state, ui, timeline_rect);
+        if inner_response.dnd_hover_payload::<Arc<String>>().is_some() {
+            ui.painter().rect_filled(
+                timeline_rect,
+                0.0,
+                crate::ui::theme::for_ui(ui).dnd_hover_overlay,
+            );
+        }
+        for (track_idx, track) in layers.iter().enumerate() {
+            let track_top = track_top_y(
+                track_idx,
+                timeline_rect.to_core(),
+                state.config.ruler_height,
+                state.config.track_height,
+            );
+            Self::draw_elements_for_track(state, ui, track, track_top, timeline_rect);
         }
         timeline_marks::draw_marker_lines(state, ui, timeline_rect);
 
@@ -338,74 +352,54 @@ impl Timeline {
         }
     }
 
+    /// A faint line at each snap point in view, leaving out lines that would come closer
+    /// than [`MIN_GRID_SPACING`] to the last one drawn.
     fn draw_snap_grid(state: &DawState, ui: &mut egui::Ui, timeline_rect: egui::Rect) {
         if !state.snap_enabled {
             return;
         }
-        let snapper = state.snapper();
-        if let Some(grid) = &snapper.beats {
-            let samples_to_pixels = state.viewport.zoom / state.sample_rate as f32;
-            let grid_color = egui::Color32::from_rgba_unmultiplied(0, 0, 0, 25);
-            let view_start = state.viewport.view_offset_samples.max(0) as u64;
-            let view_end =
-                view_start + (timeline_rect.width() / samples_to_pixels).max(0.0) as u64 + 1;
-            for p in grid.points_in(view_start, view_end) {
-                let x = timeline_rect.min.x
-                    + (p as i64 - state.viewport.view_offset_samples) as f32 * samples_to_pixels;
-                if x < timeline_rect.min.x || x > timeline_rect.max.x {
-                    continue;
-                }
-                ui.painter().line_segment(
-                    [
-                        egui::pos2(x, timeline_rect.min.y + state.config.ruler_height),
-                        egui::pos2(x, timeline_rect.max.y),
-                    ],
-                    egui::Stroke::new(1.0_f32, grid_color),
-                );
-            }
-            return;
-        }
-        if state.snap_interval_samples == 0 {
-            return;
-        }
-        // Compute visible sample range
-        let samples_per_pixel = state.sample_rate as f32 / state.viewport.zoom;
-        let view_start = state.viewport.view_offset_samples.max(0) as u64;
-        let view_samples = (timeline_rect.width() * samples_per_pixel) as u64;
-        let view_end = view_start + view_samples;
-        let interval = state.snap_interval_samples;
-        // Find first grid line >= view_start
-        let first = if view_start.is_multiple_of(interval) {
-            view_start
-        } else {
-            (view_start / interval + 1) * interval
-        };
         let samples_to_pixels = state.viewport.zoom / state.sample_rate as f32;
-        let mut x_sample = first;
-        let grid_color = egui::Color32::from_rgba_unmultiplied(0, 0, 0, 25);
-        while x_sample < view_end {
+        let view_start = state.viewport.view_offset_samples.max(0) as u64;
+        let view_end = view_start + (timeline_rect.width() / samples_to_pixels).max(0.0) as u64 + 1;
+        let snapper = state.snapper();
+        let points: Box<dyn Iterator<Item = u64>> = if let Some(grid) = &snapper.beats {
+            Box::new(grid.points_in(view_start, view_end).into_iter())
+        } else {
+            let interval = state.snap_interval_samples;
+            // Even steps: if the first two would crowd, they all would.
+            if interval == 0 || (interval as f32 * samples_to_pixels) < MIN_GRID_SPACING {
+                return;
+            }
+            let first = view_start.div_ceil(interval) * interval;
+            Box::new((first..view_end).step_by(interval as usize))
+        };
+        let grid = egui::Stroke::new(1.0_f32, egui::Color32::from_rgba_unmultiplied(0, 0, 0, 25));
+        let mut last_x = f32::NEG_INFINITY;
+        for p in points {
             let x = timeline_rect.min.x
-                + (x_sample as i64 - state.viewport.view_offset_samples) as f32 * samples_to_pixels;
+                + (p as i64 - state.viewport.view_offset_samples) as f32 * samples_to_pixels;
+            if x < timeline_rect.min.x || x > timeline_rect.max.x || x - last_x < MIN_GRID_SPACING {
+                continue;
+            }
+            last_x = x;
             ui.painter().line_segment(
                 [
                     egui::pos2(x, timeline_rect.min.y + state.config.ruler_height),
                     egui::pos2(x, timeline_rect.max.y),
                 ],
-                egui::Stroke::new(1.0_f32, grid_color),
+                grid,
             );
-            x_sample += interval;
         }
     }
 
-    fn draw_tracks_and_clips(state: &mut DawState, ui: &mut egui::Ui, timeline_rect: egui::Rect) {
-        // Clone the layers to avoid borrow checker issues
-        let layers = if let Some(current_cue) = state.current_cue() {
-            current_cue.layers.clone()
-        } else {
-            vec![]
-        };
-
-        for (track_idx, track_data) in layers.into_iter().enumerate() {
+    /// Each track's background, and its right-click menu.
+    fn draw_tracks(
+        state: &mut DawState,
+        ui: &mut egui::Ui,
+        layers: &[runtime::LayerInfo],
+        timeline_rect: egui::Rect,
+    ) {
+        for (track_idx, track_data) in layers.iter().enumerate() {
             let track_top = track_top_y(
                 track_idx,
                 timeline_rect.to_core(),
@@ -441,9 +435,6 @@ impl Timeline {
                 };
                 ContextMenu::open(state, click_pos, target);
             }
-
-            // Draw elements and their clips
-            Self::draw_elements_for_track(state, ui, &track_data, track_top, timeline_rect);
         }
     }
 

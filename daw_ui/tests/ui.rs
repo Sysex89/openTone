@@ -1210,6 +1210,81 @@ fn the_centre_panel_fits_between_the_side_panels_in_a_small_window() {
     }
 }
 
+// ---------- Drawing the lanes ----------
+
+/// The snap grid's colour.
+const GRID: egui::Color32 = egui::Color32::from_rgba_premultiplied(0, 0, 0, 25);
+
+/// The snap grid's lines in the last frame, in paint order, with each one's position in the
+/// frame's shapes.
+fn grid_lines(harness: &Harness<'_, App>) -> Vec<usize> {
+    harness
+        .output()
+        .shapes
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| matches!(&c.shape, egui::Shape::LineSegment { stroke, .. } if stroke.color == GRID))
+        .map(|(i, _)| i)
+        .collect()
+}
+
+#[test]
+fn the_snap_grid_shows_over_the_tracks_and_thins_out_when_zoomed_out() {
+    let mut harness = harness(app());
+    let lanes = harness.state().state.viewport.timeline_rect;
+    // Every 100 ms, at 100 px a second: a line every 10 px.
+    let lines = grid_lines(&harness);
+    assert!(!lines.is_empty());
+    let track_bg = daw_ui::ui::theme::of(&harness.ctx).track_bg_primary;
+    let background = harness
+        .output()
+        .shapes
+        .iter()
+        .rposition(|c| matches!(&c.shape, egui::Shape::Rect(r) if r.fill == track_bg))
+        .expect("a track is drawn");
+    assert!(
+        lines[0] > background,
+        "the grid is painted over the track ({} before {background})",
+        lines[0]
+    );
+
+    // A line every millisecond at 10 px a second would be a hundred to the pixel.
+    let state = &mut harness.state_mut().state;
+    state.snap_interval_samples = SR as u64 / 1000;
+    state.viewport.zoom = 10.0;
+    harness.run_steps(2);
+    let lines = grid_lines(&harness).len();
+    assert!(
+        lines as f32 <= lanes.width() / 4.0,
+        "{lines} lines across {} px",
+        lanes.width()
+    );
+}
+
+#[test]
+fn the_lanes_scrolled_sideways_do_not_paint_over_the_track_headers() {
+    let mut harness = harness(app());
+    // Half a second in, so the first element starts left of the lanes.
+    harness.state_mut().state.viewport.view_offset_samples = SR as i64 / 2;
+    harness.run_steps(2);
+    let lanes = harness.state().state.viewport.timeline_rect;
+    let straddling: Vec<_> = harness
+        .output()
+        .shapes
+        .iter()
+        .filter(|c| {
+            let rect = c.shape.visual_bounding_rect();
+            rect.min.x < lanes.min.x - 1.0
+                && rect.max.x > lanes.min.x + 1.0
+                && rect.min.y >= lanes.min.y
+                && rect.max.y <= lanes.max.y
+                && c.clip_rect.min.x < lanes.min.x - 0.5
+        })
+        .map(|c| c.shape.visual_bounding_rect())
+        .collect();
+    assert!(straddling.is_empty(), "{straddling:?}");
+}
+
 // ---------- Right-click menus ----------
 
 /// Screen position of timeline time `seconds`, `y` pixels into the first track.

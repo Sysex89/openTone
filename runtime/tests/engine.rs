@@ -4354,6 +4354,56 @@ fn setting_ducking_depth_to_zero_while_ducked_releases_and_reengages_cleanly() {
     );
 }
 
+/// A bed's bridge that has played through and ended by the time the handle hears it began
+/// leaves the bed ended: the change on from it does not start the bed again.
+#[test]
+fn a_bed_whose_bridge_ended_unheard_stays_ended() {
+    let mut rig = two_cue_rig(0);
+    let bridge = add_cue(&mut rig, "Bridge", dc_clip(1, 100, 0.25), 100);
+    rig.send(EngineMessage::AddCueRule {
+        bank_id: 0,
+        cue_id: 0,
+        to: (0, 1),
+    });
+    rig.send(EngineMessage::SetCueRule {
+        bank_id: 0,
+        cue_id: 0,
+        index: 0,
+        rule: runtime::CueRule {
+            to: (0, 1),
+            leave: Some(runtime::Leave {
+                exit: runtime::ExitAt::Now,
+                fade_out_ms: Some(0),
+                ..Default::default()
+            }),
+            enter: None,
+            bridge: Some((0, bridge)),
+        },
+    });
+    rig.block();
+    let bed = rig.handle.play_alongside(0, 0);
+    rig.block();
+    rig.handle.transition_voice(bed, 0, 1);
+    // The bridge starts and ends within this render.
+    rig.render(4 * BLOCK);
+    let ended = rig
+        .events
+        .iter()
+        .position(|e| matches!(e, UIEvent::VoiceEnded { voice } if *voice == bed))
+        .expect("the bridge ends the bed");
+    rig.render(4 * BLOCK);
+    let after: Vec<_> = rig.events[ended + 1..]
+        .iter()
+        .filter(|e| match e {
+            UIEvent::VoiceStarted { voice, .. }
+            | UIEvent::CueChanged { voice, .. }
+            | UIEvent::VoiceEnded { voice } => *voice == bed,
+            _ => false,
+        })
+        .collect();
+    assert!(after.is_empty(), "{after:?}");
+}
+
 #[test]
 fn bridge_transition_keeps_rule_enter_and_caller_entry_for_destination() {
     let mut rig = two_cue_rig(0);

@@ -688,6 +688,13 @@ impl AudioEngine {
                 .is_some_and(|v| v.playing && v.role == Role::Cue)
         });
         let Some(slot) = playing else {
+            // A voice alongside the music that has ended (its change crossed with its end,
+            // as when a bridge plays through before the handle hears it began) stays ended:
+            // only `Command::StartVoice` starts one.
+            if id != MAIN_VOICE && self.slot_of(id).is_none() {
+                self.retire_plan(plan);
+                return false;
+            }
             // Not playing: start the cue at its entry, as the voice.
             return self.start_now(id, plan);
         };

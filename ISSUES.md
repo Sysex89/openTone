@@ -7,13 +7,6 @@ when it is fixed; add new ones as they are found.
 
 ### High
 
-- **Non-main bridge transition race resurrects a finished voice as a zombie voice**
-  - runtime/src/handle.rs:1624-1641, runtime/src/handle.rs:1671-1690
-  - If a non-looping bridge finishes before poll_events drains CueChanged + VoiceEnded,
-    CueChanged queues Command::Transition(voice -> B), VoiceEnded removes voice from
-    self.voices/self.beds and emits UIEvent::VoiceEnded, and self.flush() still sends
-    Command::Transition—which engine::transition starts as a fresh voice unknown to the
-    handle/state group.
 - **Outbox head-of-line deadlock when in_flight == MAX_IN_FLIGHT**
   - runtime/src/handle.rs:33, runtime/src/handle.rs:2696-2725
   - MAX_IN_FLIGHT is 48, but MAX_VOICES = 16 voices + 16 pending transitions + preview +

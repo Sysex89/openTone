@@ -8,9 +8,6 @@ when it is fixed; add new ones as they are found.
 ### Medium
 
 - **Runtime engine & handle state/audio bugs:**
-  - restart() skips Command::Stop when self.voices is empty
-    (runtime/src/handle.rs:1819-1837): In-flight beds/stingers not yet acknowledged by
-    VoiceStarted keep playing into the new session.
   - voice_cue() ignores self.voice_changes (runtime/src/handle.rs:2266-2272): Rapid
     set_state or play_alongside → transition_voice/stop_voice before poll_events drops leave
     fades, rules, and bridges.

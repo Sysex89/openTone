@@ -3500,6 +3500,32 @@ fn a_bed_started_just_as_its_cue_is_deleted_is_not_listed_again() {
 }
 
 #[test]
+fn voices_set_off_just_before_the_session_is_replaced_end_with_it() {
+    let mut rig = level_cues_rig(0);
+    let session = rig.handle.session().clone();
+    rig.send(EngineMessage::Play);
+    rig.block();
+    // Set off, but not yet reported started by the audio thread.
+    let bed = rig.handle.play_alongside(0, 1);
+    let stinger = rig.handle.play_stinger(0, 1);
+    rig.handle.replace_session(session, Some((0, 0)));
+    for _ in 0..4 {
+        rig.block();
+    }
+    assert_eq!(
+        peak(&rig.block()),
+        0.0,
+        "nothing plays on into the new session"
+    );
+    assert!(rig.handle.voices().is_empty(), "{:?}", rig.handle.voices());
+    let ended = ended_voices(&rig);
+    assert!(
+        ended.contains(&bed) && ended.contains(&stinger),
+        "{ended:?}"
+    );
+}
+
+#[test]
 fn stopping_ends_every_voice() {
     let mut rig = two_cue_rig(0);
     rig.send(EngineMessage::Play);

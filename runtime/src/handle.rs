@@ -1842,8 +1842,9 @@ impl AudioEngineHandle {
         }
         self.beds.clear();
         self.states_now.clear();
-        // Beds and stingers of the old session end with it.
-        if !self.voices.is_empty() {
+        // Beds and stingers of the old session end with it, those set off but not yet
+        // reported started too.
+        if !self.voices.is_empty() || !self.voice_changes.is_empty() {
             self.outbox.push_back(Command::Stop);
         }
         self.missing_files.clear();
@@ -2713,6 +2714,7 @@ impl AudioEngineHandle {
                 points,
                 not_within,
             })));
+        self.voice_changes.insert(voice, key);
     }
 
     /// The cue a change of cue is under way to, if one is waiting for its exit point.

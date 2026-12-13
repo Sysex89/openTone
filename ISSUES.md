@@ -8,10 +8,6 @@ when it is fixed; add new ones as they are found.
 ### Medium
 
 - **Runtime engine & handle state/audio bugs:**
-  - LiveLink unbounded channel, blocking writes under mutex, & thread leak on spawn failure
-    (runtime/src/live.rs:39-64, runtime/src/live.rs:90-120): Slow local client grows channel
-    unboundedly, stalls Drop, and a write_thread spawn failure leaks accept_thread and the
-    bound port.
   - forget_cues duplicate VoiceEnded & cue resurrection (runtime/src/handle/edit.rs:807-824,
     runtime/src/handle.rs:1643-1678): Emits duplicate/triple VoiceEnded and can re-insert a
     deleted cue if VoiceStarted was already queued.

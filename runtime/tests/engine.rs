@@ -3248,6 +3248,112 @@ fn a_pickup_starts_the_new_cue_early_so_its_entry_lands_on_the_exit_point() {
 }
 
 #[test]
+fn a_seek_during_a_pickup_starts_it_again_so_its_entry_still_lands_on_the_exit_point() {
+    let mut rig = two_cue_rig(0);
+    marker(&mut rig, 0, "exit", 2000);
+    marker(&mut rig, 1, "up", 300);
+    marker(&mut rig, 1, "in", 700);
+    transition(
+        &mut rig,
+        0,
+        runtime::ExitAt::NextMarker { named: None },
+        runtime::EnterAt::Start,
+    );
+    enter(
+        &mut rig,
+        1,
+        runtime::Enter {
+            entry: runtime::EnterAt::Marker("in".into()),
+            pickup_from: Some("up".into()),
+            ..Default::default()
+        },
+    );
+    rig.block();
+    rig.send(EngineMessage::Play);
+    rig.block();
+    rig.handle.transition_to(0, 1);
+    // To frame 1800: the pickup (from 1600) is under way.
+    rig.render(1800 - BLOCK);
+    rig.send(EngineMessage::Seek(1000));
+    let out = left(&rig.render(1100));
+    assert_eq!(out[599], 0.5, "before the pickup again, the old cue alone");
+    assert_eq!(
+        frame_of(out[600] - 0.5),
+        300,
+        "the pickup again from its start"
+    );
+    assert_eq!(frame_of(out[1000]), 700, "the entry on the exit point");
+}
+
+#[test]
+fn a_jump_during_a_pickup_starts_it_again_so_its_entry_still_lands_on_the_exit_point() {
+    let mut rig = two_cue_rig(0);
+    marker(&mut rig, 0, "exit", 2000);
+    marker(&mut rig, 1, "up", 300);
+    marker(&mut rig, 1, "in", 700);
+    transition(
+        &mut rig,
+        0,
+        runtime::ExitAt::NextMarker { named: None },
+        runtime::EnterAt::Start,
+    );
+    enter(
+        &mut rig,
+        1,
+        runtime::Enter {
+            entry: runtime::EnterAt::Marker("in".into()),
+            pickup_from: Some("up".into()),
+            ..Default::default()
+        },
+    );
+    // From 1800 back to 1000, while "again" is below 1.
+    rig.send(EngineMessage::AddJump {
+        bank_id: 0,
+        cue_id: 0,
+        start: 1000,
+        end: 1800,
+    });
+    let mut jump = rig
+        .handle
+        .session()
+        .get_bank(0)
+        .unwrap()
+        .get_cue(0)
+        .unwrap()
+        .jumps[0]
+        .clone();
+    jump.condition = Some(runtime::ParamCondition {
+        key: "again".into(),
+        op: runtime::CmpOp::Lt,
+        value: 1.0,
+    });
+    rig.send(EngineMessage::SetJump {
+        bank_id: 0,
+        cue_id: 0,
+        jump,
+    });
+    rig.block();
+    rig.send(EngineMessage::Play);
+    rig.block();
+    rig.handle.transition_to(0, 1);
+    // Past the jump, made during the pickup (from 1600): back to 1000, and 10 frames on.
+    rig.render(1800 + 10 - BLOCK);
+    rig.send(EngineMessage::SetParameter {
+        name: "again".into(),
+        value: 1.0,
+        immediate: true,
+    });
+    let out = left(&rig.render(1000));
+    assert_eq!(out[589], 0.5, "before the pickup again, the old cue alone");
+    assert_eq!(
+        frame_of(out[590] - 0.5),
+        300,
+        "the pickup again from its start"
+    );
+    assert_eq!(frame_of(out[990]), 700, "the entry on the exit point");
+}
+
+#[test]
 fn a_bed_plays_alongside_the_music_and_stops_on_its_own() {
     let mut rig = two_cue_rig(0);
     rig.send(EngineMessage::Play);

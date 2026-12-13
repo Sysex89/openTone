@@ -147,6 +147,10 @@ pub(crate) enum Step {
     },
     /// The music reached the waiting stinger's moment, `at` frames into the block.
     Stinger { at: usize },
+    /// The playhead is about to jump, `at` frames into the block, while the entering cue
+    /// plays its pickup: take that back (its graph to the plan) for it to start again in
+    /// step with the playhead where it lands.
+    Recall { at: usize },
     /// The voice has finished.
     Ended,
 }
@@ -400,6 +404,13 @@ impl Voice {
 
     /// The part of its cue the voice loops. A stinger plays its cue once, through to the end
     /// even if the cue loops.
+    /// Whether the playhead, at `playhead`, jumps (a jump region, the loop wrapping) rather
+    /// than playing on.
+    fn jumps_at(&self, playhead: u64) -> bool {
+        (self.landed != Some(playhead) && self.graph.jump_at(playhead).is_some())
+            || self.loop_range().is_some_and(|(_, end)| playhead >= end)
+    }
+
     fn loop_range(&self) -> Option<(u64, u64)> {
         match self.role {
             Role::Stinger => None,
@@ -463,9 +474,11 @@ impl Voice {
                 .get_or_insert(playhead + fade.saturating_sub(plan.tail));
             let point = self.exit_point(&plan, now);
             // The pickup: the entering cue starts ahead of the exit point (later than planned
-            // if asked for late, so shorter).
+            // if asked for late, so shorter). Not where the playhead jumps away (it would be
+            // taken back at once): it starts once the playhead comes near again.
             if let Some(point) = point
                 && self.entering.is_none()
+                && !self.jumps_at(playhead)
                 && plan.pickup > 0
                 && point > playhead
                 && point - playhead <= plan.pickup
@@ -535,6 +548,9 @@ impl Voice {
         if self.landed != Some(playhead)
             && let Some(jump) = self.graph.jump_at(playhead)
         {
+            if self.entering.is_some() {
+                return Act::Step(Step::Recall { at: done });
+            }
             self.report_markers_at(ctx, playhead);
             self.jumped(jump.to);
             self.landed = Some(jump.to);
@@ -556,6 +572,9 @@ impl Voice {
         if let Some((start, end)) = self.loop_range()
             && playhead >= end
         {
+            if self.entering.is_some() {
+                return Act::Step(Step::Recall { at: done });
+            }
             self.jumped(start);
             self.graph.wrap();
             if let Some(id) = self.id {

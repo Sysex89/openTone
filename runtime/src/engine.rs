@@ -865,6 +865,9 @@ impl AudioEngine {
 
     /// Move the music's playhead to `position`.
     fn seek(&mut self, position: u64) {
+        if let Some(slot) = self.slot_of(MAIN_VOICE) {
+            self.recall_entering(slot);
+        }
         if let Some(slot) = self.slot_of(MAIN_VOICE)
             && let Some(voice) = self.voices[slot].as_mut()
         {
@@ -1060,6 +1063,26 @@ impl AudioEngine {
 
     /// Give up the change of cue waiting on the voice in `slot`, and stop the voice that had
     /// come in early for it.
+    /// Take back the voice that came in early for the pickup of the change of cue pending on
+    /// the voice in `slot`, its graph back in the plan: the playhead jumps, and the pickup
+    /// starts again (in step with it) as the exit point comes near.
+    fn recall_entering(&mut self, slot: usize) {
+        let Some(entering) = self.voices[slot].as_mut().and_then(|v| v.entering.take()) else {
+            return;
+        };
+        let Some(voice) = self.voices[entering].take() else {
+            return;
+        };
+        let plan = self.voices[slot]
+            .as_mut()
+            .and_then(|v| v.pending.as_mut())
+            .filter(|plan| plan.graph.is_none());
+        match plan {
+            Some(plan) => plan.graph = Some(voice.graph),
+            None => self.retire(voice.graph),
+        }
+    }
+
     fn cancel_pending(&mut self, slot: usize) {
         let Some(voice) = self.voices[slot].as_mut() else {
             return;
@@ -1267,6 +1290,10 @@ impl AudioEngine {
                     end = frames;
                 }
                 Step::Done => break,
+                Step::Recall { at } => {
+                    self.recall_entering(slot);
+                    from = at;
+                }
                 Step::Spawn { at, voice } => {
                     if let Some(free) = free_slot {
                         let mut voice = voice;

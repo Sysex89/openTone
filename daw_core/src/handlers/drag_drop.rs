@@ -375,19 +375,21 @@ impl DragDropHandler {
                 return;
             };
 
-            // Find the primary element's original position and track
-            let mut primary_element_original_start = 0u64;
-            let mut primary_element_original_track_idx = 0usize;
-
-            for (track_idx, layer) in layers.iter().enumerate() {
-                for element in &layer.elements {
-                    if element.id == primary_element_id {
-                        primary_element_original_start = element.start_time_samples;
-                        primary_element_original_track_idx = track_idx;
-                        break;
-                    }
-                }
-            }
+            // The dragged element's position and track; gone (deleted meanwhile), nothing
+            // moves.
+            let primary = layers.iter().enumerate().find_map(|(track_idx, layer)| {
+                layer
+                    .elements
+                    .iter()
+                    .find(|e| e.id == primary_element_id)
+                    .map(|e| (e.start_time_samples, track_idx))
+            });
+            let Some((primary_element_original_start, primary_element_original_track_idx)) =
+                primary
+            else {
+                state.interaction.dragging_element = None;
+                return;
+            };
 
             // Calculate deltas
             let time_delta = new_start_samples - primary_element_original_start as i64;
@@ -408,6 +410,12 @@ impl DragDropHandler {
                                 .min(layers.len() as i32 - 1)
                                 as usize;
                             let element_new_layer_id = layers[element_new_track_idx].id;
+                            // Let go where it was: no edit (nor undo step) to make.
+                            if element_new_start == element.start_time_samples
+                                && element_new_layer_id == layer.id
+                            {
+                                break;
+                            }
 
                             if let (Some(bank_id), Some(cue_id)) =
                                 (state.current_bank_id, state.current_cue_id)
@@ -469,19 +477,21 @@ impl DragDropHandler {
                 }
             };
 
-            // Get the current layers from cue
-            let layer_id = if let Some(current_cue) = state.current_cue() {
-                current_cue
-                    .layers
-                    .iter()
-                    .find(|layer| layer.elements.iter().any(|e| e.id == element_id))
-                    .map(|layer| layer.id)
-                    .unwrap_or(0)
-            } else {
-                0
-            };
-
-            if let (Some(bank_id), Some(cue_id)) = (state.current_bank_id, state.current_cue_id) {
+            // Its track and where it is; gone (deleted meanwhile), or let go where it was,
+            // there is nothing to do.
+            let found = state.current_cue().and_then(|cue| {
+                cue.layers.iter().find_map(|layer| {
+                    layer
+                        .elements
+                        .iter()
+                        .find(|e| e.id == element_id)
+                        .map(|e| (layer.id, e.start_time_samples, e.duration_samples))
+                })
+            });
+            if let Some((layer_id, start, duration)) = found
+                && (start, duration) != (new_start_samples, new_duration_samples)
+                && let (Some(bank_id), Some(cue_id)) = (state.current_bank_id, state.current_cue_id)
+            {
                 engine_handle.send(EngineMessage::MoveElementInCue {
                     bank_id,
                     cue_id,
@@ -684,6 +694,19 @@ fn apply_clip_drop(
                 });
             }
         }
+    }
+    // Let go where it was, with nothing stretched: no edit (nor undo step) to make.
+    let unmoved = drop.stretch.is_none()
+        && state.current_cue().is_some_and(|cue| {
+            cue.layers
+                .iter()
+                .flat_map(|l| l.elements.iter())
+                .filter(|e| e.id == drop.element_id)
+                .flat_map(|e| e.clips.iter())
+                .any(|c| c.id == clip_id && c.element_offset_samples == drop.offset)
+        });
+    if unmoved {
+        return;
     }
     engine.send(EngineMessage::MoveClip {
         clip_id,

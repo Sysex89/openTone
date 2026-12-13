@@ -288,6 +288,85 @@ fn a_left_edge_dragged_past_the_right_clamps_at_the_shortest_element() {
     );
 }
 
+#[test]
+fn drags_let_go_where_they_began_change_nothing() {
+    let mut ed = editor();
+    // Something to redo: an edit recorded would forget it.
+    ed.send(EngineMessage::RenameElementInCue {
+        bank_id: 0,
+        cue_id: 0,
+        element_id: 0,
+        new_name: "Renamed".into(),
+    });
+    ed.undo();
+    daw_core::handlers::project::mark_saved(&mut ed.state, &mut ed.engine);
+    ed.sync();
+    ed.state.select_element(1);
+    ed.state.interaction.dragging_element = Some(ElementDragState {
+        element_id: 1,
+        offset: vec2(20.0, 2.0),
+        original_layer_id: 0,
+    });
+    let to = ed.at(1.2, 0, 4.0);
+    DragDropHandler::complete_element_drag(&mut ed.state, &mut ed.engine, to, lanes());
+    ed.state.interaction.resizing_element = Some(ElementResizeState {
+        element_id: 1,
+        edge: ElementEdge::Right,
+        original_start_samples: S,
+        original_duration_samples: S,
+    });
+    let to = ed.at(2.0, 0, 4.0);
+    DragDropHandler::complete_element_resize(&mut ed.state, &mut ed.engine, to, lanes());
+    ed.drop_clip(0, 0.0);
+    ed.sync();
+    assert_eq!(ed.layout(1), (S, S, vec![]));
+    assert!(!ed.is_modified(), "nothing to save");
+    assert!(ed.engine.can_redo(), "no edit recorded");
+}
+
+#[test]
+fn a_drag_of_an_element_gone_meanwhile_moves_nothing() {
+    let mut ed = editor();
+    daw_core::handlers::project::mark_saved(&mut ed.state, &mut ed.engine);
+    ed.sync();
+    select_both(&mut ed);
+    // Element 7 is not there (deleted while dragged, say).
+    ed.state.interaction.dragging_element = Some(ElementDragState {
+        element_id: 7,
+        offset: vec2(0.0, 2.0),
+        original_layer_id: 0,
+    });
+    let to = ed.at(3.0, 0, 4.0);
+    DragDropHandler::complete_element_drag(&mut ed.state, &mut ed.engine, to, lanes());
+    ed.state.interaction.resizing_element = Some(ElementResizeState {
+        element_id: 7,
+        edge: ElementEdge::Right,
+        original_start_samples: S,
+        original_duration_samples: S,
+    });
+    DragDropHandler::complete_element_resize(&mut ed.state, &mut ed.engine, to, lanes());
+    ed.sync();
+    assert_eq!((ed.layout(0).0, ed.layout(1).0), (0, S));
+    assert!(!ed.is_modified());
+}
+
+#[test]
+fn elements_dragged_together_undo_together() {
+    let mut ed = editor();
+    select_both(&mut ed);
+    ed.state.interaction.dragging_element = Some(ElementDragState {
+        element_id: 0,
+        offset: vec2(0.0, 2.0),
+        original_layer_id: 0,
+    });
+    let to = ed.at(3.0, 0, 4.0);
+    DragDropHandler::complete_element_drag(&mut ed.state, &mut ed.engine, to, lanes());
+    ed.sync();
+    assert_eq!((ed.layout(0).0, ed.layout(1).0), (3 * S, 4 * S));
+    ed.undo();
+    assert_eq!((ed.layout(0).0, ed.layout(1).0), (0, S));
+}
+
 // ---------- Delete, duplicate, quantize ----------
 
 fn select_both(ed: &mut Editor) {

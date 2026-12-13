@@ -7,12 +7,6 @@ when it is fixed; add new ones as they are found.
 
 ### Medium
 
-- **No-op drags/resizes pollute undo & dirty state; multi-element drag splits into N undo
-  steps; missing targets fall back to ID/track 0**
-  - daw_core/src/handlers/drag_drop.rs:379-493, daw_core/src/handlers/drag_drop.rs:658-693
-  - complete_element_drag, complete_element_resize, and apply_clip_drop send edit messages
-    even when nothing moved, fail to join multi- element moves with continue_undo_step(),
-    and silently fall back to 0 if the dragged/resized element disappeared.
 - **advance_pending_drops collides on queued drops, leaks on deleted layers, and survives
   Undo**
   - daw_core/src/handlers/engine_events.rs:69-115, daw_core/src/handlers/commands.rs:8-18

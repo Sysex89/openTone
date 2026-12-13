@@ -52,10 +52,8 @@ impl AudioEngineHandle {
                 mute,
                 solo,
             } => self.edit_layer(bank_id, cue_id, layer_id, |l| {
-                // Not a number: leave the setting as it was.
-                if !volume.is_nan() {
-                    l.volume = volume.max(0.0);
-                }
+                // Not a (finite) number: leave the setting as it was.
+                l.volume = crate::layer::volume_or(volume, l.volume);
                 if !pan.is_nan() {
                     l.pan = pan.clamp(-1.0, 1.0);
                 }
@@ -412,11 +410,8 @@ impl AudioEngineHandle {
                 }
             }
             M::SetMasterVolume { volume } => {
-                self.session.global_settings.master_volume = if volume.is_nan() {
-                    1.0
-                } else {
-                    volume.max(0.0)
-                };
+                let settings = &mut self.session.global_settings;
+                settings.master_volume = crate::layer::volume_or(volume, settings.master_volume);
             }
             M::SetFadeTime { ms } => self.session.global_settings.fade_ms = ms,
             M::SetDucking { mut duck } => {

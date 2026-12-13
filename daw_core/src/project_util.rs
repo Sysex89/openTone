@@ -456,7 +456,7 @@ fn session_settings(project: &Project, engine_rate: u32, path: Option<PathBuf>) 
         .unwrap_or_else(|| "Untitled".to_string());
     let mut session = Session::new(title);
     session.global_settings.sample_rate = engine_rate;
-    session.global_settings.master_volume = project.session.master_volume.max(0.0);
+    session.global_settings.master_volume = runtime::volume_or(project.session.master_volume, 1.0);
     session.global_settings.fade_ms = project.session.fade_ms;
     session.global_settings.duck = project.session.duck.into();
     session.parameter_labels = project
@@ -494,7 +494,7 @@ fn layer_from_file<F: FnMut(&str, u64) -> anyhow::Result<Clip>>(
         .clone()
         .unwrap_or_else(|| format!("Layer {layer_index}"));
     let mut layer = Layer::new(layer_id, name);
-    layer.volume = player.volume.unwrap_or(1.0);
+    layer.volume = runtime::volume_or(player.volume.unwrap_or(1.0), 1.0);
     layer.pan = player.pan.unwrap_or(0.0);
     layer.mute = player.mute.unwrap_or(false);
     layer.solo = player.solo.unwrap_or(false);

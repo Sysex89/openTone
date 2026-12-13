@@ -5,4 +5,4 @@ pub mod layer;
 
 pub use curve::VolumeCurve;
 pub use effects::{Effect, EffectKind, Follow};
-pub use layer::{Layer, LayerId, LayerInfo};
+pub use layer::{Layer, LayerId, LayerInfo, volume_or};

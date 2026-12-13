@@ -7,13 +7,6 @@ when it is fixed; add new ones as they are found.
 
 ### High
 
-- **Permanent NaN audio output lockup on +Infinity master or layer volume**
-  - runtime/src/handle/edit.rs:56-58, runtime/src/handle/edit.rs:414-419,
-    runtime/src/export.rs:94, runtime/src/engine.rs:1391-1403, runtime/src/graph.rs:843-857
-  - Volume setters only guard !is_nan() instead of is_finite(). Setting +Infinity drives the
-    smoothed gain to INFINITY, and restoring any finite volume computes INFINITY +
-    (-INFINITY) = NaN. Because (NaN - target).abs() < 1e-5 is always false, the engine
-    outputs NaN permanently.
 - **CueGraph::restore sets has_played = true prematurely, breaking Random pass counts,
   avoid_last/shuffle on seek, and non-Random elements**
   - runtime/src/graph.rs:512-523, runtime/src/graph.rs:1254-1284,

@@ -30,7 +30,7 @@ pub use engine::AudioEngine;
 pub use export::{LoadedExport, load_export, session_from_export};
 pub use graph::ElementActivity;
 pub use handle::{AudioEngineHandle, EngineMessage, PastedElement, UIEvent};
-pub use layer::{Effect, EffectKind, Follow, Layer, LayerId, LayerInfo, VolumeCurve};
+pub use layer::{Effect, EffectKind, Follow, Layer, LayerId, LayerInfo, VolumeCurve, volume_or};
 pub use session::{
     Ducking, GlobalSettings, NamedState, ParameterDef, ParameterInfo, Session, SessionId,
     SessionInfo, StateGroup, StateVoice, unique_name,

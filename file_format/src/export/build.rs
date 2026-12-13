@@ -199,7 +199,7 @@ pub fn build_export(project: &Project, opts: &ExportOptions) -> Result<ExportArt
         banks: runtime_banks,
         cues: runtime_cues,
         assets: asset_refs,
-        master_volume: project.session.master_volume.max(0.0),
+        master_volume: volume_or_unity(project.session.master_volume),
         fade_ms: project.session.fade_ms,
         parameters,
         duck: project.session.duck,
@@ -330,7 +330,7 @@ fn build_layers_for_cue(
         layers_out.push(RuntimeLayer {
             name: layer.name.clone().filter(|_| opts.include_debug_names),
             elements: elements_out,
-            volume: layer.volume.unwrap_or(1.0),
+            volume: volume_or_unity(layer.volume.unwrap_or(1.0)),
             pan: layer.pan.unwrap_or(0.0),
             mute: layer.mute.unwrap_or(false),
             solo: layer.solo.unwrap_or(false),
@@ -377,4 +377,14 @@ fn file_name(path: &str) -> String {
         .and_then(|s| s.to_str())
         .unwrap_or(path)
         .to_string()
+}
+
+/// `volume` as a gain, not below silence; unity for one that is not a finite number (which
+/// the export file could not hold, and which would leave the mix not a number).
+fn volume_or_unity(volume: f32) -> f32 {
+    if volume.is_finite() {
+        volume.max(0.0)
+    } else {
+        1.0
+    }
 }

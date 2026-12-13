@@ -91,7 +91,7 @@ pub fn session_from_export(
 
     let mut session = Session::new(name.to_string());
     session.global_settings.sample_rate = engine_rate;
-    session.global_settings.master_volume = export.master_volume.max(0.0);
+    session.global_settings.master_volume = crate::layer::volume_or(export.master_volume, 1.0);
     session.global_settings.fade_ms = export.fade_ms;
     session.global_settings.duck = export.duck.into();
     session.parameter_labels = export
@@ -145,7 +145,7 @@ pub fn session_from_export(
                     .clone()
                     .unwrap_or_else(|| format!("Layer {layer_index}"));
                 let mut layer = Layer::new(layer_id, layer_name);
-                layer.volume = export_layer.volume.max(0.0);
+                layer.volume = crate::layer::volume_or(export_layer.volume, 1.0);
                 layer.pan = export_layer.pan.clamp(-1.0, 1.0);
                 layer.mute = export_layer.mute;
                 layer.solo = export_layer.solo;

@@ -4,6 +4,16 @@ use crate::layer::{Effect, VolumeCurve};
 /// Unique identifier for a layer
 pub type LayerId = u64;
 
+/// `volume` as a gain to mix with: not below silence, and `fallback` for one that is not a
+/// finite number (gliding to an infinite gain and back would leave the mix not a number).
+pub fn volume_or(volume: f32, fallback: f32) -> f32 {
+    if volume.is_finite() {
+        volume.max(0.0)
+    } else {
+        fallback
+    }
+}
+
 /// Represents a layer within a cue for organizing related elements
 #[derive(Clone, Debug)]
 pub struct Layer {

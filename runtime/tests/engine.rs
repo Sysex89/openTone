@@ -2433,6 +2433,26 @@ fn master_volume_scales_the_output_and_glides_there() {
     );
 }
 
+/// An infinite volume is refused: the old one stays, and the output stays a number (gliding
+/// to infinity and back would leave it not a number for good).
+#[test]
+fn infinite_volumes_are_refused() {
+    let mut rig = dc_rig(0);
+    rig.send(EngineMessage::Play);
+    rig.block();
+    rig.send(EngineMessage::SetMasterVolume {
+        volume: f32::INFINITY,
+    });
+    rig.set_layer_mix(0, f32::INFINITY, 0.0, false, false);
+    let out = rig.render(SR as usize / 10);
+    assert!(out.iter().all(|s| s.is_finite()));
+    let session = rig.last_session().unwrap();
+    assert_eq!(session.global_settings.master_volume, 1.0);
+    let bank = rig.handle.session().get_bank(0).unwrap();
+    assert_eq!(bank.get_cue(0).unwrap().layers[0].volume, 1.0);
+    assert!((*left(&out).last().unwrap() - 0.5).abs() < 1e-4);
+}
+
 #[test]
 fn stop_fades_out_over_the_fade_time_then_rewinds() {
     let fade_frames = SR as usize / 100; // 10 ms

@@ -5640,4 +5640,16 @@ fn the_live_snapshot_shows_paused_voices_paused() {
     assert_eq!(playing(&rig, later), Some(true), "started after the pause");
     rig.send(EngineMessage::Play);
     assert_eq!(playing(&rig, bed), Some(true));
+
+    // Paused again before Play: what started meanwhile is paused too.
+    rig.send(EngineMessage::Pause);
+    let between = rig.handle.play_alongside(0, 1);
+    rig.block();
+    rig.send(EngineMessage::Pause);
+    rig.block();
+    assert_eq!(
+        playing(&rig, between),
+        Some(false),
+        "paused by the second pause"
+    );
 }

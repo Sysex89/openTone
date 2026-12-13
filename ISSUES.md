@@ -9,8 +9,6 @@ when it is fixed; add new ones as they are found.
 
 ### Low
 
-- **paused_below not updated on repeated Pause or cleared on restart() —
-  runtime/src/handle.rs:829-833, runtime/src/handle.rs:1819-1860.**
 - **step_history (Undo/Redo) doesn't stop non-main voices on removed cues or cancel main
   bridge transitions when the bridge cue is undone — runtime/src/handle.rs:1295-1315.**
 - **DefineParameter default changes/removals for unset parameters don't update playing

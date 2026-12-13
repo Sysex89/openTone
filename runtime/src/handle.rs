@@ -729,7 +729,8 @@ pub struct AudioEngineHandle {
     /// Where each voice other than the music has got to, as last reported.
     voice_playheads: HashMap<VoiceId, u64>,
     /// While the transport is paused: the voices it paused are those numbered below this
-    /// (every voice asked for before the pause); later ones play on.
+    /// (every voice asked for before the last pause, which pauses all that play); later ones
+    /// play on.
     paused_below: Option<VoiceId>,
     /// The voices of state groups' beds, by bed name.
     beds: HashMap<String, VoiceId>,
@@ -843,7 +844,7 @@ impl AudioEngineHandle {
             }
             EngineMessage::Pause => {
                 self.is_playing = false;
-                self.paused_below.get_or_insert(self.next_voice);
+                self.paused_below = Some(self.next_voice);
                 self.outbox.push_back(Command::Pause);
             }
             EngineMessage::Stop => {
@@ -1841,6 +1842,8 @@ impl AudioEngineHandle {
     /// A new session: stop, and forget loads aimed at the old one.
     fn restart(&mut self) -> bool {
         self.is_playing = false;
+        // The voices it paused end with the old session.
+        self.paused_below = None;
         self.pending_cue = None;
         self.after_bridge.clear();
         self.params_gliding.clear();

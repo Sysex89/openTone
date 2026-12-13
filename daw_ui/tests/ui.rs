@@ -1907,6 +1907,60 @@ fn a_dragged_clip_moves_within_its_element() {
     assert_eq!(layout(&harness, 0), (0, S, vec![(0, 3 * S / 10), (1, 0)]));
 }
 
+/// A click whose press and release come in the same frame, as a quick tap on a touchpad.
+fn tap(harness: &mut Harness<'_, App>, pos: egui::Pos2, button: egui::PointerButton) {
+    let event = |pressed| egui::Event::PointerButton {
+        pos,
+        button,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    harness
+        .input_mut()
+        .events
+        .push(egui::Event::PointerMoved(pos));
+    harness.run_steps(1);
+    harness
+        .input_mut()
+        .events
+        .extend([event(true), event(false)]);
+    harness.run_steps(4);
+}
+
+#[test]
+fn a_clip_tapped_is_selected_and_its_menu_deletes_it_alone() {
+    let mut harness = drag_app(&[]);
+    let kick_at = timeline_pos(&harness, 0.05, KICK_LANE);
+    harness.state_mut().state.select_element(1);
+    tap(&mut harness, kick_at, egui::PointerButton::Primary);
+    assert_eq!(harness.state().state.selection.selected_clip_id, Some(0));
+
+    harness.state_mut().state.select_element(1);
+    tap(&mut harness, kick_at, egui::PointerButton::Secondary);
+    assert_eq!(harness.state().state.selection.selected_clip_id, Some(0));
+    // Element 1 selected again with the menu open: the menu's Delete Clip (not the
+    // transport bar's, which follows the selection) still deletes the kick.
+    harness.state_mut().state.select_element(1);
+    harness.run_steps(2);
+    let menu_at = harness
+        .state()
+        .state
+        .interaction
+        .context_menu
+        .as_ref()
+        .unwrap()
+        .position;
+    harness
+        .query_all_by_label_contains("Delete Clip")
+        .find(|node| node.rect().min.x >= menu_at.x && node.rect().min.y >= menu_at.y)
+        .expect("the menu's Delete Clip")
+        .click();
+    harness.run_steps(3);
+    let clips: Vec<u64> = element(&harness, 0).clips.iter().map(|c| c.id).collect();
+    assert_eq!(clips, [1], "the kick is gone");
+    assert_eq!(layout(&harness, 1).0, S, "element 1 stays");
+}
+
 /// Zoomed in to 1000 px a second, so the kick clip (0.1 s) is 100 px wide.
 fn zoomed_drag_app() -> Harness<'static, App> {
     let mut harness = drag_app(&[]);

@@ -7,12 +7,6 @@ when it is fixed; add new ones as they are found.
 
 ### Medium
 
-- **Single-frame click/right-click on clips fails to select the clip; Delete Clip deletes
-  the wrong selection**
-  - daw_ui/src/ui/timeline.rs:713-720, daw_ui/src/ui/context_menu.rs:328-334
-  - clip_input only selects on is_pointer_button_down_on() (false on same-frame
-    press+release taps), so Delete Clip invokes delete_selection on whatever else was
-    previously selected.
 - **Embedded AudioEditor regressions: theme reset to None never clears override; ? shortcut
   doesn't work**
   - daw_ui/src/embed.rs:189-213, daw_ui/src/app.rs:159-167

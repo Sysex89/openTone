@@ -329,6 +329,8 @@ fn clip_menu(
         .add(egui::Button::new("Delete Clip").shortcut_text("Del"))
         .clicked()
     {
+        // This clip, whatever else was selected since the menu opened.
+        daw_core::handlers::selection::SelectionHandler::select_clip(state, clip_id);
         commands::delete_selection(state, engine);
         return true;
     }

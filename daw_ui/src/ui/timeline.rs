@@ -706,7 +706,12 @@ impl Timeline {
         {
             ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
         }
-        if response.is_pointer_button_down_on() && !ui.input(|i| i.pointer.middle_down()) {
+        // Held down on it, or clicked: a quick tap presses and releases within one frame,
+        // and is never seen held.
+        if (response.is_pointer_button_down_on() && !ui.input(|i| i.pointer.middle_down()))
+            || response.clicked_by(egui::PointerButton::Primary)
+            || response.clicked_by(egui::PointerButton::Secondary)
+        {
             SelectionHandler::select_clip(state, clip.id);
         }
         if response.clicked_by(egui::PointerButton::Secondary)

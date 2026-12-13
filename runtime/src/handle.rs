@@ -1958,28 +1958,30 @@ impl AudioEngineHandle {
         if !matches!(command, Command::SetGraph { reset: false, .. }) {
             self.main_changes.clear();
         }
-        // The last graph waiting, if no transport command follows it: those act on the
-        // graph before them, so a newer one must come after them.
+        // The last graph waiting, if no transport command follows it (those act on the graph
+        // before them), is replaced: taken out, with the newer one at the back. Not in its
+        // place: the commands after it were sent for what plays now (a parameter set for the
+        // session this one replaces, say), and the newer graph already has what they set.
         let last = self
             .outbox
             .iter()
             .rposition(|c| matches!(c, Command::SetGraph { .. } | Command::ClearGraph));
         let queued = last
             .filter(|&i| self.outbox.iter().skip(i + 1).all(Command::ignores_graph))
-            .and_then(|i| self.outbox.get_mut(i));
-        match (queued, command) {
-            (Some(slot), Command::SetGraph { graph, reset }) => {
+            .and_then(|i| self.outbox.remove(i));
+        let command = match (queued, command) {
+            (Some(old), Command::SetGraph { graph, reset }) => {
                 // Restart if either asked to; a queued Clear also ends the old playback.
                 let reset = reset
                     || matches!(
-                        slot,
+                        old,
                         Command::ClearGraph | Command::SetGraph { reset: true, .. }
                     );
-                *slot = Command::SetGraph { graph, reset };
+                Command::SetGraph { graph, reset }
             }
-            (Some(slot), clear) => *slot = clear,
-            (None, command) => self.outbox.push_back(command),
-        }
+            (_, command) => command,
+        };
+        self.outbox.push_back(command);
         let settings = &self.session.global_settings;
         let output = (settings.master_volume, settings.fade_ms, settings.duck);
         if self.output_sent != Some(output) {

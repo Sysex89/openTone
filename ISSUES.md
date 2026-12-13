@@ -8,8 +8,6 @@ when it is fixed; add new ones as they are found.
 ### Medium
 
 - **Runtime engine & handle state/audio bugs:**
-  - publish() reorders SetGraph ahead of stale SetParam across session replacement
-    (runtime/src/handle.rs:1936-1955, runtime/src/engine.rs:150-160).
   - restart() skips Command::Stop when self.voices is empty
     (runtime/src/handle.rs:1819-1837): In-flight beds/stingers not yet acknowledged by
     VoiceStarted keep playing into the new session.

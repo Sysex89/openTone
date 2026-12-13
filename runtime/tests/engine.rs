@@ -972,6 +972,47 @@ fn a_change_of_clip_fades_over_20_ms_by_default() {
 }
 
 #[test]
+fn a_parameter_set_just_before_the_session_is_replaced_stays_with_the_old_one() {
+    let mut rig = Rig::new().with_element(ElementType::Sequential, 0, 4 * SR as u64);
+    rig.add_clip(0, dc_clip(1, 4 * SR as usize, 0.5));
+    // Silent while "intensity" is at its default, 0.
+    rig.send(EngineMessage::SetLayerVolumeCurve {
+        bank_id: 0,
+        cue_id: 0,
+        layer_id: 0,
+        curve: Some(runtime::VolumeCurve::new(
+            "intensity",
+            [(0.0, f32::NEG_INFINITY), (1.0, 0.0)],
+        )),
+    });
+    rig.block();
+    let session = rig.handle.session().clone();
+    // Between two blocks: edits enough to fill what may be in flight to the audio thread,
+    // so the last one's graph waits to be sent; the parameter set, waiting behind it; then
+    // the session replaced, which leaves every parameter unset.
+    for position in 0..60 {
+        rig.send(EngineMessage::AddMarker {
+            bank_id: 0,
+            cue_id: 0,
+            name: "m".into(),
+            position,
+        });
+    }
+    rig.handle.set_parameter("intensity", 1.0);
+    rig.handle.replace_session(session, Some((0, 0)));
+    rig.send(EngineMessage::Play);
+    for _ in 0..10 {
+        rig.block();
+    }
+    assert_eq!(rig.handle.parameter("intensity"), 0.0);
+    assert_eq!(
+        peak(&rig.block()),
+        0.0,
+        "the new session's music at intensity 0"
+    );
+}
+
+#[test]
 fn a_layer_volume_follows_its_curve() {
     let mut rig = Rig::new().with_element(ElementType::Sequential, 0, 4 * SR as u64);
     rig.add_clip(0, dc_clip(1, 4 * SR as usize, 0.5));

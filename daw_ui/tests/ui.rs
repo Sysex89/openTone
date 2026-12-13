@@ -317,6 +317,63 @@ fn clip_gain_is_edited_in_the_inspector() {
     assert_eq!(gain(&harness), 1.0);
 }
 
+/// Selecting something whose stored values lie just outside its field's range edits nothing:
+/// a clip played to the end of its file (where the length's maximum, file end minus start,
+/// rounds a hair below the length) and an element shorter than the shortest one the field
+/// makes.
+#[test]
+fn selecting_out_of_range_values_leaves_a_saved_project_unchanged() {
+    let mut harness = harness(app());
+    let data = AudioData::new("long.wav", "/audio/long.wav", SR, vec![vec![0.5; 58_000]]).unwrap();
+    let engine = &mut harness.state_mut().engine;
+    engine.send(EngineMessage::AddClip {
+        bank_id: 0,
+        cue_id: 0,
+        element_id: 0,
+        clip: Clip::new(Arc::new(data), 0),
+    });
+    engine.send(EngineMessage::SetClipTrim {
+        clip_id: 2,
+        element_offset_samples: 0,
+        source_offset_samples: 10_000,
+        length_samples: 48_000,
+    });
+    engine.send(EngineMessage::AddElementToCue {
+        bank_id: 0,
+        cue_id: 0,
+        layer_id: 0,
+        element_type: ElementType::Sequential,
+        name: "Blip".into(),
+        start_time_samples: 5 * SR as u64,
+        duration_samples: 240,
+    });
+    let dir = temp_dir("out_of_range");
+    engine.send(EngineMessage::SaveProject {
+        path: dir.join("song.rgxproj"),
+    });
+    harness.run_steps(2);
+    assert_eq!(harness.state().state.window_title, "song.rgxproj - Regxis");
+
+    harness.state_mut().state.select_clip(2);
+    harness.run_steps(5);
+    assert_eq!(harness.state().state.window_title, "song.rgxproj - Regxis");
+    let clip = element(&harness, 0)
+        .clips
+        .into_iter()
+        .find(|c| c.id == 2)
+        .unwrap();
+    assert_eq!(
+        (clip.source_offset_samples(), clip.len_samples()),
+        (10_000, 48_000)
+    );
+
+    harness.state_mut().state.select_element(2);
+    harness.run_steps(5);
+    assert_eq!(harness.state().state.window_title, "song.rgxproj - Regxis");
+    assert_eq!(element(&harness, 2).duration_samples, 240);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn undo_and_redo_buttons_and_shortcuts_work() {
     let mut harness = harness(app());

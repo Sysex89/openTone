@@ -1129,6 +1129,9 @@ fn clip_trim_fields(
         ui.add(
             egui::DragValue::new(value)
                 .range(0.0..=max.max(0.0))
+                // The maximum comes from rounded seconds and can fall a hair below the
+                // stored value; clamping that would send an edit every frame.
+                .clamp_existing_to_range(false)
                 .speed(0.01)
                 .max_decimals(3)
                 .suffix(" s"),
@@ -2184,6 +2187,9 @@ fn timing_fields(ui: &mut egui::Ui, ctx: &mut CueCtx<'_>, element: &ElementInfo)
                 .add(
                     egui::DragValue::new(value)
                         .range(min..=f64::MAX)
+                        // An element made elsewhere may be shorter than the minimum; only
+                        // an edit lengthens it.
+                        .clamp_existing_to_range(false)
                         .speed(0.01)
                         .max_decimals(3)
                         .suffix(" s"),

@@ -7,16 +7,6 @@ when it is fixed; add new ones as they are found.
 
 ### High
 
-- **Infinite per-frame SetClipTrim spam & dirtying of saved projects in clip_trim_fields**
-  - daw_ui/src/ui/inspector.rs:1127-1171 (related: daw_ui/src/ui/inspector.rs:2171-2199)
-  - When a clip is left-trimmed to the end of its file (source_offset + length ==
-    source_length) and IEEE-754 rounding yields file - start < length by 1 ULP (e.g. 10_000
-    + 48_000 = 58_000 at 48 kHz), DragValue (which defaults to clamp_existing_to_range:
-    true) silently clamps length and marks itself changed every frame. set_trim_seconds
-    rounds back to 48_000, repeating forever—immediately re-dirtying saved projects, wiping
-    redo, and republishing the audio graph every frame.
-  - Similarly, timing_fields clamps elements shorter than MIN_ELEMENT_SECONDS (10 ms)
-    immediately on selection without user input.
 - **Volume curve line and hovered/dragged handles are invisible in daw_app**
   - daw_ui/src/ui/curve_editor.rs:111, daw_ui/src/ui/curve_editor.rs:161,
     daw_ui/src/ui/curve_editor.rs:202, daw_app/src/app.rs:68, daw_app/src/app.rs:96-100

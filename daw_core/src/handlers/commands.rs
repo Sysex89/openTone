@@ -781,12 +781,16 @@ pub fn add_marker(state: &mut DawState, engine: &mut AudioEngineHandle, time: u6
     let (Some(bank_id), Some(cue_id)) = (state.current_bank_id, state.current_cue_id) else {
         return;
     };
-    let count = state.current_cue().map_or(0, |c| c.markers.len());
+    // Exits, pickups and games find markers by name: not one taken.
+    let name = state.current_cue().map_or_else(
+        || "Marker 1".to_string(),
+        |c| super::banks::free_name("Marker", c.markers.iter().map(|m| m.name.as_str())),
+    );
     let position = state.snapper().snap(time as i64);
     engine.send(EngineMessage::AddMarker {
         bank_id,
         cue_id,
-        name: format!("Marker {}", count + 1),
+        name,
         position: position as u64,
     });
     state.selection.select_new_mark = Some(crate::handlers::mark_drag::MarkKind::Marker);

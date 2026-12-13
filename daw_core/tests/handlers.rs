@@ -1914,3 +1914,34 @@ fn a_new_project_opens_at_its_start() {
     daw_core::handlers::project::new_project(&mut ed.state, &mut ed.engine);
     assert_eq!(ed.state.viewport.view_offset_samples, 0);
 }
+
+#[test]
+fn a_new_marker_does_not_take_the_name_of_one_there() {
+    let mut ed = editor();
+    for (name, position) in [("Marker 1", S), ("Marker 2", 2 * S)] {
+        ed.send(EngineMessage::AddMarker {
+            bank_id: 0,
+            cue_id: 0,
+            name: name.into(),
+            position,
+        });
+    }
+    let first = ed.state.current_cue().unwrap().markers[0].id;
+    ed.send(EngineMessage::DeleteMarker {
+        bank_id: 0,
+        cue_id: 0,
+        marker_id: first,
+    });
+    commands::add_marker(&mut ed.state, &mut ed.engine, 3 * S);
+    ed.sync();
+    let mut names: Vec<_> = ed
+        .state
+        .current_cue()
+        .unwrap()
+        .markers
+        .iter()
+        .map(|m| m.name.clone())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["Marker 2", "Marker 3"]);
+}

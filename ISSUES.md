@@ -9,8 +9,6 @@ when it is fixed; add new ones as they are found.
 
 ### Low
 
-- **parameters::new_label and commands::add_marker generate duplicate names after deletion —
-  daw_core/src/handlers/parameters.rs:41-43, daw_core/src/handlers/commands.rs:769-775.**
 - **DawState::update_bank desyncs state.banks from state.session.banks, which can panic in
   build_bank_project — daw_core/src/state.rs:480-486,
   daw_core/src/project_util.rs:250-254.**

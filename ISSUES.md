@@ -7,10 +7,6 @@ when it is fixed; add new ones as they are found.
 
 ### Medium
 
-- **assets::wav_files_in follows directory symlinks without cycle detection (infinite loop /
-  OOM)**
-  - daw_core/src/handlers/assets.rs:93-114
-  - Uses path.is_dir() (follows symlinks) with no visited set.
 - **delete_selection and delete_track don't cancel active drags on deleted items**
   - daw_core/src/handlers/commands.rs:253-306, daw_core/src/handlers/commands.rs:359-369
   - Leaves mark_drag, clip_edit, gain_drag, and (for delete_track) element/clip drags active

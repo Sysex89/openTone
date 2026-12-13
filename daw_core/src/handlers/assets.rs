@@ -89,11 +89,19 @@ pub fn import_paths(
     report
 }
 
-/// The `.wav` files in a folder and its subfolders, sorted by path.
+/// The `.wav` files in a folder and its subfolders, sorted by path. A folder reached again
+/// through a link (one linking back to a folder above it, say) is searched once.
 fn wav_files_in(dir: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();
+    let mut searched = std::collections::HashSet::new();
     let mut pending = vec![dir.to_path_buf()];
     while let Some(dir) = pending.pop() {
+        let Ok(real) = std::fs::canonicalize(&dir) else {
+            continue;
+        };
+        if !searched.insert(real) {
+            continue;
+        }
         let Ok(entries) = std::fs::read_dir(&dir) else {
             continue;
         };
@@ -238,6 +246,18 @@ pub fn is_listed(state: &DawState, path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_linking_back_to_itself_is_searched_once() {
+        let dir = std::env::temp_dir().join(format!("opentone_wav_loop_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("sub").join("a.wav"), b"").unwrap();
+        std::os::unix::fs::symlink(&dir, dir.join("sub").join("back")).unwrap();
+        assert_eq!(wav_files_in(&dir), [dir.join("sub").join("a.wav")]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn an_asset_relisted_while_listed_is_listed_once() {

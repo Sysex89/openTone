@@ -649,30 +649,46 @@ impl AudioEngineHandle {
         })
     }
 
-    /// Add banks under new IDs, as one import. Rules and bridges from one of them to a cue
-    /// of another (or of itself) are kept, pointed at the new IDs; those to a bank not among
+    /// Add banks under new IDs, as one import (each its own, even where some shared one, as
+    /// banks of different projects may). Rules and bridges from one of them to a cue of
+    /// another (or of itself) are kept, pointed at the new IDs; those to a bank not among
     /// them, which belonged to another session, are dropped. Elements linked within the
     /// import stay linked, under new link IDs, so none joins an element already here.
     fn add_banks(&mut self, mut banks: Vec<Bank>) {
-        let ids: HashMap<BankId, BankId> = banks
+        // Each its own new ID, even where they shared one (coming from different projects).
+        let new_ids: Vec<BankId> = banks
             .iter()
-            .map(|b| (b.id, self.session.allocate_bank_id()))
+            .map(|_| self.session.allocate_bank_id())
             .collect();
+        // An old ID to a new one: the first bank that had it (for a rule to another bank).
+        let mut ids: HashMap<BankId, BankId> = HashMap::new();
+        for (bank, &new) in banks.iter().zip(&new_ids) {
+            ids.entry(bank.id).or_insert(new);
+        }
         let mut links: HashMap<u64, u64> = HashMap::new();
-        for bank in &mut banks {
-            bank.id = ids[&bank.id];
+        for (bank, &new) in banks.iter_mut().zip(&new_ids) {
+            // A rule to the bank's own old ID is to the bank itself.
+            let own = bank.id;
+            let renumber = |id: BankId| {
+                if id == own {
+                    Some(new)
+                } else {
+                    ids.get(&id).copied()
+                }
+            };
             for cue in bank.cues.values_mut() {
                 cue.rules.retain_mut(|rule| {
-                    let Some(&to) = ids.get(&rule.to.0) else {
+                    let Some(to) = renumber(rule.to.0) else {
                         return false;
                     };
                     rule.to.0 = to;
                     rule.bridge = rule
                         .bridge
-                        .and_then(|(bank, cue)| ids.get(&bank).map(|&bank| (bank, cue)));
+                        .and_then(|(bank, cue)| renumber(bank).map(|bank| (bank, cue)));
                     true
                 });
             }
+            bank.id = new;
             let elements = bank
                 .cues
                 .values_mut()

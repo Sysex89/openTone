@@ -1601,6 +1601,34 @@ fn banks_added_together_keep_the_rules_and_links_between_them() {
 }
 
 #[test]
+fn banks_added_together_with_the_same_id_are_all_kept() {
+    use runtime::{Bank, Cue, CueRule};
+    let mut rig = Rig::new();
+    // Banks from two other projects, both ID 0, each with a rule to its own cue.
+    let bank = |name: &str| {
+        let mut bank = Bank::new(0, name.into(), LoadPriority::Essential);
+        let mut cue = Cue::new(0, "c".into(), SR);
+        cue.rules.push(CueRule {
+            to: (0, 0),
+            leave: None,
+            enter: None,
+            bridge: None,
+        });
+        bank.add_cue(cue);
+        bank
+    };
+    let before = rig.handle.session().banks.len();
+    rig.send(EngineMessage::AddBanks(vec![bank("a"), bank("b")]));
+    let session = rig.handle.session();
+    assert_eq!(session.banks.len(), before + 2, "both added");
+    for name in ["a", "b"] {
+        let added = session.banks.values().find(|b| b.name == name).unwrap();
+        let rule = &added.get_cue(0).unwrap().rules[0];
+        assert_eq!(rule.to, (added.id, 0), "{name}'s rule to its own cue");
+    }
+}
+
+#[test]
 fn names_a_game_looks_things_up_by_are_never_shared() {
     use runtime::{NamedState, StateGroup, StateVoice};
     let mut rig = Rig::new();

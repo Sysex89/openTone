@@ -7,9 +7,6 @@ when it is fixed; add new ones as they are found.
 
 ### Medium
 
-- **Runtime engine & handle state/audio bugs:**
-  - add_banks overwrites/destroys banks when input banks share the same original BankId
-    (runtime/src/handle/edit.rs:661-705).
 - **file_format export & versioning bugs:**
   - build_export accepts opts.target_sample_rate == 0
     (file_format/src/export/build.rs:37-40, file_format/src/behavior.rs:166-187): Silently

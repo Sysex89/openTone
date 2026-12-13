@@ -3549,6 +3549,24 @@ fn a_bed_stopped_as_soon_as_it_is_set_off_fades_out_as_its_cue_says() {
 }
 
 #[test]
+fn the_music_is_not_a_voice_to_stop_and_its_transport_goes_on_working() {
+    let mut rig = level_cues_rig(0);
+    rig.send(EngineMessage::Play);
+    rig.block();
+    rig.handle.stop_voice(runtime::MAIN_VOICE);
+    for _ in 0..4 {
+        rig.block();
+    }
+    assert_eq!(left(&rig.block())[0], 0.5, "the music plays on");
+    rig.send(EngineMessage::Pause);
+    rig.block();
+    assert_eq!(peak(&rig.block()), 0.0, "and pauses");
+    rig.send(EngineMessage::Play);
+    rig.block();
+    assert_eq!(left(&rig.block())[0], 0.5, "and plays again");
+}
+
+#[test]
 fn stopping_ends_every_voice() {
     let mut rig = two_cue_rig(0);
     rig.send(EngineMessage::Play);

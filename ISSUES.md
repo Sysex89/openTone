@@ -8,9 +8,6 @@ when it is fixed; add new ones as they are found.
 ### Medium
 
 - **Runtime engine & handle state/audio bugs:**
-  - stop_voice(MAIN_VOICE) removes main voice on audio thread without updating handle
-    (runtime/src/handle.rs:893-902, runtime/src/engine.rs:730-741): Silently breaks all
-    subsequent main transport commands.
   - Stale CueChanged misattribution in main_changes (runtime/src/handle.rs:1596-1611):
     Matches by (BankId, CueId) without a sequence ID.
   - Jump/Seek with active pickup leaves Role::Entering desynced

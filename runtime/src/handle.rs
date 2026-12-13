@@ -213,7 +213,9 @@ pub enum EngineMessage {
         bank_id: BankId,
         cue_id: CueId,
     },
-    /// Fade a voice out, as its cue's [`Leave`] says, and end it. Not an edit.
+    /// Fade a voice out, as its cue's [`Leave`] says, and end it. Not an edit. The music
+    /// ([`MAIN_VOICE`]) is not stopped this way, but with [`EngineMessage::Stop`] or
+    /// [`EngineMessage::Pause`].
     StopVoice {
         voice: VoiceId,
     },
@@ -900,6 +902,8 @@ impl AudioEngineHandle {
                     self.outbox.push_back(Command::Duck(is));
                 }
             }
+            // The music stays: its transport would have nothing left to act on.
+            EngineMessage::StopVoice { voice } if voice == MAIN_VOICE => {}
             EngineMessage::StopVoice { voice } => {
                 let fade = self
                     .voice_cue(voice)

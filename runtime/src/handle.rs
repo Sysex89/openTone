@@ -1871,6 +1871,17 @@ impl AudioEngineHandle {
     }
 
     fn session_updated(&mut self) {
+        // Files no clip uses any more (deleted, relinked) are not missing.
+        let banks = &self.session.banks;
+        self.missing_files
+            .retain(|path| banks.values().any(|b| b.uses_audio(path)));
+        let info = self.session_info();
+        self.ui_events.push_back(UIEvent::SessionUpdated(info));
+    }
+
+    /// The session as [`UIEvent::SessionUpdated`] reports it, as it is now: for a caller
+    /// that needs it before the event's turn comes (just after replacing or saving it).
+    pub fn session_info(&self) -> SessionInfo {
         let mut info = SessionInfo::from(&self.session);
         info.active_cue = self.active_cue;
         let read = self.parameters_read();
@@ -1899,12 +1910,14 @@ impl AudioEngineHandle {
         info.can_undo = self.can_undo();
         info.can_redo = self.can_redo();
         info.modified = self.is_modified();
-        // Files no clip uses any more (deleted, relinked) are not missing.
         let banks = &self.session.banks;
-        self.missing_files
-            .retain(|path| banks.values().any(|b| b.uses_audio(path)));
-        info.missing_files = self.missing_files.iter().cloned().collect();
-        self.ui_events.push_back(UIEvent::SessionUpdated(info));
+        info.missing_files = self
+            .missing_files
+            .iter()
+            .filter(|path| banks.values().any(|b| b.uses_audio(path)))
+            .cloned()
+            .collect();
+        info
     }
 
     /// Compile the active cue and queue it for the audio thread. If an earlier graph is still

@@ -135,6 +135,8 @@ pub fn new_project(state: &mut DawState, engine_handle: &mut runtime::AudioEngin
         name: "Untitled".to_string(),
         sample_rate: None,
     });
+    // At once, not when the engine's report comes round: a host may snapshot straight away.
+    state.update_session(engine_handle.session_info());
     state.status_message = None;
 }
 
@@ -209,6 +211,8 @@ pub fn save_project(
     dialogs: &dyn FileDialogs,
     save_as: bool,
 ) {
+    // Edits sent this frame are not yet in `state.session`, but the save marks them saved.
+    state.update_session(engine_handle.session_info());
     state.status_message = match save_project_logic(state, engine_handle, dialogs, save_as) {
         Ok(Some(path)) => {
             state.saved_assets = state.imported_assets.clone();
@@ -450,6 +454,8 @@ fn switch_to_loaded(
     }
     // As the engine holds them (kept in range), so loading alone changes nothing.
     state.saved_parameter_values = engine.parameters_set();
+    // At once, not when the engine's report comes round: a host may snapshot straight away.
+    state.update_session(engine.session_info());
 }
 
 /// The zoom and snapping a project was saved with; its snap interval, saved at

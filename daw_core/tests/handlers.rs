@@ -1394,6 +1394,51 @@ impl daw_core::dialogs::FileDialogs for MockDialogs {
     }
 }
 
+/// What the editor holds of the session is current straight after the project is
+/// replaced or saved, not a frame later: a host may snapshot or export at once, and a save
+/// must write what it marks as saved.
+#[test]
+fn the_session_is_current_straight_after_loading_starting_afresh_or_saving() {
+    use daw_core::handlers::project;
+    let dir = temp_dir("current_session");
+    let path = dir.join("song.rgxproj");
+    let mut ed = editor();
+    let model = project::snapshot_project(&ed.state, None).unwrap();
+
+    project::new_project(&mut ed.state, &mut ed.engine);
+    let empty = project::snapshot_project(&ed.state, None).unwrap();
+    assert!(
+        empty.session.banks[0].cues[0].layers.is_empty(),
+        "the new session"
+    );
+
+    project::load_project_from_model(&mut ed.state, &mut ed.engine, model, None, None);
+    let loaded = project::snapshot_project(&ed.state, None).unwrap();
+    assert_eq!(loaded.session.banks[0].cues[0].layers[0].elements.len(), 2);
+    ed.sync();
+
+    // A rename sent this frame, before the editor has heard of it.
+    ed.engine.send(EngineMessage::RenameElementInCue {
+        bank_id: 0,
+        cue_id: 0,
+        element_id: 0,
+        new_name: "Renamed".into(),
+    });
+    let dialogs = MockDialogs {
+        save_file: Some(path.clone()),
+        ..Default::default()
+    };
+    project::save_project(&mut ed.state, &mut ed.engine, &dialogs, false);
+    ed.sync();
+    assert!(!ed.is_modified());
+    let saved =
+        file_format::project::load::load_project_from_reader(std::fs::File::open(&path).unwrap())
+            .unwrap();
+    let element = &saved.session.banks[0].cues[0].layers[0].elements[0];
+    assert_eq!(element.name, "Renamed", "what is marked saved");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn save_as_and_load_project_ask_the_host_dialogs() {
     use daw_core::handlers::project;

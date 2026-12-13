@@ -5,19 +5,6 @@ when it is fixed; add new ones as they are found.
 
 ## Bugs
 
-### High
-
-- **Stale state.session after synchronous load_project_from_model / new_project, async
-  finish_project_load, and same-frame save_project**
-  - daw_core/src/handlers/project.rs:69-89, daw_core/src/handlers/project.rs:224-260,
-    daw_core/src/handlers/project.rs:430-453, daw_core/src/handlers/engine_events.rs:10-66
-  - switch_to_loaded and new_project update imported_assets and queue SessionUpdated without
-    syncing state.session/state.banks. Calling snapshot_project or export_runtime_to_path
-    right after load_project_from_model returns None or a hybrid of old session + new
-    assets. In handle_engine_events, finish_project_load runs after poll_events(), causing a
-    1-frame stale project state. save_project_logic serializes state.session while marking
-    engine's (potentially newer) version clean.
-
 ### Medium
 
 - **start_project_load_from_model pollutes RecentProjects (recent.json) with a UI display

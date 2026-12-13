@@ -1,7 +1,10 @@
 use crate::ui::colors::color_from_string;
 use crate::ui::geometry::ToCore;
 use crate::ui::icons::Icon;
-use daw_core::handlers::assets::{AssetUsage, asset_usage, file_name, import_paths, remove_assets};
+use daw_core::dialogs::FileDialogs;
+use daw_core::handlers::assets::{
+    AssetUsage, asset_usage, file_name, import_paths, pick_and_import, remove_assets,
+};
 use daw_core::handlers::selection::SelectionHandler;
 use daw_core::state::DawState;
 use eframe::egui;
@@ -11,18 +14,18 @@ use std::sync::Arc;
 pub struct AssetBrowser;
 
 impl AssetBrowser {
-    pub fn show(state: &mut DawState, engine: &mut runtime::AudioEngineHandle, ui: &mut egui::Ui) {
+    pub fn show(
+        state: &mut DawState,
+        engine: &mut runtime::AudioEngineHandle,
+        dialogs: &dyn FileDialogs,
+        ui: &mut egui::Ui,
+    ) {
         egui::Panel::left("side_panel").show(ui, |ui| {
             ui.heading("Assets");
 
             // Import File button (WAV is the only format the engine can decode)
-            if ui.button("Import File").clicked()
-                && let Some(paths) = rfd::FileDialog::new()
-                    .add_filter("WAV audio", &["wav", "WAV"])
-                    .pick_files()
-            {
-                let report = import_paths(state, paths);
-                state.status_message = Some(report.message());
+            if ui.button("Import File").clicked() {
+                pick_and_import(state, dialogs);
             }
             if crate::platform::file_drops_unavailable() {
                 ui.small(format!(

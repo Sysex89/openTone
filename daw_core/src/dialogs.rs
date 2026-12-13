@@ -51,6 +51,8 @@ impl FileRequest {
 pub trait FileDialogs {
     /// An existing file to open.
     fn pick_file(&self, request: &FileRequest) -> Option<PathBuf>;
+    /// One or more existing files to open.
+    fn pick_files(&self, request: &FileRequest) -> Option<Vec<PathBuf>>;
     /// Where to write a file.
     fn save_file(&self, request: &FileRequest) -> Option<PathBuf>;
 }
@@ -62,6 +64,10 @@ pub struct NoDialogs;
 
 impl FileDialogs for NoDialogs {
     fn pick_file(&self, _: &FileRequest) -> Option<PathBuf> {
+        None
+    }
+
+    fn pick_files(&self, _: &FileRequest) -> Option<Vec<PathBuf>> {
         None
     }
 

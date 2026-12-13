@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use daw_core::dialogs::NoDialogs;
 use daw_core::handlers::selection::SelectionHandler;
 use daw_core::state::DawState;
 use daw_ui::app::draw_ui;
@@ -67,7 +68,7 @@ fn harness(app: App) -> Harness<'static, App> {
     let mut harness = Harness::builder()
         .with_size(egui::vec2(1600.0, 1000.0))
         .build_ui_state(
-            |ui, app: &mut App| draw_ui(&mut app.state, &mut app.engine, ui),
+            |ui, app: &mut App| draw_ui(&mut app.state, &mut app.engine, &NoDialogs, ui),
             app,
         );
     harness.run_steps(3);
@@ -1098,7 +1099,7 @@ fn the_centre_panel_fits_between_the_side_panels_in_a_small_window() {
     let mut harness = Harness::builder()
         .with_size(egui::vec2(1024.0, 600.0))
         .build_ui_state(
-            |ui, app: &mut App| draw_ui(&mut app.state, &mut app.engine, ui),
+            |ui, app: &mut App| draw_ui(&mut app.state, &mut app.engine, &NoDialogs, ui),
             app,
         );
     harness.run_steps(3);

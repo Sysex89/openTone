@@ -28,6 +28,10 @@ impl FileDialogs for SystemDialogs {
         Self::dialog(request).pick_file()
     }
 
+    fn pick_files(&self, request: &FileRequest) -> Option<Vec<PathBuf>> {
+        Self::dialog(request).pick_files()
+    }
+
     fn save_file(&self, request: &FileRequest) -> Option<PathBuf> {
         Self::dialog(request).save_file()
     }

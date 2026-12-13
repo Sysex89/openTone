@@ -1,6 +1,6 @@
-use crate::dialogs::SystemDialogs;
 use crate::ui::icons::Icon;
 use crate::ui::unsaved_prompt;
+use daw_core::dialogs::FileDialogs;
 use daw_core::handlers::project::project_name;
 use daw_core::handlers::project::{attempt_export, save_project};
 use daw_core::state::DawState;
@@ -32,6 +32,7 @@ impl StatusPanel {
     pub fn show(
         state: &mut DawState,
         engine_handle: &mut runtime::AudioEngineHandle,
+        dialogs: &dyn FileDialogs,
         parent: &mut egui::Ui,
     ) {
         let ctx = &parent.ctx().clone();
@@ -45,12 +46,12 @@ impl StatusPanel {
                     format_time(state.playhead_position, state.sample_rate)
                 ));
                 ui.separator();
-                project_controls(ui, state, engine_handle, ctx);
+                project_controls(ui, state, engine_handle, dialogs, ctx);
                 ui.separator();
                 history_controls(ui, state, engine_handle);
                 ui.separator();
                 snap_controls(ui, state);
-                problems(ui, state, engine_handle);
+                problems(ui, state, engine_handle, dialogs);
                 other_voices(ui, state, engine_handle);
                 ui.separator();
                 if state.live.is_some() {
@@ -82,6 +83,7 @@ fn project_controls(
     ui: &mut egui::Ui,
     state: &mut DawState,
     engine: &mut runtime::AudioEngineHandle,
+    dialogs: &dyn FileDialogs,
     ctx: &egui::Context,
 ) {
     ui.label(project_name(state))
@@ -91,30 +93,30 @@ fn project_controls(
             .on_hover_text("There are changes since the project was last saved");
     }
     if ui.button("New Project").clicked() {
-        unsaved_prompt::request(state, engine, ctx, GuardedAction::NewProject);
+        unsaved_prompt::request(state, engine, dialogs, ctx, GuardedAction::NewProject);
     }
     if ui
         .button("Save")
         .on_hover_text("Save the project to its file (Ctrl+S)")
         .clicked()
     {
-        save_project(state, engine, &SystemDialogs, false);
+        save_project(state, engine, dialogs, false);
     }
     if ui
         .button("Save As")
         .on_hover_text("Save the project to a new file (Ctrl+Shift+S)")
         .clicked()
     {
-        save_project(state, engine, &SystemDialogs, true);
+        save_project(state, engine, dialogs, true);
     }
     if ui.button("Load Project").clicked() {
-        unsaved_prompt::request(state, engine, ctx, GuardedAction::LoadProject);
+        unsaved_prompt::request(state, engine, dialogs, ctx, GuardedAction::LoadProject);
     }
-    ui.menu_button("Recent", |ui| recent_menu(state, engine, ctx, ui))
+    ui.menu_button("Recent", |ui| recent_menu(state, engine, dialogs, ctx, ui))
         .response
         .on_hover_text("Projects opened or saved lately");
     if ui.button("Export Runtime").clicked() {
-        match attempt_export(state, &SystemDialogs) {
+        match attempt_export(state, dialogs) {
             Ok(Some(msg)) => state.status_message = Some(msg),
             Ok(None) => {}
             Err(e) => state.status_message = Some(format!("Export failed: {e}")),
@@ -192,7 +194,12 @@ fn snap_controls(ui: &mut egui::Ui, state: &mut DawState) {
 }
 
 /// No audio output, and audio files that are missing (with a way to find them).
-fn problems(ui: &mut egui::Ui, state: &mut DawState, engine: &mut runtime::AudioEngineHandle) {
+fn problems(
+    ui: &mut egui::Ui,
+    state: &mut DawState,
+    engine: &mut runtime::AudioEngineHandle,
+    dialogs: &dyn FileDialogs,
+) {
     if let Some(reason) = &state.audio_output_error {
         ui.separator();
         ui.colored_label(
@@ -217,7 +224,7 @@ fn problems(ui: &mut egui::Ui, state: &mut DawState, engine: &mut runtime::Audio
             .on_hover_text(format!("Find {first}; others in the same folder follow"))
             .clicked()
         {
-            daw_core::handlers::commands::locate_missing(state, engine, &SystemDialogs, first);
+            daw_core::handlers::commands::locate_missing(state, engine, dialogs, first);
         }
     }
 }
@@ -265,6 +272,7 @@ fn other_voices(ui: &mut egui::Ui, state: &DawState, engine: &mut runtime::Audio
 fn recent_menu(
     state: &mut DawState,
     engine: &mut runtime::AudioEngineHandle,
+    dialogs: &dyn FileDialogs,
     ctx: &egui::Context,
     ui: &mut egui::Ui,
 ) {
@@ -314,6 +322,6 @@ fn recent_menu(
         state.status_message = Some(format!("Could not update the recent projects: {e}"));
     }
     if let Some(path) = open {
-        unsaved_prompt::request(state, engine, ctx, GuardedAction::LoadPath(path));
+        unsaved_prompt::request(state, engine, dialogs, ctx, GuardedAction::LoadPath(path));
     }
 }

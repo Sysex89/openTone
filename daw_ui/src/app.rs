@@ -8,6 +8,7 @@ use crate::{
     },
 };
 use daw_core::{
+    dialogs::FileDialogs,
     handlers::{commands, engine_events::handle_engine_events},
     state::DawState,
 };
@@ -39,7 +40,7 @@ impl DawApp {
 
 impl eframe::App for DawApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        draw_ui(&mut self.state, &mut self.engine_handle, ui);
+        draw_ui(&mut self.state, &mut self.engine_handle, &SystemDialogs, ui);
 
         // Request repaint to keep playhead updated
         ui.ctx().request_repaint();
@@ -47,8 +48,13 @@ impl eframe::App for DawApp {
 }
 
 /// One frame of the editor in the window's root `ui`: take in engine events, handle
-/// shortcuts, draw every panel.
-pub fn draw_ui(state: &mut DawState, engine_handle: &mut AudioEngineHandle, ui: &mut egui::Ui) {
+/// shortcuts, draw every panel. File dialogs are asked of `dialogs`.
+pub fn draw_ui(
+    state: &mut DawState,
+    engine_handle: &mut AudioEngineHandle,
+    dialogs: &dyn FileDialogs,
+    ui: &mut egui::Ui,
+) {
     let ctx = &ui.ctx().clone();
     crate::ui::icons::install(ctx);
     // Handle events from the audio engine
@@ -67,17 +73,17 @@ pub fn draw_ui(state: &mut DawState, engine_handle: &mut AudioEngineHandle, ui: 
         state.shortcuts_open = !state.shortcuts_open;
     }
     if state.unsaved_prompt.is_none() && !state.shortcuts_open {
-        handle_shortcuts(state, engine_handle, ctx);
+        handle_shortcuts(state, engine_handle, dialogs, ctx);
     }
 
     // Show UI components
-    StatusPanel::show(state, engine_handle, ui);
+    StatusPanel::show(state, engine_handle, dialogs, ui);
     crate::ui::game_panel::show(state, ui);
-    BankBrowser::show(state, engine_handle, ui);
-    AssetBrowser::show(state, engine_handle, ui);
+    BankBrowser::show(state, engine_handle, dialogs, ui);
+    AssetBrowser::show(state, engine_handle, dialogs, ui);
     Inspector::show(state, engine_handle, ui);
-    ContextMenu::show(state, engine_handle, ctx);
-    unsaved_prompt::show(state, engine_handle, ctx);
+    ContextMenu::show(state, engine_handle, dialogs, ctx);
+    unsaved_prompt::show(state, engine_handle, dialogs, ctx);
     crate::ui::shortcuts::show(state, ctx);
 
     // Main content area
@@ -157,7 +163,12 @@ fn update_window_title(state: &mut DawState, engine: &AudioEngineHandle, ctx: &e
 ///
 /// Runs before any panel is drawn, so the keys it takes never reach a focused button (which
 /// would otherwise click on Space or Enter as well).
-fn handle_shortcuts(state: &mut DawState, engine: &mut AudioEngineHandle, ctx: &egui::Context) {
+fn handle_shortcuts(
+    state: &mut DawState,
+    engine: &mut AudioEngineHandle,
+    dialogs: &dyn FileDialogs,
+    ctx: &egui::Context,
+) {
     use egui::{Key, KeyboardShortcut, Modifiers};
     let command_shift = Modifiers::COMMAND | Modifiers::SHIFT;
     let pressed = |modifiers, key| {
@@ -165,9 +176,9 @@ fn handle_shortcuts(state: &mut DawState, engine: &mut AudioEngineHandle, ctx: &
     };
     // The more specific shortcut first: Ctrl+S also matches while Shift is held.
     if pressed(command_shift, Key::S) {
-        daw_core::handlers::project::save_project(state, engine, &SystemDialogs, true);
+        daw_core::handlers::project::save_project(state, engine, dialogs, true);
     } else if pressed(Modifiers::COMMAND, Key::S) {
-        daw_core::handlers::project::save_project(state, engine, &SystemDialogs, false);
+        daw_core::handlers::project::save_project(state, engine, dialogs, false);
     }
     // While a text field has the keyboard, undo, redo and plain keys belong to its text.
     if text_field_focused(ctx) {

@@ -891,8 +891,12 @@ impl Editor {
             import_banks,
         )
         .unwrap();
-        // Until the project is switched to and the engine has read (or failed to read)
-        // every audio file it asked for.
+        self.wait_for_load();
+    }
+
+    /// Wait until a background project or bank load finishes and every clip it asked for is
+    /// read (or failed to read), as the editor's frames do.
+    fn wait_for_load(&mut self) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         loop {
             self.sync();
@@ -1296,4 +1300,170 @@ fn a_field_dragged_with_pauses_is_one_undo_step() {
         "the whole drag undone at once"
     );
     assert_eq!(ed.element(0).name, "Renamed", "and nothing before it");
+}
+
+// ---------- Host file dialogs ----------
+
+/// File dialogs that record each request and answer with a fixed path (or cancel).
+#[derive(Default)]
+struct MockDialogs {
+    pick_file: Option<std::path::PathBuf>,
+    pick_files: Option<Vec<std::path::PathBuf>>,
+    save_file: Option<std::path::PathBuf>,
+    requests: std::cell::RefCell<Vec<daw_core::dialogs::FileRequest>>,
+}
+
+impl daw_core::dialogs::FileDialogs for MockDialogs {
+    fn pick_file(&self, request: &daw_core::dialogs::FileRequest) -> Option<std::path::PathBuf> {
+        self.requests.borrow_mut().push(request.clone());
+        self.pick_file.clone()
+    }
+
+    fn pick_files(
+        &self,
+        request: &daw_core::dialogs::FileRequest,
+    ) -> Option<Vec<std::path::PathBuf>> {
+        self.requests.borrow_mut().push(request.clone());
+        self.pick_files.clone()
+    }
+
+    fn save_file(&self, request: &daw_core::dialogs::FileRequest) -> Option<std::path::PathBuf> {
+        self.requests.borrow_mut().push(request.clone());
+        self.save_file.clone()
+    }
+}
+
+#[test]
+fn save_as_and_load_project_ask_the_host_dialogs() {
+    use daw_core::handlers::project;
+    let dir = temp_dir("dialogs_project");
+    let first = dir.join("first.rgxproj");
+    let second = dir.join("second.rgxproj");
+    let mut ed = editor();
+
+    // First save has no known path: suggests "untitled.rgxproj".
+    let save_first = MockDialogs {
+        save_file: Some(first.clone()),
+        ..Default::default()
+    };
+    project::save_project(&mut ed.state, &mut ed.engine, &save_first, false);
+    ed.sync();
+    assert!(first.is_file());
+    let req = &save_first.requests.borrow()[0];
+    assert_eq!(req.extensions, &["rgxproj"]);
+    assert_eq!(req.directory, None);
+    assert_eq!(req.file_name.as_deref(), Some("untitled.rgxproj"));
+
+    // Save As suggests the current file's folder and name.
+    let save_second = MockDialogs {
+        save_file: Some(second.clone()),
+        ..Default::default()
+    };
+    project::save_project(&mut ed.state, &mut ed.engine, &save_second, true);
+    ed.sync();
+    assert!(second.is_file());
+    let req = &save_second.requests.borrow()[0];
+    assert_eq!(req.directory.as_deref(), Some(dir.as_path()));
+    assert_eq!(req.file_name.as_deref(), Some("first.rgxproj"));
+
+    // Cancelling Save As leaves the known path alone.
+    project::save_project(&mut ed.state, &mut ed.engine, &NoDialogs, true);
+    ed.sync();
+    assert_eq!(project::project_name(&ed.state), "second.rgxproj");
+
+    // Pick and load reads the chosen project back.
+    project::new_project(&mut ed.state, &mut ed.engine);
+    ed.sync();
+    assert_eq!(project::project_name(&ed.state), "Untitled");
+    let load = MockDialogs {
+        pick_file: Some(second.clone()),
+        ..Default::default()
+    };
+    project::pick_and_load_project(&mut ed.state, &mut ed.engine, &load);
+    ed.wait_for_load();
+    assert_eq!(load.requests.borrow()[0].extensions, &["rgxproj"]);
+    assert_eq!(project::project_name(&ed.state), "second.rgxproj");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn bank_and_runtime_exports_ask_the_host_dialogs() {
+    use daw_core::handlers::project;
+    let dir = temp_dir("dialogs_export");
+    let bank_path = dir.join("Default Bank.rgxbank");
+    let export_path = dir.join("game.otex");
+    let mut ed = editor();
+
+    let export_bank = MockDialogs {
+        save_file: Some(bank_path.clone()),
+        ..Default::default()
+    };
+    project::export_bank(&mut ed.state, 0, &export_bank);
+    assert!(bank_path.is_file());
+    let req = &export_bank.requests.borrow()[0];
+    assert_eq!(req.extensions, &["rgxbank"]);
+    assert_eq!(req.file_name.as_deref(), Some("Default Bank.rgxbank"));
+
+    let import_bank = MockDialogs {
+        pick_file: Some(bank_path.clone()),
+        ..Default::default()
+    };
+    project::import_bank(&mut ed.state, &ed.engine, &import_bank);
+    ed.wait_for_load();
+    assert_eq!(
+        import_bank.requests.borrow()[0].extensions,
+        &["rgxbank", "rgxproj"]
+    );
+    assert_eq!(ed.state.banks.len(), 2, "imported bank added alongside");
+
+    let export_runtime = MockDialogs {
+        save_file: Some(export_path.clone()),
+        ..Default::default()
+    };
+    let msg = project::attempt_export(&ed.state, &export_runtime).unwrap();
+    assert!(msg.is_some());
+    assert!(export_path.is_file());
+    let req = &export_runtime.requests.borrow()[0];
+    assert_eq!(req.extensions, &["otex"]);
+    assert_eq!(req.file_name.as_deref(), Some("session.otex"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn asset_import_and_locate_missing_ask_the_host_dialogs() {
+    let dir = temp_dir("dialogs_assets");
+    let a = dir.join("a.wav");
+    let b = dir.join("b.wav");
+    let found = dir.join("kick.wav");
+    write_wav(&a, 0.1);
+    write_wav(&b, 0.1);
+    write_wav(&found, 0.1);
+    let mut ed = editor();
+
+    // Asset import asks for multiple WAV files and lists them.
+    let pick_assets = MockDialogs {
+        pick_files: Some(vec![a.clone(), b.clone()]),
+        ..Default::default()
+    };
+    daw_core::handlers::assets::pick_and_import(&mut ed.state, &pick_assets);
+    assert_eq!(pick_assets.requests.borrow()[0].extensions, &["wav", "WAV"]);
+    assert_eq!(ed.state.imported_assets.len(), 2);
+
+    // Locate missing asks for the missing file by name and relinks the clip to it.
+    let locate = MockDialogs {
+        pick_file: Some(found.clone()),
+        ..Default::default()
+    };
+    commands::locate_missing(&mut ed.state, &mut ed.engine, &locate, "/audio/kick.wav");
+    ed.sync();
+    let req = &locate.requests.borrow()[0];
+    assert_eq!(req.extensions, &["wav", "WAV"]);
+    assert_eq!(req.file_name.as_deref(), Some("kick.wav"));
+    assert!(
+        req.title
+            .as_deref()
+            .is_some_and(|t| t.contains("/audio/kick.wav"))
+    );
+    assert_eq!(ed.element(0).clips[0].asset_id, found.to_string_lossy());
+    let _ = std::fs::remove_dir_all(&dir);
 }

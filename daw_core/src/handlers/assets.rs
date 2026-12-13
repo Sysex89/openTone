@@ -1,6 +1,7 @@
 //! The asset list: importing files into it, which clips use each, and taking files out
 //! of it (and back in when an undo brings back a clip that plays one).
 
+use crate::dialogs::{FileDialogs, FileRequest};
 use crate::state::DawState;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -45,6 +46,16 @@ impl ImportReport {
             ));
         }
         parts.join("; ")
+    }
+}
+
+/// Ask the host for WAV files and add them to the asset list, reporting what was added or
+/// refused in the status bar.
+pub fn pick_and_import(state: &mut DawState, dialogs: &dyn FileDialogs) {
+    let request = FileRequest::new("WAV audio", &["wav", "WAV"]);
+    if let Some(paths) = dialogs.pick_files(&request) {
+        let report = import_paths(state, paths);
+        state.status_message = Some(report.message());
     }
 }
 

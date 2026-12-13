@@ -1,6 +1,6 @@
 use crate::AudioEngineHandle;
-use crate::dialogs::SystemDialogs;
 use crate::ui::icons::Icon;
+use daw_core::dialogs::FileDialogs;
 use daw_core::handlers::{banks, project, session};
 use daw_core::state::DawState;
 use eframe::egui;
@@ -19,7 +19,12 @@ enum Asked {
 }
 
 impl BankBrowser {
-    pub fn show(state: &mut DawState, engine: &mut AudioEngineHandle, parent: &mut egui::Ui) {
+    pub fn show(
+        state: &mut DawState,
+        engine: &mut AudioEngineHandle,
+        dialogs: &dyn FileDialogs,
+        parent: &mut egui::Ui,
+    ) {
         let ctx = &parent.ctx().clone();
         egui::Panel::left("bank_browser")
             .default_size(250.0)
@@ -30,7 +35,7 @@ impl BankBrowser {
                     session_settings(ui, state, engine);
                     ui.separator();
                 }
-                let mut asked = toolbar(ui, state, engine);
+                let mut asked = toolbar(ui, state, engine, dialogs);
                 ui.separator();
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     for bank in &state.banks {
@@ -44,7 +49,7 @@ impl BankBrowser {
                     }
                 });
                 if let Some(asked) = asked {
-                    do_asked(state, engine, asked);
+                    do_asked(state, engine, dialogs, asked);
                 }
                 if let Some(session) = &state.session {
                     ui.separator();
@@ -59,11 +64,16 @@ impl BankBrowser {
     }
 }
 
-fn do_asked(state: &mut DawState, engine: &mut AudioEngineHandle, asked: Asked) {
+fn do_asked(
+    state: &mut DawState,
+    engine: &mut AudioEngineHandle,
+    file_dialogs: &dyn FileDialogs,
+    asked: Asked,
+) {
     let dialogs = &mut state.bank_browser_state;
     match asked {
         Asked::Show(bank_id, cue_id) => banks::show_cue(state, engine, bank_id, cue_id),
-        Asked::Export(bank_id) => project::export_bank(state, bank_id, &SystemDialogs),
+        Asked::Export(bank_id) => project::export_bank(state, bank_id, file_dialogs),
         Asked::RenameBank(bank_id, name) => {
             dialogs.show_rename_bank_dialog = Some(bank_id);
             dialogs.rename_bank_name = name;
@@ -104,6 +114,7 @@ fn toolbar(
     ui: &mut egui::Ui,
     state: &mut DawState,
     engine: &mut AudioEngineHandle,
+    dialogs: &dyn FileDialogs,
 ) -> Option<Asked> {
     let mut asked = None;
     ui.horizontal(|ui| {
@@ -119,7 +130,7 @@ fn toolbar(
             .on_hover_text("Add the bank from a bank file (or all banks of a project)")
             .clicked()
         {
-            project::import_bank(state, engine, &SystemDialogs);
+            project::import_bank(state, engine, dialogs);
         }
         if ui
             .add_enabled(

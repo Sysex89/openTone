@@ -2,7 +2,7 @@
 //! project, loading another one, or closing the window.
 
 use crate::AudioEngineHandle;
-use crate::dialogs::SystemDialogs;
+use daw_core::dialogs::FileDialogs;
 use daw_core::handlers::project;
 use daw_core::state::DawState;
 use daw_core::state::GuardedAction;
@@ -21,13 +21,14 @@ fn before(action: &GuardedAction) -> &'static str {
 pub fn request(
     state: &mut DawState,
     engine: &mut AudioEngineHandle,
+    dialogs: &dyn FileDialogs,
     ctx: &egui::Context,
     action: GuardedAction,
 ) {
     if project::is_modified(state, engine) {
         state.unsaved_prompt = Some(action);
     } else {
-        perform(state, engine, ctx, action);
+        perform(state, engine, dialogs, ctx, action);
     }
 }
 
@@ -45,7 +46,12 @@ pub fn intercept_close(state: &mut DawState, engine: &AudioEngineHandle, ctx: &e
 
 /// Show the question while one is pending: Save (then go on, unless the save did not
 /// happen), Don't Save (go on), or Cancel.
-pub fn show(state: &mut DawState, engine: &mut AudioEngineHandle, ctx: &egui::Context) {
+pub fn show(
+    state: &mut DawState,
+    engine: &mut AudioEngineHandle,
+    dialogs: &dyn FileDialogs,
+    ctx: &egui::Context,
+) {
     let Some(action) = state.unsaved_prompt.clone() else {
         return;
     };
@@ -80,14 +86,14 @@ pub fn show(state: &mut DawState, engine: &mut AudioEngineHandle, ctx: &egui::Co
     state.unsaved_prompt = None;
     match answer {
         Answer::Save => {
-            daw_core::handlers::project::save_project(state, engine, &SystemDialogs, false);
+            daw_core::handlers::project::save_project(state, engine, dialogs, false);
             // A cancelled file dialog or a failed write leaves the edits unsaved: stop here
             // (a failure is reported in the status bar).
             if !project::is_modified(state, engine) {
-                perform(state, engine, ctx, action);
+                perform(state, engine, dialogs, ctx, action);
             }
         }
-        Answer::Discard => perform(state, engine, ctx, action),
+        Answer::Discard => perform(state, engine, dialogs, ctx, action),
         Answer::Cancel => {}
     }
 }
@@ -101,13 +107,14 @@ enum Answer {
 fn perform(
     state: &mut DawState,
     engine: &mut AudioEngineHandle,
+    dialogs: &dyn FileDialogs,
     ctx: &egui::Context,
     action: GuardedAction,
 ) {
     match action {
         GuardedAction::NewProject => daw_core::handlers::project::new_project(state, engine),
         GuardedAction::LoadProject => {
-            daw_core::handlers::project::pick_and_load_project(state, engine, &SystemDialogs)
+            daw_core::handlers::project::pick_and_load_project(state, engine, dialogs)
         }
         GuardedAction::LoadPath(path) => {
             if let Err(e) =

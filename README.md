@@ -159,7 +159,8 @@ panels, or embed `daw_ui`'s.
 
 The compiler keeps egui out of `daw_core`, which does not depend on it; `cargo xtask ci`
 checks first that its manifest names no UI crate (egui, eframe, winit, rfd and the like), and
-that nothing in `daw_ui`'s `ui/` builds an `EngineMessage` or calls `continue_undo_step`. The
+that nothing in `daw_ui`'s `ui/` builds an `EngineMessage`, calls `continue_undo_step`, or
+opens system dialogs directly. The
 editor's state holds no UI types: the colours are the UI's own fixed palette
 (`ui/theme.rs`), and `ui/geometry.rs` converts between egui's geometry and the state's.
 

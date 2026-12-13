@@ -1,10 +1,10 @@
 //! The timeline's right-click menu. Its entries depend on what was clicked: empty space on a
 //! track, an element, a clip, or the time ruler.
 
-use crate::dialogs::SystemDialogs;
 use crate::ui::geometry::{ToCore, ToEgui};
 use crate::ui::icons::Icon;
 use crate::{AudioEngineHandle, ElementType};
+use daw_core::dialogs::FileDialogs;
 use daw_core::handlers::commands::{self, LoopEnd};
 use daw_core::handlers::{clip_edit, cue_edits::CueEdits};
 use daw_core::state::{ContextMenuState, DawState, MenuTarget};
@@ -21,7 +21,12 @@ impl ContextMenu {
         });
     }
 
-    pub fn show(state: &mut DawState, engine: &mut AudioEngineHandle, ctx: &egui::Context) {
+    pub fn show(
+        state: &mut DawState,
+        engine: &mut AudioEngineHandle,
+        dialogs: &dyn FileDialogs,
+        ctx: &egui::Context,
+    ) {
         let Some(menu) = state.interaction.context_menu.clone() else {
             return;
         };
@@ -45,7 +50,9 @@ impl ContextMenu {
                         MenuTarget::Element { element_id } => {
                             element_menu(state, engine, ui, element_id)
                         }
-                        MenuTarget::Clip { clip_id } => clip_menu(state, engine, ui, clip_id),
+                        MenuTarget::Clip { clip_id } => {
+                            clip_menu(state, engine, dialogs, ui, clip_id)
+                        }
                         MenuTarget::Ruler { time } => ruler_menu(state, engine, ui, time),
                         MenuTarget::Marker { marker_id } => {
                             mark_menu(state, engine, ui, "Delete Marker", |edits| {
@@ -283,6 +290,7 @@ fn element_menu(
 fn clip_menu(
     state: &mut DawState,
     engine: &mut AudioEngineHandle,
+    dialogs: &dyn FileDialogs,
     ui: &mut egui::Ui,
     clip_id: u64,
 ) -> bool {
@@ -313,7 +321,7 @@ fn clip_menu(
             .on_hover_text(format!("{path} is missing"))
             .clicked()
         {
-            commands::locate_missing(state, engine, &SystemDialogs, &path);
+            commands::locate_missing(state, engine, dialogs, &path);
             return true;
         }
         ui.separator();

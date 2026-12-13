@@ -154,26 +154,41 @@ const UI_CRATES: &[&str] = &[
 
 /// What the editor's crates under the workspace `root` do against their rules: `daw_core`
 /// depends on none of [`UI_CRATES`] (so the compiler keeps egui out of its code), and nothing
-/// in `daw_ui`'s `ui/` builds an engine message or joins undo steps (`daw_core::handlers`
-/// does). One line per offence, as `path:line: why`.
+/// in `daw_ui`'s `ui/` builds an engine message, joins undo steps (`daw_core::handlers`
+/// does), or opens system dialogs directly (the host supplies `FileDialogs`). One line per
+/// offence, as `path:line: why`.
 fn check_layers(root: &Path) -> Vec<String> {
     let mut broken = Vec::new();
-    let manifest = fs::read_to_string(root.join("daw_core/Cargo.toml")).unwrap_or_default();
-    for (line, why) in manifest_offences(&manifest) {
-        broken.push(format!("daw_core/Cargo.toml:{line}: {why}"));
+    match fs::read_to_string(root.join("daw_core/Cargo.toml")) {
+        Ok(manifest) => {
+            for (line, why) in manifest_offences(&manifest) {
+                broken.push(format!("daw_core/Cargo.toml:{line}: {why}"));
+            }
+        }
+        Err(e) => broken.push(format!("daw_core/Cargo.toml: could not read ({e})")),
     }
     let ui = root.join("daw_ui/src/ui");
     let mut files = Vec::new();
     rust_files(&ui, &mut files);
     files.sort();
+    if files.is_empty() {
+        broken.push("daw_ui/src/ui: no Rust files found".to_string());
+    }
     for path in files {
         let relative = path.strip_prefix(&ui).unwrap_or(&path);
-        let text = fs::read_to_string(&path).unwrap_or_default();
-        for (line, why) in ui_offences(&text) {
-            broken.push(format!(
-                "daw_ui/src/ui/{}:{line}: {why}",
+        match fs::read_to_string(&path) {
+            Ok(text) => {
+                for (line, why) in ui_offences(&text) {
+                    broken.push(format!(
+                        "daw_ui/src/ui/{}:{line}: {why}",
+                        relative.display()
+                    ));
+                }
+            }
+            Err(e) => broken.push(format!(
+                "daw_ui/src/ui/{}: could not read ({e})",
                 relative.display()
-            ));
+            )),
         }
     }
     broken
@@ -213,6 +228,12 @@ fn ui_offences(text: &str) -> Vec<(usize, &'static str)> {
         if code.contains("continue_undo_step") {
             found.push((i + 1, "ui/ joins undo steps; do it in daw_core::handlers"));
         }
+        if code.contains("rfd::") || code.contains("SystemDialogs") {
+            found.push((
+                i + 1,
+                "ui/ opens a system dialog directly; ask through daw_core::dialogs::FileDialogs",
+            ));
+        }
     }
     found
 }
@@ -238,12 +259,31 @@ mod tests {
 
     #[test]
     fn the_layer_rules_skip_comments() {
-        let ui = "use runtime::EngineMessage;\n// EngineMessage in a comment\nengine.continue_undo_step();";
+        let ui = "use runtime::EngineMessage;\n\
+                  // EngineMessage in a comment\n\
+                  engine.continue_undo_step();\n\
+                  // rfd::FileDialog in a comment\n\
+                  rfd::FileDialog::new();\n\
+                  let _ = SystemDialogs;";
         let lines: Vec<usize> = ui_offences(ui).iter().map(|o| o.0).collect();
-        assert_eq!(lines, [1, 3]);
+        assert_eq!(lines, [1, 3, 5, 6]);
         let manifest = "[dependencies]\nruntime = { path = \"../runtime\" }\n# egui = \"0.37\"\negui = \"0.37\"\neframe.workspace = true";
         let lines: Vec<usize> = manifest_offences(manifest).iter().map(|o| o.0).collect();
         assert_eq!(lines, [4, 5]);
+    }
+
+    #[test]
+    fn missing_manifest_or_ui_fails_the_layer_check() {
+        let missing = std::env::temp_dir().join(format!("opentone_missing_{}", std::process::id()));
+        let broken = check_layers(&missing);
+        assert!(
+            broken.iter().any(|s| s.starts_with("daw_core/Cargo.toml:")),
+            "missing manifest should fail: {broken:#?}"
+        );
+        assert!(
+            broken.iter().any(|s| s.starts_with("daw_ui/src/ui:")),
+            "missing ui dir should fail: {broken:#?}"
+        );
     }
 
     #[test]

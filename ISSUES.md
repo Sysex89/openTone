@@ -9,9 +9,6 @@ when it is fixed; add new ones as they are found.
 
 ### Low
 
-- **DawState::update_bank desyncs state.banks from state.session.banks, which can panic in
-  build_bank_project — daw_core/src/state.rs:480-486,
-  daw_core/src/project_util.rs:250-254.**
 - **Clicking Remove definition while editing a sibling DragValue immediately re-adds the
   definition on the same frame — daw_ui/src/ui/inspector.rs:2046-2089.**
 - **curve_editor panics in f32::clamp if dragged with points outside range or unsorted —

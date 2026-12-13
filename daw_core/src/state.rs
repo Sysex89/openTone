@@ -497,12 +497,16 @@ impl DawState {
         self.imported_assets != self.saved_assets
     }
 
-    /// Add or update a bank
+    /// Add or update a bank, in the bank list and in the session it mirrors.
     pub fn update_bank(&mut self, bank_info: BankInfo) {
-        if let Some(existing) = self.banks.iter_mut().find(|b| b.id == bank_info.id) {
-            *existing = bank_info;
-        } else {
-            self.banks.push(bank_info);
+        let lists =
+            std::iter::once(&mut self.banks).chain(self.session.as_mut().map(|s| &mut s.banks));
+        for banks in lists {
+            if let Some(existing) = banks.iter_mut().find(|b| b.id == bank_info.id) {
+                *existing = bank_info.clone();
+            } else {
+                banks.push(bank_info.clone());
+            }
         }
     }
 

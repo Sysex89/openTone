@@ -248,7 +248,9 @@ pub fn parameter_values(session: &runtime::SessionInfo) -> BTreeMap<String, f32>
 /// A project holding only bank `bank_id` of the current session: the contents of a bank file
 /// (`.rgxbank`), which has the same format as a project file.
 pub fn build_bank_project(state: &DawState, bank_id: BankId) -> Option<Project> {
-    let index = state.banks.iter().position(|b| b.id == bank_id)?;
+    // Placed as in the session, which the project is built from.
+    let session = state.session.as_ref()?;
+    let index = session.banks.iter().position(|b| b.id == bank_id)?;
     let mut project = build_project_from_state(state)?;
     let bank = project.session.banks.swap_remove(index);
     let mut assets: Vec<String> = Vec::new();
@@ -1474,6 +1476,25 @@ mod tests {
             paths(&project).iter().all(String::is_empty),
             "{:?}",
             paths(&project)
+        );
+    }
+
+    #[test]
+    fn a_bank_added_to_the_editor_s_list_is_written_as_its_own_bank_file() {
+        let wav = temp_wav("updatebank.wav", ENGINE_RATE, 480);
+        let project = sample_project(&wav, 480);
+        let loaded =
+            build_session_from_project(&project, ENGINE_RATE, None, clip_builder(ENGINE_RATE));
+        let mut state = state_from_session(&loaded.session, loaded.active_cue);
+        let mut extra = state.banks[1].clone();
+        extra.id = 5;
+        extra.name = "Extra".into();
+        state.update_bank(extra);
+        let file = build_bank_project(&state, 5).unwrap();
+        assert_eq!(file.session.banks[0].name, "Extra");
+        assert_eq!(
+            build_bank_project(&state, 0).unwrap().session.banks[0].name,
+            "Music"
         );
     }
 }

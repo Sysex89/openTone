@@ -1331,6 +1331,15 @@ impl AudioEngineHandle {
             self.after_bridge.remove(&MAIN_VOICE);
         }
         self.active_cue = active;
+        // Cues the step takes away go as deleted ones do: voices on them end, and a change
+        // through or to one is called off.
+        let present: HashSet<(BankId, CueId)> = self
+            .session
+            .banks
+            .values()
+            .flat_map(|b| b.cues.keys().map(move |&cue| (b.id, cue)))
+            .collect();
+        let called_off = self.forget_cues(|key| !present.contains(&key));
         if let Some((bank_id, _)) = active {
             let _ = self.session.load_bank(bank_id);
         }
@@ -1349,7 +1358,7 @@ impl AudioEngineHandle {
         self.join_next_edit = false;
         // The next edit is a step of its own, even in the same frame.
         self.undo_step_open = false;
-        self.publish(reset);
+        self.publish(reset || called_off);
         self.session_updated();
     }
 

@@ -789,7 +789,7 @@ impl AudioEngineHandle {
     /// bridges and states that lead to them, the active cue if it was one, and a change of
     /// cue under way to one. Returns true if the music, still on a cue that exists, was on
     /// its way to one that does not: playback must restart to call the change off.
-    fn forget_cues(&mut self, gone: impl Fn((BankId, CueId)) -> bool) -> bool {
+    pub(super) fn forget_cues(&mut self, gone: impl Fn((BankId, CueId)) -> bool) -> bool {
         for cue in self
             .session
             .banks

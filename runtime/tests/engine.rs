@@ -3596,6 +3596,95 @@ fn a_bed_whose_cue_is_deleted_ends_once() {
 }
 
 #[test]
+fn a_bed_on_a_cue_undone_away_ends() {
+    let mut rig = two_cue_rig(0);
+    let cue = add_cue(&mut rig, "Bed", dc_clip(1, 4000, 0.25), 4000);
+    rig.send(EngineMessage::Play);
+    rig.block();
+    let bed = rig.handle.play_alongside(0, cue);
+    rig.block();
+    rig.events.clear();
+    while rig
+        .handle
+        .session()
+        .get_bank(0)
+        .unwrap()
+        .get_cue(cue)
+        .is_some()
+    {
+        rig.send(EngineMessage::Undo);
+    }
+    for _ in 0..4 {
+        rig.block();
+    }
+    assert_eq!(ended_voices(&rig), [bed]);
+    let voices = rig.handle.live_snapshot().voices;
+    assert!(voices.iter().all(|v| v.voice != bed), "no longer listed");
+}
+
+#[test]
+fn a_change_through_a_bridge_redone_away_is_called_off() {
+    let mut rig = two_cue_rig(0);
+    let then = add_cue(&mut rig, "Then", dc_clip(1, 1000, 0.125), 1000);
+    let bridge = add_cue(&mut rig, "Bridge", dc_clip(1, 1000, 0.25), 1000);
+    marker(&mut rig, 0, "exit", 2000);
+    rig.send(EngineMessage::AddCueRule {
+        bank_id: 0,
+        cue_id: 0,
+        to: (0, then),
+    });
+    rig.send(EngineMessage::SetCueRule {
+        bank_id: 0,
+        cue_id: 0,
+        index: 0,
+        rule: runtime::CueRule {
+            to: (0, then),
+            leave: Some(runtime::Leave {
+                exit: runtime::ExitAt::NextMarker { named: None },
+                fade_out_ms: Some(0),
+                ..Default::default()
+            }),
+            enter: None,
+            bridge: Some((0, bridge)),
+        },
+    });
+    // Deleted (a step of its own) and brought back, so that redoing takes it away while the
+    // music heads for it.
+    rig.block();
+    rig.send(EngineMessage::DeleteCue {
+        bank_id: 0,
+        cue_id: bridge,
+    });
+    rig.send(EngineMessage::Undo);
+    rig.block();
+    rig.send(EngineMessage::Play);
+    rig.block();
+    rig.handle.transition_to(0, then);
+    rig.block();
+    rig.send(EngineMessage::Redo);
+    assert!(
+        rig.handle
+            .session()
+            .get_bank(0)
+            .unwrap()
+            .get_cue(bridge)
+            .is_none()
+    );
+    rig.events.clear();
+    play_frames(&mut rig, 4000);
+    let changed = events_of(&rig, |e| match e {
+        UIEvent::CueChanged { cue_id, .. } => Some(*cue_id),
+        _ => None,
+    });
+    assert_eq!(
+        changed,
+        [] as [u64; 0],
+        "called off, as deleting the cue calls it off"
+    );
+    assert_eq!(rig.handle.active_cue(), Some((0, 0)));
+}
+
+#[test]
 fn a_bed_started_just_as_its_cue_is_deleted_is_not_listed_again() {
     let mut rig = two_cue_rig(0);
     rig.send(EngineMessage::Play);

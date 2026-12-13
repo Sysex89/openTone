@@ -9,8 +9,6 @@ when it is fixed; add new ones as they are found.
 
 ### Low
 
-- **step_history (Undo/Redo) doesn't stop non-main voices on removed cues or cancel main
-  bridge transitions when the bridge cue is undone — runtime/src/handle.rs:1295-1315.**
 - **DefineParameter default changes/removals for unset parameters don't update playing
   beds/stingers or paused main voice gains — runtime/src/handle/edit.rs:385-406,
   runtime/src/engine.rs:651-656.**

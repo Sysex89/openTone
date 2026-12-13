@@ -7,11 +7,6 @@ when it is fixed; add new ones as they are found.
 
 ### Medium
 
-- **Embedded AudioEditor regressions: theme reset to None never clears override; ? shortcut
-  doesn't work**
-  - daw_ui/src/embed.rs:189-213, daw_ui/src/app.rs:159-167
-  - AudioEditor::tick never calls theme::clear(ctx) when config.theme transitions Some ->
-    None, and Key::Questionmark is only handled in draw_ui_with, not handle_shortcuts_with.
 - **Runtime engine & handle state/audio bugs:**
   - Frozen effect tails on silent layers (runtime/src/graph.rs:753-802): Skipping
     effect.process on muted/zero-gain layers freezes reverb/delay buffers and bursts stale

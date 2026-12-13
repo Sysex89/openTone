@@ -58,6 +58,10 @@ impl Default for EmbedConfig {
 pub struct AudioEditor {
     state: DawState,
     config: EmbedConfig,
+    /// Whether [`Self::tick`] installed `config.theme` on the context, so that it takes the
+    /// theme away again once the host sets `theme` back to `None` (and leaves alone one the
+    /// host installed itself).
+    theme_installed: bool,
 }
 
 impl AudioEditor {
@@ -72,6 +76,7 @@ impl AudioEditor {
         Self {
             state: DawState::new(sample_rate),
             config,
+            theme_installed: false,
         }
     }
 
@@ -185,10 +190,14 @@ impl AudioEditor {
     // ---------- Per-frame egui hooks ----------
 
     /// Drain engine events, advance waveform overviews, refresh playback activity, and apply
-    /// [`EmbedConfig::theme`] if configured. Call once per frame before drawing panes.
+    /// [`EmbedConfig::theme`] if configured (or take it away once it is set back to
+    /// `None`). Call once per frame before drawing panes.
     pub fn tick(&mut self, engine: &mut AudioEngineHandle, ctx: &egui::Context) {
         if let Some(t) = &self.config.theme {
             theme::set(ctx, t.clone());
+            self.theme_installed = true;
+        } else if std::mem::take(&mut self.theme_installed) {
+            theme::clear(ctx);
         }
         app::tick(&mut self.state, engine, ctx);
     }
@@ -201,6 +210,7 @@ impl AudioEditor {
         dialogs: &dyn FileDialogs,
         ctx: &egui::Context,
     ) {
+        app::toggle_shortcut_sheet(&mut self.state, ctx);
         if self.state.unsaved_prompt.is_none() && !self.state.shortcuts_open {
             app::handle_shortcuts_with(
                 &mut self.state,

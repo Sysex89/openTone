@@ -156,12 +156,7 @@ pub fn draw_ui_with(
     update_window_title(state, engine_handle, ctx);
     // While "save changes?" is open, keys belong to it; while the shortcut list is, only `?`
     // and Escape (to close it) do anything.
-    if state.unsaved_prompt.is_none()
-        && !text_field_focused(ctx)
-        && take_key_press(ctx, egui::Modifiers::NONE, egui::Key::Questionmark)
-    {
-        state.shortcuts_open = !state.shortcuts_open;
-    }
+    toggle_shortcut_sheet(state, ctx);
     if state.unsaved_prompt.is_none() && !state.shortcuts_open {
         handle_shortcuts(state, engine_handle, dialogs, ctx);
     }
@@ -372,6 +367,17 @@ fn take_clipboard_events(ctx: &egui::Context) -> (bool, bool, bool) {
 /// Whether the widget with keyboard focus is a text field (including a number field being
 /// typed into). `Context::wants_keyboard_input` is true for any focused widget, so a button
 /// reached with Tab would otherwise switch every shortcut off.
+/// `?` shows the shortcut sheet, or hides it (not while "save changes?" is open, nor while a
+/// text field has the keyboard).
+pub(crate) fn toggle_shortcut_sheet(state: &mut DawState, ctx: &egui::Context) {
+    if state.unsaved_prompt.is_none()
+        && !text_field_focused(ctx)
+        && take_key_press(ctx, egui::Modifiers::NONE, egui::Key::Questionmark)
+    {
+        state.shortcuts_open = !state.shortcuts_open;
+    }
+}
+
 fn text_field_focused(ctx: &egui::Context) -> bool {
     ctx.memory(|m| m.focused())
         .is_some_and(|id| egui::text_edit::TextEditState::load(ctx, id).is_some())

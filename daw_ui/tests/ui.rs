@@ -4384,6 +4384,56 @@ fn embedded_options_hide_standalone_controls_and_yield_save_shortcut() {
 }
 
 #[test]
+fn an_embedded_editor_lets_go_of_its_theme_and_shows_its_shortcuts_on_question_mark() {
+    use daw_ui::ui::theme::{self, Theme};
+    struct Host {
+        editor: daw_ui::AudioEditor,
+        engine: AudioEngineHandle,
+        _audio: runtime::AudioEngine,
+    }
+    let (engine, audio) = create_engine(SR, 2);
+    let editor = daw_ui::AudioEditor::with_config(
+        SR,
+        daw_ui::EmbedConfig {
+            theme: Some(Theme::windows95()),
+            ..Default::default()
+        },
+    );
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1200.0, 800.0))
+        .build_ui_state(
+            |ui, host: &mut Host| {
+                let ctx = ui.ctx().clone();
+                host.editor.tick(&mut host.engine, &ctx);
+                host.editor
+                    .handle_shortcuts(&mut host.engine, &NoDialogs, &ctx);
+                egui::CentralPanel::default().show(ui, |ui| {
+                    host.editor.show_timeline(&mut host.engine, ui);
+                });
+                host.editor
+                    .show_overlays(&mut host.engine, &NoDialogs, &ctx);
+            },
+            Host {
+                editor,
+                engine,
+                _audio: audio,
+            },
+        );
+    harness.run_steps(2);
+    assert_eq!(theme::of(&harness.ctx), Theme::windows95());
+
+    harness.state_mut().editor.config_mut().theme = None;
+    harness.run_steps(2);
+    let from_host = Theme::from_visuals(&harness.ctx.global_style().visuals);
+    assert_eq!(theme::of(&harness.ctx), from_host, "the host's look again");
+
+    harness.key_press_modifiers(Modifiers::SHIFT, Key::Questionmark);
+    harness.run_steps(3);
+    assert!(harness.state().editor.state().shortcuts_open);
+    harness.get_by_label("Set its gain");
+}
+
+#[test]
 fn custom_context_theme_controls_timeline_painting() {
     let mut custom = daw_ui::ui::theme::Theme::windows95();
     custom.timeline_bg = egui::Color32::from_rgb(12, 34, 56);

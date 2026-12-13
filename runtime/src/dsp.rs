@@ -135,9 +135,7 @@ impl Biquad {
         }
         // Keep denormals away once the signal has died.
         for z in self.z.iter_mut().flatten() {
-            if z.abs() < 1e-20 {
-                *z = 0.0;
-            }
+            *z = flush(*z);
         }
     }
 
@@ -145,6 +143,13 @@ impl Biquad {
     pub(crate) fn clear(&mut self) {
         self.z = [[0.0; 2]; 2];
     }
+}
+
+/// `x`, or 0 once it is far below hearing (-400 dB). What a feedback loop keeps dies away
+/// towards 0 through subnormal numbers, which some processors work with many times slower
+/// than others: enough, in every sample of an effect's tail, to break up the sound.
+fn flush(x: f32) -> f32 {
+    if x.abs() < 1e-20 { 0.0 } else { x }
 }
 
 /// Longest delay a delay effect holds, in seconds.
@@ -184,7 +189,7 @@ impl DelayLine {
             let read = (self.at + len - delay) % len;
             for ch in 0..2 {
                 let wet = self.buffer[read * 2 + ch];
-                self.buffer[self.at * 2 + ch] = frame[ch] + wet * feedback;
+                self.buffer[self.at * 2 + ch] = flush(frame[ch] + wet * feedback);
                 frame[ch] = frame[ch] * (1.0 - mix) + wet * mix;
             }
             self.at = (self.at + 1) % len;
@@ -202,8 +207,8 @@ struct Comb {
 impl Comb {
     fn process(&mut self, x: f32, feedback: f32, damp: f32) -> f32 {
         let y = self.buffer[self.at];
-        self.store = y * (1.0 - damp) + self.store * damp;
-        self.buffer[self.at] = x + self.store * feedback;
+        self.store = flush(y * (1.0 - damp) + self.store * damp);
+        self.buffer[self.at] = flush(x + self.store * feedback);
         self.at = (self.at + 1) % self.buffer.len();
         y
     }
@@ -219,7 +224,7 @@ impl Allpass {
     fn process(&mut self, x: f32) -> f32 {
         let delayed = self.buffer[self.at];
         let y = delayed - x;
-        self.buffer[self.at] = x + delayed * 0.5;
+        self.buffer[self.at] = flush(x + delayed * 0.5);
         self.at = (self.at + 1) % self.buffer.len();
         y
     }
@@ -362,5 +367,53 @@ mod tests {
         assert!((high + 6.0).abs() < 0.5, "high shelf {high}");
         let peak = db(level(Coeffs::peaking(48_000, 1000.0, 1.0, 9.0), 1000.0));
         assert!((peak - 9.0).abs() < 0.3, "peak {peak}");
+    }
+
+    /// Feed `process` an impulse, then silence a block at a time, and return whether
+    /// `state` held a subnormal number (slow to work with, on some processors) after any
+    /// block.
+    fn holds_subnormals(
+        blocks: usize,
+        mut process: impl FnMut(&mut [f32]),
+        state: impl Fn() -> Vec<f32>,
+    ) -> bool {
+        let mut block = vec![0.0f32; 1024];
+        block[0] = 1.0;
+        block[1] = 1.0;
+        (0..blocks).any(|_| {
+            process(&mut block);
+            block.fill(0.0);
+            state().iter().any(|x| x.is_subnormal())
+        })
+    }
+
+    #[test]
+    fn a_dying_echo_does_not_pass_through_subnormal_numbers() {
+        let line = std::cell::RefCell::new(DelayLine::new(48_000));
+        let found = holds_subnormals(
+            40,
+            |block| line.borrow_mut().process(block, 1, 0.95, 1.0),
+            || line.borrow().buffer.to_vec(),
+        );
+        assert!(!found);
+    }
+
+    #[test]
+    fn a_dying_reverb_does_not_pass_through_subnormal_numbers() {
+        let reverb = std::cell::RefCell::new(Reverb::new(48_000));
+        let found = holds_subnormals(
+            500,
+            |block| reverb.borrow_mut().process(block, 0.0, 0.0, 1.0),
+            || {
+                let reverb = reverb.borrow();
+                let combs = reverb.combs.iter().flatten();
+                let allpasses = reverb.allpasses.iter().flatten();
+                combs
+                    .flat_map(|c| c.buffer.iter().copied().chain([c.store]))
+                    .chain(allpasses.flat_map(|a| a.buffer.iter().copied()))
+                    .collect()
+            },
+        );
+        assert!(!found);
     }
 }

@@ -9,7 +9,6 @@ when it is fixed; add new ones as they are found.
 
 ### Low
 
-- **Missing denormal flushing in DelayLine and Reverb — runtime/src/dsp.rs:179-226.**
 - **paused_below not updated on repeated Pause or cleared on restart() —
   runtime/src/handle.rs:829-833, runtime/src/handle.rs:1819-1860.**
 - **step_history (Undo/Redo) doesn't stop non-main voices on removed cues or cancel main

@@ -116,7 +116,8 @@ pub fn start_project_load_from_model(
         })?;
     state.status_message = Some(format!("Loading {label}..."));
     state.pending_project = Some(PendingProjectLoad {
-        path: PathBuf::from(label),
+        label,
+        file: None,
         result: rx,
         import_banks: false,
     });
@@ -346,7 +347,8 @@ pub fn start_project_load(
         })?;
     state.status_message = Some(format!("Loading {}...", path.display()));
     state.pending_project = Some(PendingProjectLoad {
-        path,
+        label: path.display().to_string(),
+        file: Some(path),
         result: rx,
         import_banks,
     });
@@ -363,15 +365,17 @@ pub fn finish_project_load(state: &mut DawState, engine_handle: &mut runtime::Au
         Ok(done) => done,
         Err(std::sync::mpsc::TryRecvError::Empty) => return,
         Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-            state.status_message = Some(format!(
-                "Load failed: {} could not be read",
-                pending.path.display()
-            ));
+            state.status_message =
+                Some(format!("Load failed: {} could not be read", pending.label));
             state.pending_project = None;
             return;
         }
     };
-    let (path, import_banks) = (pending.path.clone(), pending.import_banks);
+    let (label, file, import_banks) = (
+        pending.label.clone(),
+        pending.file.clone(),
+        pending.import_banks,
+    );
     state.pending_project = None;
     for w in &done.loaded.warnings {
         eprintln!("Load warning: {w}");
@@ -385,14 +389,13 @@ pub fn finish_project_load(state: &mut DawState, engine_handle: &mut runtime::Au
     };
     if import_banks {
         let count = import_loaded_banks(state, engine_handle, done);
-        state.status_message = Some(format!(
-            "Imported {count} bank(s) from {}{problems}",
-            path.display()
-        ));
+        state.status_message = Some(format!("Imported {count} bank(s) from {label}{problems}"));
     } else {
         switch_to_loaded(state, engine_handle, done);
-        state.status_message = Some(format!("Loaded {}{problems}", path.display()));
-        remember_project(state, &path);
+        state.status_message = Some(format!("Loaded {label}{problems}"));
+        if let Some(file) = file {
+            remember_project(state, &file);
+        }
     }
 }
 

@@ -114,7 +114,11 @@ pub enum GuardedAction {
 /// A project being loaded on a background thread; decoding its audio can take a while.
 #[derive(Debug)]
 pub struct PendingProjectLoad {
-    pub path: std::path::PathBuf,
+    /// What the status bar calls it: its file's path, or the label a host gave it.
+    pub label: String,
+    /// Its file, kept among the recent projects once it has loaded; `None` for a project a
+    /// host handed over.
+    pub file: Option<std::path::PathBuf>,
     pub result: std::sync::mpsc::Receiver<crate::project_util::ProjectLoad>,
     /// True for a bank file being imported into the current session, false for a project
     /// replacing it.

@@ -1631,9 +1631,13 @@ fn in_memory_project_round_trips_with_relative_asset_root_and_mark_saved() {
     );
     assert_eq!(ed.element(1).clips[0].asset_id, wav.to_string_lossy());
 
-    // Background in-memory load also completes via wait_for_load.
+    // Background in-memory load also completes via wait_for_load. It has no file, so it
+    // is no recent project.
     project::new_project(&mut ed.state, &mut ed.engine);
     ed.sync();
+    ed.state.recent = Some(daw_core::recent::RecentProjects::load(
+        dir.join("recent.json"),
+    ));
     project::start_project_load_from_model(
         &mut ed.state,
         &ed.engine,
@@ -1644,6 +1648,10 @@ fn in_memory_project_round_trips_with_relative_asset_root_and_mark_saved() {
     .unwrap();
     ed.wait_for_load();
     assert_eq!(ed.element(1).clips[0].asset_id, wav.to_string_lossy());
+    assert_eq!(
+        ed.state.recent.as_ref().unwrap().projects(),
+        &[] as &[std::path::PathBuf]
+    );
 
     // Direct runtime export writes .otex + diagnostics without a file dialog.
     let export_path = dir.join("build.otex");

@@ -7,11 +7,6 @@ when it is fixed; add new ones as they are found.
 
 ### Medium
 
-- **start_project_load_from_model pollutes RecentProjects (recent.json) with a UI display
-  label**
-  - daw_core/src/handlers/project.rs:118-122, daw_core/src/handlers/project.rs:389-392
-  - Passes PathBuf::from(label) as PendingProjectLoad::path, which finish_project_load
-    passes to remember_project and saves into recent.json as <cwd>/<label>.
 - **Undoing commands::relink loses the original asset from imported_assets and leaves
   is_modified stuck true**
   - daw_core/src/handlers/commands.rs:721-735

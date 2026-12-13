@@ -102,7 +102,8 @@ pub fn pixels_to_samples(pixels: f32, zoom: f32, sample_rate: u32) -> i64 {
     (pixels * (sample_rate as f32 / zoom)) as i64
 }
 
-/// Find which element (if any) a timeline position falls within
+/// Find which element (if any) a timeline position falls within: from its start up to, not
+/// including, its end.
 pub fn find_element_at_position(
     timeline_position_samples: u64,
     track: &runtime::LayerInfo,
@@ -123,7 +124,8 @@ pub fn find_element_at_position(
             element_start + element.duration_samples
         };
 
-        if timeline_position_samples >= element_start && timeline_position_samples <= element_end {
+        // Half-open: an element's end is where the next one may start.
+        if timeline_position_samples >= element_start && timeline_position_samples < element_end {
             return Some(element.id);
         }
     }

@@ -7,11 +7,6 @@ when it is fixed; add new ones as they are found.
 
 ### High
 
-- **Inclusive <= in find_element_at_position steals clips into adjacent neighbor elements**
-  - daw_core/src/utils/coordinates.rs:126, daw_core/src/handlers/drag_drop.rs:561-574
-  - With adjacent elements A [0, 48000] and B [48000, 96000], dragging a clip in B to B's
-    left edge (t = 48000) matches A (48000 <= 48000) and ejects the clip into A at offset
-    48000.
 - **Stale state.session after synchronous load_project_from_model / new_project, async
   finish_project_load, and same-frame save_project**
   - daw_core/src/handlers/project.rs:69-89, daw_core/src/handlers/project.rs:224-260,

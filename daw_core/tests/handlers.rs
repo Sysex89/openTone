@@ -175,6 +175,21 @@ fn a_clip_dropped_inside_its_element_moves_there() {
 }
 
 #[test]
+fn a_clip_dropped_at_its_element_s_start_stays_out_of_the_one_ending_there() {
+    let mut ed = editor();
+    // The Crossfade element (1 s to 2 s) starts where the Conditional one ends.
+    ed.send(EngineMessage::AddClip {
+        bank_id: 0,
+        cue_id: 0,
+        element_id: 1,
+        clip: clip("pad.wav"),
+    });
+    ed.drop_clip(2, 1.0);
+    assert_eq!(ed.layout(1), (S, S, vec![(2, 0)]));
+    assert_eq!(ed.layout(0).2.len(), 2, "the Conditional's own two clips");
+}
+
+#[test]
 fn a_clip_pulled_a_little_past_the_edge_stops_there() {
     let mut ed = editor();
     ed.send(move_element(1, 3 * S, S));

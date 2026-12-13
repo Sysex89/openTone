@@ -7,10 +7,6 @@ when it is fixed; add new ones as they are found.
 
 ### Medium
 
-- **delete_selection and delete_track don't cancel active drags on deleted items**
-  - daw_core/src/handlers/commands.rs:253-306, daw_core/src/handlers/commands.rs:359-369
-  - Leaves mark_drag, clip_edit, gain_drag, and (for delete_track) element/clip drags active
-    after deletion.
 - **Loop handle interaction misses x-bounds/occlusion checks and conflicts with ruler
   playhead scrubbing**
   - daw_ui/src/ui/timeline.rs:226-238, daw_ui/src/ui/timeline.rs:1286-1315

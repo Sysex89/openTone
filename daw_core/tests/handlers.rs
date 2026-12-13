@@ -369,6 +369,31 @@ fn elements_dragged_together_undo_together() {
 
 // ---------- Delete, duplicate, quantize ----------
 
+#[test]
+fn deleting_what_a_drag_holds_ends_the_drag() {
+    let mut ed = editor();
+    let clip_id = ed.element(0).clips[0].id;
+    // Alt-dragging a clip's gain, then Delete.
+    ed.state.selection.selected_clip_id = Some(clip_id);
+    ed.state.interaction.gain_drag = Some(daw_core::state::GainDragState {
+        clip_id,
+        start_db: 0.0,
+        db: -6.0,
+        sent_db: None,
+    });
+    commands::delete_selection(&mut ed.state, &mut ed.engine);
+    assert!(ed.state.interaction.is_idle(), "clip deleted");
+
+    // Dragging an element, then its track deleted.
+    ed.state.interaction.dragging_element = Some(ElementDragState {
+        element_id: 1,
+        offset: vec2(0.0, 2.0),
+        original_layer_id: 0,
+    });
+    commands::delete_track(&mut ed.state, &mut ed.engine, 0);
+    assert!(ed.state.interaction.is_idle(), "track deleted");
+}
+
 fn select_both(ed: &mut Editor) {
     use daw_core::handlers::selection::SelectionHandler;
     SelectionHandler::select_element_with_modifiers(&mut ed.state, 0, false);

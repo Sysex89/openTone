@@ -252,10 +252,12 @@ pub fn paste(
 }
 
 /// Delete the selected clip, or else the selected elements. The deletions are sent in one
-/// frame, so they undo as one step.
+/// frame, so they undo as one step. A drag or menu open ends with them, as it would hold on
+/// to what is deleted.
 pub fn delete_selection(state: &mut DawState, engine: &mut AudioEngineHandle) {
     if let (Some(bank_id), Some(cue_id)) = (state.current_bank_id, state.current_cue_id) {
         if let Some(marker_id) = state.selection.selected_marker_id.take() {
+            state.cancel_interactions();
             engine.send(EngineMessage::DeleteMarker {
                 bank_id,
                 cue_id,
@@ -264,6 +266,7 @@ pub fn delete_selection(state: &mut DawState, engine: &mut AudioEngineHandle) {
             return;
         }
         if let Some(jump_id) = state.selection.selected_jump_id.take() {
+            state.cancel_interactions();
             engine.send(EngineMessage::DeleteJump {
                 bank_id,
                 cue_id,
@@ -272,6 +275,7 @@ pub fn delete_selection(state: &mut DawState, engine: &mut AudioEngineHandle) {
             return;
         }
         if let Some(tempo_id) = state.selection.selected_tempo_id.take() {
+            state.cancel_interactions();
             engine.send(EngineMessage::DeleteTempoMarker {
                 bank_id,
                 cue_id,
@@ -285,7 +289,7 @@ pub fn delete_selection(state: &mut DawState, engine: &mut AudioEngineHandle) {
     {
         engine.send(EngineMessage::DeleteClip(clip_id));
         state.selection.selected_clip_id = None;
-        state.interaction.dragging_clip = None;
+        state.cancel_interactions();
         return;
     }
     let (Some(bank_id), Some(cue_id)) = (state.current_bank_id, state.current_cue_id) else {
@@ -304,8 +308,7 @@ pub fn delete_selection(state: &mut DawState, engine: &mut AudioEngineHandle) {
     }
     state.selection.selected_element_id = None;
     state.selection.selected_element_ids.clear();
-    state.interaction.dragging_element = None;
-    state.interaction.resizing_element = None;
+    state.cancel_interactions();
 }
 
 /// Copy each selected element, clips included, into its own layer (one undo step). The
@@ -358,12 +361,14 @@ pub fn move_track(
     }
 }
 
-/// Delete a track of the current cue with its elements, dropping any selection inside it.
+/// Delete a track of the current cue with its elements, dropping any selection inside it
+/// and ending any drag (which may hold one of its elements).
 pub fn delete_track(state: &mut DawState, engine: &mut AudioEngineHandle, layer_id: u64) {
     let (Some(bank_id), Some(cue_id)) = (state.current_bank_id, state.current_cue_id) else {
         return;
     };
     forget_selection_in(state, layer_id);
+    state.cancel_interactions();
     engine.send(EngineMessage::DeleteLayer {
         bank_id,
         cue_id,

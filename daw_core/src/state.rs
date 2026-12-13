@@ -476,6 +476,8 @@ impl DawState {
         self.current_bank_id = None;
         self.current_cue_id = None;
         self.playhead_position = 0;
+        // The timeline from its start, not where the last session's was scrolled to.
+        self.viewport.view_offset_samples = 0;
         self.pending_drops.clear();
         self.pending_project = None;
         self.clear_selection();

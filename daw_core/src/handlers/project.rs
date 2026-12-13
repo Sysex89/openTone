@@ -448,7 +448,6 @@ fn switch_to_loaded(
     if let Some(ui) = &project.ui_state {
         restore_view(state, ui, project.session.sample_rate);
     }
-    state.viewport.view_offset_samples = 0;
     engine.replace_session(loaded.session, loaded.active_cue);
     for (name, value) in project
         .ui_state

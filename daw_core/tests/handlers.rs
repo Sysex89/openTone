@@ -1906,3 +1906,11 @@ fn a_marker_added_after_another_edit_in_the_same_frame_is_the_one_selected() {
     let new = cue.markers.iter().find(|m| m.position == 2 * S).unwrap().id;
     assert_eq!(ed.state.selection.selected_marker_id, Some(new));
 }
+
+#[test]
+fn a_new_project_opens_at_its_start() {
+    let mut ed = editor();
+    ed.state.viewport.view_offset_samples = 90 * S as i64;
+    daw_core::handlers::project::new_project(&mut ed.state, &mut ed.engine);
+    assert_eq!(ed.state.viewport.view_offset_samples, 0);
+}

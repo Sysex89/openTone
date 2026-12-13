@@ -9,8 +9,6 @@ when it is fixed; add new ones as they are found.
 
 ### Low
 
-- **new_project does not reset viewport.view_offset_samples —
-  daw_core/src/handlers/project.rs:128-139.**
 - **Path rebasing/resolution edge cases — daw_core/src/project_util.rs:655-708:
   rebase_project_paths_relative fails if asset_root is relative while paths are absolute;
   resolve_project_paths turns empty  asset paths into root.**

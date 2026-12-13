@@ -30,7 +30,13 @@ use crate::{
 /// Most graphs and preview sounds that may be queued for, held by, or waiting to come back
 /// from the audio thread at once. The garbage queue holds this many, so the audio thread can
 /// always return one without freeing it itself.
-pub(crate) const MAX_IN_FLIGHT: usize = 48;
+///
+/// It covers the most the audio thread can hold on to (a voice's graph, and its waiting
+/// change of cue's graph and the rest, in each slot; a waiting stinger's graph and the
+/// rest; the preview; a graph held while the music fades) with room for one more command
+/// of the largest kind. That command replaces something held, which comes back, so the
+/// queue of commands, which keeps their order, never stops for good behind one.
+pub(crate) const MAX_IN_FLIGHT: usize = crate::engine::MAX_VOICES * 3 + 2 + 1 + 1 + 2;
 
 /// Most edits that can be undone.
 const MAX_UNDO_STEPS: usize = 100;

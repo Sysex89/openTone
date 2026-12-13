@@ -4404,6 +4404,42 @@ fn a_bed_whose_bridge_ended_unheard_stays_ended() {
     assert!(after.is_empty(), "{after:?}");
 }
 
+/// With every voice slot taken and each voice waiting to change cue, paused, the audio
+/// thread holds as much as it ever can; a stinger asked for then must not hold up the
+/// commands behind it.
+#[test]
+fn a_full_engine_paused_still_takes_play() {
+    let mut rig = two_cue_rig(0);
+    // Far off, so every change waits.
+    marker(&mut rig, 0, "exit", 9 * SR as u64);
+    transition(
+        &mut rig,
+        0,
+        runtime::ExitAt::NextMarker { named: None },
+        runtime::EnterAt::Start,
+    );
+    rig.send(EngineMessage::Play);
+    rig.block();
+    let beds: Vec<_> = (1..runtime::engine::MAX_VOICES)
+        .map(|_| rig.handle.play_alongside(0, 0))
+        .collect();
+    rig.block();
+    rig.handle.transition_to(0, 1);
+    for &bed in &beds {
+        rig.handle.transition_voice(bed, 0, 1);
+    }
+    rig.block();
+    rig.send(EngineMessage::Pause);
+    rig.block();
+    rig.handle.play_stinger(0, 1);
+    rig.send(EngineMessage::Play);
+    for _ in 0..10 {
+        rig.block();
+    }
+    let out = left(&rig.block());
+    assert!(out[0] > 0.0, "playing again");
+}
+
 #[test]
 fn bridge_transition_keeps_rule_enter_and_caller_entry_for_destination() {
     let mut rig = two_cue_rig(0);

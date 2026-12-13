@@ -7,12 +7,6 @@ when it is fixed; add new ones as they are found.
 
 ### High
 
-- **Outbox head-of-line deadlock when in_flight == MAX_IN_FLIGHT**
-  - runtime/src/handle.rs:33, runtime/src/handle.rs:2696-2725
-  - MAX_IN_FLIGHT is 48, but MAX_VOICES = 16 voices + 16 pending transitions + preview +
-    stinger can reach 51. If in_flight hits 48 while paused and a comes_back > 0 command
-    sits at the front of outbox, flush() breaks before sending subsequent
-    Play/Stop/StopVoice commands, permanently deadlocking engine control.
 - **Format 1.10 exit/entry settings silently lost on file_format load → save round-trip (or
   partial leave/enter edit)**
   - file_format/src/project/model.rs:148-198, file_format/src/project/load.rs:16-60

@@ -1120,6 +1120,30 @@ fn paused_music_resumes_at_a_new_default_of_a_parameter_not_set() {
 }
 
 #[test]
+fn a_fade_too_long_to_count_in_frames_is_the_longest_there_is() {
+    // 89 478 486 ms at 48 kHz is 2^32 + 32 frames.
+    let mut rig = dc_rig(89_478_486);
+    rig.send(EngineMessage::Play);
+    rig.block();
+    rig.send(EngineMessage::Stop);
+    rig.block();
+    assert!(
+        peak(&rig.block()) > 0.49,
+        "still fading, not over in 32 frames"
+    );
+}
+
+#[test]
+fn a_cue_that_is_not_there_is_not_selected() {
+    let mut rig = two_cue_rig(0);
+    rig.send(EngineMessage::SelectCue {
+        bank_id: 0,
+        cue_id: 99,
+    });
+    assert_eq!(rig.handle.active_cue(), Some((0, 0)));
+}
+
+#[test]
 fn parameters_glide_at_their_speeds() {
     let mut rig = conditional_rig(serde_json::json!({
         "default_clip": 0,

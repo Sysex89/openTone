@@ -900,7 +900,9 @@ impl AudioEngine {
     /// Take on the session's output settings.
     fn set_output(&mut self, master_volume: f32, fade_ms: u32, duck: crate::session::Ducking) {
         self.master_target = master_volume.max(0.0);
-        self.fade_frames = (fade_ms as u64 * self.sample_rate as u64 / 1000) as u32;
+        // Longer than can be counted (a day, at 48 kHz) is the longest that can.
+        let frames = fade_ms as u64 * self.sample_rate as u64 / 1000;
+        self.fade_frames = u32::try_from(frames).unwrap_or(u32::MAX);
         let rate = self.sample_rate as u64;
         let frames = |ms: u32| (ms as u64 * rate / 1000).max(1) as f32;
         let depth_db = if duck.depth_db.is_nan() {

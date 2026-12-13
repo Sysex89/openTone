@@ -731,9 +731,14 @@ impl AudioEngineHandle {
         );
     }
 
-    /// Make a cue the active one, loading its bank if needed. Returns whether it changed.
+    /// Make a cue the active one, loading its bank if needed; not one that is not there.
+    /// Returns whether it changed.
     fn select_cue(&mut self, bank_id: BankId, cue_id: CueId) -> bool {
-        if self.active_cue == Some((bank_id, cue_id)) {
+        let exists = self
+            .session
+            .get_bank(bank_id)
+            .is_some_and(|b| b.get_cue(cue_id).is_some());
+        if !exists || self.active_cue == Some((bank_id, cue_id)) {
             return false;
         }
         self.active_cue = Some((bank_id, cue_id));

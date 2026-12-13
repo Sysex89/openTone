@@ -9,8 +9,6 @@ when it is fixed; add new ones as they are found.
 
 ### Low
 
-- **set_output wraps fade_frames to u32 on large fade_ms, and select_cue accepts nonexistent
-  (BankId, CueId) — runtime/src/engine.rs:891, runtime/src/handle/edit.rs:741-753.**
 - **Silent u64 / u32 / u8 wraparound in rescale, rescale_params, behavior_from_params, and
   rule_from_json — file_format/src/export/build.rs:236-242,
   file_format/src/behavior.rs:129-187, file_format/src/behavior.rs:263-282.**

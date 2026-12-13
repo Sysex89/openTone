@@ -503,20 +503,24 @@ impl CueGraph {
             .iter()
             .zip(self.element_states.iter())
             .filter(|(node, state)| {
-                node.kind == ElementType::Random && node.random.remember && state.has_played
+                node.kind == ElementType::Random
+                    && node.random.remember
+                    && (state.has_played || state.restored)
             })
             .map(|(node, state)| (node.id, state.history))
     }
 
-    /// Carry on a remembering Random element's history from an earlier play.
+    /// Carry on a remembering Random element's history from an earlier play: its first
+    /// pass chooses against it (avoiding the last clips, going on with a shuffle) rather than
+    /// afresh. It has still not played in this play, so its passes count from the first.
     pub(crate) fn restore(&mut self, element: u64, history: RandomHistory) {
         if let Ok(i) = self.element_index.binary_search_by_key(&element, |e| e.0) {
             let i = self.element_index[i].1;
-            if self.elements[i].random.remember {
+            let node = &self.elements[i];
+            if node.kind == ElementType::Random && node.random.remember {
                 let state = &mut self.element_states[i];
                 state.history = history;
-                // Its first pass continues the history rather than starting afresh.
-                state.has_played = true;
+                state.restored = true;
                 state.current_index = history.current_index;
             }
         }
@@ -1152,6 +1156,9 @@ pub(crate) struct ElementState {
     fade: Option<SwitchFade>,
     /// What a Random element has played.
     history: RandomHistory,
+    /// `history` came from an earlier play (see [`CueGraph::restore`]), so it is worth
+    /// remembering even if the element does not play this time.
+    restored: bool,
 }
 
 /// Where the playhead is relative to an element's pass.
@@ -1188,6 +1195,7 @@ impl ElementState {
             chosen: ActiveMix::empty(),
             fade: None,
             history: RandomHistory::default(),
+            restored: false,
         }
     }
 

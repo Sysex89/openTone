@@ -3610,6 +3610,59 @@ fn a_remembering_shuffled_stinger_plays_every_variation_before_any_again() {
     }
 }
 
+/// A cue with one remembering Random element at [1024, 2048) of clips at levels 0.1, 0.2 and
+/// 0.3, never choosing the clip it chose last; played into the element and stopped, so its
+/// history is remembered. Returns the rig and the level it played.
+fn remembered_random() -> (Rig, f32) {
+    let mut rig = Rig::new().with_element(ElementType::Random, 1024, 1024);
+    for level in [0.1, 0.2, 0.3] {
+        rig.add_clip(0, dc_clip(1, 1024, level));
+    }
+    rig.send(EngineMessage::SetElementBehaviorParams {
+        bank_id: 0,
+        cue_id: 0,
+        element_id: 0,
+        params: Some(serde_json::json!({ "remember": true, "avoid_last": 1 })),
+    });
+    rig.send(EngineMessage::Play);
+    rig.render(1024);
+    let level = left(&rig.block())[100];
+    rig.send(EngineMessage::Stop);
+    rig.block();
+    (rig, level)
+}
+
+#[test]
+fn a_remembered_history_carries_on_from_the_next_play_s_first_pass() {
+    let (mut rig, first) = remembered_random();
+    rig.send(EngineMessage::Play);
+    rig.block();
+    assert_eq!(rig.activity(0), (0, 0), "not entered yet");
+    // Landing inside it before its first pass starts that pass, avoiding the last clip.
+    rig.send(EngineMessage::Seek(1200));
+    let level = left(&rig.block())[100];
+    assert!((level - first).abs() > 0.05, "{first} again");
+    assert_eq!(rig.activity(0).0, 1, "the first pass of this play");
+}
+
+#[test]
+fn a_remembered_history_is_not_carried_into_an_element_no_longer_random() {
+    let (mut rig, _) = remembered_random();
+    rig.send(EngineMessage::SetElementTypeInCue {
+        bank_id: 0,
+        cue_id: 0,
+        element_id: 0,
+        element_type: ElementType::Sequential,
+    });
+    rig.send(EngineMessage::Play);
+    rig.render(1024);
+    let level = left(&rig.block())[100];
+    assert!(
+        (level - 0.1).abs() < 1e-6,
+        "starts on its first clip: {level}"
+    );
+}
+
 #[test]
 fn linked_elements_share_their_contents_until_unlinked() {
     let mut rig = Rig::new().with_element(ElementType::Sequential, 0, 1000);

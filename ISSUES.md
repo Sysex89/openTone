@@ -7,15 +7,6 @@ when it is fixed; add new ones as they are found.
 
 ### High
 
-- **CueGraph::restore sets has_played = true prematurely, breaking Random pass counts,
-  avoid_last/shuffle on seek, and non-Random elements**
-  - runtime/src/graph.rs:512-523, runtime/src/graph.rs:1254-1284,
-    runtime/src/graph.rs:1334-1340
-  - After Stop/restart of a cue with a remembering Random element: (a) show() reports pass:
-    1 before entry and pass: 2 on the first pass; (b) seeking inside the element before its
-    first pass hits resumes = true and replays the previous clip despite avoid_last/shuffle;
-    (c) restore omits the kind == ElementType::Random check, corrupting
-    Sequential/RoundRobin elements whose type was changed from Random.
 - **Pickup transitions depend on voice slot index order, losing or prematurely emitting
   handover events**
   - runtime/src/engine.rs:1171-1177, runtime/src/engine.rs:1248-1252,

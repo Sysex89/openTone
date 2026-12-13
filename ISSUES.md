@@ -8,9 +8,6 @@ when it is fixed; add new ones as they are found.
 ### Medium
 
 - **Runtime engine & handle state/audio bugs:**
-  - Frozen effect tails on silent layers (runtime/src/graph.rs:753-802): Skipping
-    effect.process on muted/zero-gain layers freezes reverb/delay buffers and bursts stale
-    tails when unmuted.
   - Global fade_gain clicks beds/stingers (runtime/src/engine.rs:803-808,
     runtime/src/engine.rs:1362-1379): Resuming or switching MAIN_VOICE resets self.fade_gain
     = 0.0 across the whole mix, causing hard dropouts/clicks on playing beds and stingers.

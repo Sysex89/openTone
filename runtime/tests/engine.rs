@@ -4013,6 +4013,36 @@ fn a_delay_echoes_after_its_time() {
 }
 
 #[test]
+fn a_layer_muted_and_brought_back_does_not_play_an_echo_held_meanwhile() {
+    let mut rig = Rig::new().with_element(ElementType::Sequential, 0, SR as u64);
+    let mut impulse = vec![0.0; 100];
+    impulse[0] = 1.0;
+    rig.add_clip(0, Clip::new(audio(vec![impulse]), 0));
+    set_effects(
+        &mut rig,
+        vec![runtime::Effect::new(runtime::EffectKind::Delay {
+            time_ms: 100.0,
+            feedback: 0.5,
+            mix: 0.5,
+        })],
+    );
+    rig.block();
+    rig.send(EngineMessage::Play);
+    // Muted 10 ms in, before the echo (due at 100 ms) comes round: it is cut with the
+    // layer, whose gain glides to nothing within 60 ms. Brought back at 93 ms.
+    play_frames(&mut rig, 480);
+    rig.set_layer_mix(0, 1.0, 0.0, true, false);
+    play_frames(&mut rig, 4000);
+    rig.set_layer_mix(0, 1.0, 0.0, false, false);
+    let after = play_frames(&mut rig, 12_000);
+    let loudest = after.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+    assert!(
+        loudest < 1e-6,
+        "an echo held while muted came out: {loudest}"
+    );
+}
+
+#[test]
 fn a_reverb_tail_outlasts_its_clip_and_an_edit() {
     let mut rig = Rig::new().with_element(ElementType::Sequential, 0, SR as u64);
     rig.add_clip(0, sine_clip(440.0, 2400));

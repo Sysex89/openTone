@@ -145,6 +145,9 @@ struct LayerNode {
     elements: Span,
     /// Its effects, in order.
     effects: Box<[EffectNode]>,
+    /// Whether it was silent (and its effects not run) last segment. Its effects forget
+    /// their tails as it falls silent, so it comes back without a tail held meanwhile.
+    silent: bool,
 }
 
 /// A layer's volume following a parameter.
@@ -397,6 +400,7 @@ impl CueGraph {
                     first,
                     len: elements.len() - first,
                 },
+                silent: false,
             });
         }
         let mut element_index: Vec<(u64, usize)> = elements
@@ -637,6 +641,7 @@ impl CueGraph {
             if let Ok(j) = old.layer_index.binary_search_by_key(&id, |l| l.0) {
                 let j = old.layer_index[j].1;
                 self.layer_gains[i] = old.layer_gains[j];
+                self.layers[i].silent = old.layers[j].silent;
                 // Effects keep ringing through an edit.
                 for (new, was) in self.layers[i]
                     .effects
@@ -757,6 +762,14 @@ impl CueGraph {
             // so behaviors keep their place, but renders nothing.
             let target = layer.target(params);
             let silent = *gain == [0.0; 2] && target == [0.0; 2];
+            if silent && !layer.silent {
+                // Its tails have just been cut by its gain reaching zero; held frozen while
+                // it is silent, they would sound when it comes back.
+                for effect in layer.effects.iter_mut() {
+                    effect.reset(params);
+                }
+            }
+            layer.silent = silent;
             if !silent {
                 bus.fill(0.0);
             }

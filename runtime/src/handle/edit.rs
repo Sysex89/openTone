@@ -4,7 +4,7 @@
 //! functions of that cue; edits that reach further (other banks, loads, undo history, the
 //! transport) are methods of the handle.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use super::{
     AudioEngineHandle, Command, EngineMessage, MAX_CLIP_GAIN_DB, PastedElement, PendingLoad,
@@ -799,7 +799,8 @@ impl AudioEngineHandle {
         }
         // Voices besides the music on a deleted cue, or starting or changing to one, stop:
         // the audio thread would play it on, and the voices list it under a cue gone.
-        let doomed: Vec<crate::VoiceId> = self
+        // (A voice may be listed in both, playing one cue and changing to another.)
+        let doomed: BTreeSet<crate::VoiceId> = self
             .voices
             .iter()
             .chain(self.voice_changes.iter())
@@ -816,6 +817,7 @@ impl AudioEngineHandle {
             self.outbox
                 .push_back(Command::StopVoice { voice, fade, curve });
             self.ui_events.push_back(UIEvent::VoiceEnded { voice });
+            self.ended_early.insert(voice);
         }
         let headed_for_gone = self.pending_cue.is_some_and(&gone)
             || self

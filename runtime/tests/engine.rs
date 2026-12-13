@@ -3392,6 +3392,72 @@ fn a_bridge_plays_between_two_cues_and_a_pair_rule_overrides_the_exit() {
     assert_eq!(rig.handle.active_cue(), Some((0, 1)));
 }
 
+/// The voices reported ended, in order.
+fn ended_voices(rig: &Rig) -> Vec<runtime::VoiceId> {
+    events_of(rig, |e| match e {
+        UIEvent::VoiceEnded { voice } => Some(*voice),
+        _ => None,
+    })
+}
+
+#[test]
+fn a_bed_whose_cue_is_deleted_ends_once() {
+    let mut rig = two_cue_rig(0);
+    rig.send(EngineMessage::Play);
+    rig.block();
+    let bed = rig.handle.play_alongside(0, 1);
+    rig.block();
+    // Set off for cue 0, then its own cue deleted before it gets there.
+    rig.handle.transition_voice(bed, 0, 0);
+    rig.events.clear();
+    rig.send(EngineMessage::DeleteCue {
+        bank_id: 0,
+        cue_id: 1,
+    });
+    for _ in 0..4 {
+        rig.block();
+    }
+    assert_eq!(ended_voices(&rig), [bed]);
+}
+
+#[test]
+fn a_bed_started_just_as_its_cue_is_deleted_is_not_listed_again() {
+    let mut rig = two_cue_rig(0);
+    rig.send(EngineMessage::Play);
+    rig.block();
+    let bed = rig.handle.play_alongside(0, 1);
+    // The audio thread starts it, and has said so, before the handle hears of it.
+    rig.events.extend(rig.handle.poll_events());
+    let mut buf = vec![0.0f32; BLOCK * 2];
+    rig.engine.process_block(&mut buf);
+    rig.send(EngineMessage::DeleteCue {
+        bank_id: 0,
+        cue_id: 1,
+    });
+    rig.events.extend(rig.handle.poll_events());
+    assert!(
+        !rig.handle.voices().contains_key(&bed),
+        "listed under a cue gone: {:?}",
+        rig.handle.voices()
+    );
+    for _ in 0..4 {
+        rig.block();
+    }
+    assert_eq!(ended_voices(&rig), [bed]);
+    let started_late = rig
+        .events
+        .iter()
+        .rev()
+        .take_while(|e| !matches!(e, UIEvent::VoiceEnded { voice } if *voice == bed));
+    assert_eq!(
+        started_late
+            .filter(|e| matches!(e, UIEvent::VoiceStarted { voice, .. } if *voice == bed))
+            .count(),
+        0,
+        "no start reported after its end"
+    );
+}
+
 #[test]
 fn stopping_ends_every_voice() {
     let mut rig = two_cue_rig(0);

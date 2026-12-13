@@ -8,9 +8,6 @@ when it is fixed; add new ones as they are found.
 ### Medium
 
 - **Runtime engine & handle state/audio bugs:**
-  - forget_cues duplicate VoiceEnded & cue resurrection (runtime/src/handle/edit.rs:807-824,
-    runtime/src/handle.rs:1643-1678): Emits duplicate/triple VoiceEnded and can re-insert a
-    deleted cue if VoiceStarted was already queued.
   - publish() reorders SetGraph ahead of stale SetParam across session replacement
     (runtime/src/handle.rs:1936-1955, runtime/src/engine.rs:150-160).
   - restart() skips Command::Stop when self.voices is empty

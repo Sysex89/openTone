@@ -715,6 +715,9 @@ pub struct AudioEngineHandle {
     /// Voices besides the music starting, or changing, to a cue the audio thread has not
     /// reported playing yet, and that cue: a cue deleted meanwhile stops them.
     voice_changes: BTreeMap<VoiceId, (BankId, CueId)>,
+    /// Voices reported ended here, their cue deleted, before the audio thread has stopped
+    /// them: what it says of them until it reports them ended is stale.
+    ended_early: BTreeSet<VoiceId>,
     next_voice: VoiceId,
     /// Changes of cue going through a bridge: once the voice plays the bridge, it changes on
     /// to the cue after it.
@@ -789,6 +792,7 @@ impl AudioEngineHandle {
             main_changes: VecDeque::new(),
             voices: BTreeMap::new(),
             voice_changes: BTreeMap::new(),
+            ended_early: BTreeSet::new(),
             next_voice: MAIN_VOICE + 1,
             after_bridge: HashMap::new(),
             voice_playheads: HashMap::new(),
@@ -1646,6 +1650,8 @@ impl AudioEngineHandle {
                         );
                     }
                 }
+                // Started before it was stopped here: already reported ended.
+                EngineEvent::VoiceStarted { voice, .. } if self.ended_early.contains(&voice) => {}
                 EngineEvent::VoiceStarted { voice, cue } => {
                     self.voices.insert(voice, cue);
                     if self.voice_changes.get(&voice) == Some(&cue) {
@@ -1680,7 +1686,9 @@ impl AudioEngineHandle {
                     self.voice_playheads.remove(&voice);
                     self.beds.retain(|_, v| *v != voice);
                     self.after_bridge.remove(&voice);
-                    self.ui_events.push_back(UIEvent::VoiceEnded { voice });
+                    if !self.ended_early.remove(&voice) {
+                        self.ui_events.push_back(UIEvent::VoiceEnded { voice });
+                    }
                 }
                 EngineEvent::PreviewEnded(id) => {
                     if self.previewing.as_ref().is_some_and(|p| p.0 == id) {

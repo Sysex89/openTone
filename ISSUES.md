@@ -7,10 +7,6 @@ when it is fixed; add new ones as they are found.
 
 ### Medium
 
-- **file_format export & versioning bugs:**
-  - load_project_from_reader accepts incompatible future major versions and keeps old
-    version stamps after migration (file_format/src/project/load.rs:11-21).
-
 ### Low
 
 - **select_new_mark runs inside the poll_events loop instead of after all SessionUpdated

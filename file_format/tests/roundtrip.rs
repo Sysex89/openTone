@@ -389,3 +389,28 @@ fn a_project_from_format_1_12_has_no_tempo_effects_or_links() {
     let element = &cue.layers[0].elements[0];
     assert!(element.random.is_none() && element.link.is_none());
 }
+
+#[test]
+fn a_project_from_a_newer_major_format_is_refused() {
+    let json = r#"{
+        "version": {"major": 99, "minor": 0},
+        "session": {"sample_rate": 48000, "banks": []},
+        "ui_state": null, "metadata": null, "assets": [], "extras": null
+    }"#;
+    let refused = load_project_from_reader(json.as_bytes()).err();
+    assert!(
+        refused.is_some_and(|e| e.to_string().contains("newer")),
+        "its contents may mean something else"
+    );
+}
+
+#[test]
+fn a_project_upgraded_from_an_older_format_carries_the_current_version() {
+    let json = r#"{
+        "version": {"major": 1, "minor": 0},
+        "session": {"sample_rate": 48000, "banks": []},
+        "ui_state": null, "metadata": null, "assets": [], "extras": null
+    }"#;
+    let project = load_project_from_reader(json.as_bytes()).unwrap();
+    assert_eq!(project.version, file_format::CURRENT_PROJECT_VERSION);
+}

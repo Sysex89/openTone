@@ -1,6 +1,6 @@
 use crate::project::model::Project;
 use crate::version::{CURRENT_PROJECT_VERSION, ProjectFileVersion};
-use anyhow::Result;
+use anyhow::{Result, anyhow};
 use serde_json::Value;
 use std::io::Read;
 
@@ -13,10 +13,22 @@ pub fn load_project_from_reader<R: Read>(mut r: R) -> Result<Project> {
         .get("version")
         .and_then(|v| serde_json::from_value::<ProjectFileVersion>(v.clone()).ok())
         .unwrap_or(CURRENT_PROJECT_VERSION);
+    // A newer major format may mean something else by the same fields.
+    if version.major > CURRENT_PROJECT_VERSION.major {
+        return Err(anyhow!(
+            "The project was saved by a newer openTone (format {}.{}); this one reads \
+             format {}.x and older",
+            version.major,
+            version.minor,
+            CURRENT_PROJECT_VERSION.major
+        ));
+    }
     if version != CURRENT_PROJECT_VERSION {
         run_migrations(version, &mut json)?;
     }
     let mut project: Project = serde_json::from_value(json)?;
+    // Upgraded as read: saved again, it is in this format.
+    project.version = CURRENT_PROJECT_VERSION;
     for cue in project
         .session
         .banks

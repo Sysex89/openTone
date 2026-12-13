@@ -40,6 +40,89 @@ pub fn is_modified(state: &DawState, engine: &AudioEngineHandle) -> bool {
         || engine.parameters_set() != state.saved_parameter_values
 }
 
+/// Mark the editor and engine as clean (unmodified), for an embedded host that saves the
+/// project snapshot into its own document instead of a standalone `.rgxproj` file.
+pub fn mark_saved(state: &mut DawState, engine: &mut AudioEngineHandle) {
+    engine.mark_saved();
+    state.saved_assets = state.imported_assets.clone();
+    state.saved_parameter_values = engine.parameters_set();
+}
+
+/// Build an in-memory [`file_format::project::model::Project`] snapshot from `state`. If
+/// `asset_root` is given, asset and clip paths inside it are stored as portable relative
+/// paths.
+pub fn snapshot_project(
+    state: &DawState,
+    asset_root: Option<&std::path::Path>,
+) -> Option<file_format::project::model::Project> {
+    let mut project = build_project_from_state(state)?;
+    if let Some(root) = asset_root {
+        crate::project_util::rebase_project_paths_relative(&mut project, root);
+    }
+    Some(project)
+}
+
+/// Load an in-memory [`file_format::project::model::Project`] directly into `state` and
+/// `engine`, for an embedded host that reads project data itself. If `asset_root` is given,
+/// relative asset and clip paths are resolved against it first. Returns any non-fatal load
+/// warnings.
+pub fn load_project_from_model(
+    state: &mut DawState,
+    engine: &mut AudioEngineHandle,
+    mut project: file_format::project::model::Project,
+    asset_root: Option<&std::path::Path>,
+    project_path: Option<PathBuf>,
+) -> Vec<String> {
+    if let Some(root) = asset_root {
+        crate::project_util::resolve_project_paths(&mut project, root);
+    }
+    let loader = engine.loader();
+    let loaded = build_session_from_project(
+        &project,
+        loader.sample_rate(),
+        project_path,
+        |asset, offset| loader.clip(asset, offset),
+    );
+    let warnings = loaded.warnings.clone();
+    switch_to_loaded(state, engine, ProjectLoad { project, loaded });
+    warnings
+}
+
+/// Start loading an in-memory [`file_format::project::model::Project`] on a background
+/// thread; [`finish_project_load`] installs it once audio decoding finishes.
+pub fn start_project_load_from_model(
+    state: &mut DawState,
+    engine_handle: &AudioEngineHandle,
+    mut project: file_format::project::model::Project,
+    asset_root: Option<&std::path::Path>,
+    label: impl Into<String>,
+) -> Result<()> {
+    if let Some(root) = asset_root {
+        crate::project_util::resolve_project_paths(&mut project, root);
+    }
+    let label = label.into();
+    let loader = engine_handle.loader();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name("project-loader".into())
+        .spawn(move || {
+            let loaded = build_session_from_project(
+                &project,
+                loader.sample_rate(),
+                None,
+                |asset, offset| loader.clip(asset, offset),
+            );
+            let _ = tx.send(ProjectLoad { project, loaded });
+        })?;
+    state.status_message = Some(format!("Loading {label}..."));
+    state.pending_project = Some(PendingProjectLoad {
+        path: PathBuf::from(label),
+        result: rx,
+        import_banks: false,
+    });
+    Ok(())
+}
+
 /// Replace the session with an empty one. Unsaved edits are lost: ask first, as the
 /// desktop app's `daw_ui::ui::unsaved_prompt::request` does.
 pub fn new_project(state: &mut DawState, engine_handle: &mut runtime::AudioEngineHandle) {
@@ -69,14 +152,10 @@ pub fn pick_and_load_project(
     }
 }
 
-/// Build the runtime export and write it where the user chooses, with its audio in a
-/// directory beside it and a diagnostics JSON.
-pub fn attempt_export(state: &DawState, dialogs: &dyn FileDialogs) -> Result<Option<String>> {
+/// Build the runtime export and write it to `path`, with its audio in a directory beside it
+/// and a diagnostics JSON. Returns a short summary message, or `None` if no session is loaded.
+pub fn export_runtime_to_path(state: &DawState, path: &std::path::Path) -> Result<Option<String>> {
     let Some(project) = build_project_from_state(state) else {
-        return Ok(None);
-    };
-    let request = FileRequest::new("Regxis Runtime Export", &["otex"]).file_name("session.otex");
-    let Some(path) = dialogs.save_file(&request) else {
         return Ok(None);
     };
     let mut artifact = build_export(
@@ -89,9 +168,9 @@ pub fn attempt_export(state: &DawState, dialogs: &dyn FileDialogs) -> Result<Opt
     // Copy the audio next to the export so the two can be moved or shipped together.
     artifact
         .diagnostics
-        .extend(bundle_assets(&mut artifact.session, &path));
+        .extend(bundle_assets(&mut artifact.session, path));
     let bytes = serialize_runtime(&artifact.session)?;
-    fs::write(&path, bytes)?;
+    fs::write(path, bytes)?;
     let diag_path = path.with_extension("diagnostics.json");
     fs::write(
         &diag_path,
@@ -107,6 +186,19 @@ pub fn attempt_export(state: &DawState, dialogs: &dyn FileDialogs) -> Result<Opt
         path.display(),
         diag_path.display()
     )))
+}
+
+/// Build the runtime export and write it where the user chooses, with its audio in a
+/// directory beside it and a diagnostics JSON.
+pub fn attempt_export(state: &DawState, dialogs: &dyn FileDialogs) -> Result<Option<String>> {
+    if state.session.is_none() {
+        return Ok(None);
+    }
+    let request = FileRequest::new("Regxis Runtime Export", &["otex"]).file_name("session.otex");
+    let Some(path) = dialogs.save_file(&request) else {
+        return Ok(None);
+    };
+    export_runtime_to_path(state, &path)
 }
 
 /// Save the project and report the outcome in the status bar. Writes to the file the

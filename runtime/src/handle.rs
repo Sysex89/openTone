@@ -1240,6 +1240,11 @@ impl AudioEngineHandle {
         self.version != self.saved_version
     }
 
+    /// Record that the current session has been saved by the host (clears [`Self::is_modified`]).
+    pub fn mark_saved(&mut self) {
+        self.saved_version = self.version;
+    }
+
     fn clear_history(&mut self) {
         self.undo.clear();
         self.redo.clear();

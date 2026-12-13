@@ -649,6 +649,64 @@ fn resolve_cue_references(project: &Project, session: &mut Session) {
     }
 }
 
+/// Rewrite every asset and clip path in `project` that sits inside `root` into a portable
+/// `/`-separated path relative to `root`. Paths outside `root` (or already relative) are left
+/// as they are.
+pub fn rebase_project_paths_relative(project: &mut Project, root: &std::path::Path) {
+    let rewrite = |raw: &mut String| {
+        let path = std::path::Path::new(raw.as_str());
+        if let Ok(rel) = path.strip_prefix(root) {
+            let parts: Vec<String> = rel
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                .collect();
+            *raw = parts.join("/");
+        }
+    };
+    for asset in &mut project.assets {
+        rewrite(&mut asset.path);
+    }
+    for bank in &mut project.session.banks {
+        for cue in &mut bank.cues {
+            for layer in &mut cue.layers {
+                for element in &mut layer.elements {
+                    for clip in &mut element.clips {
+                        rewrite(&mut clip.asset_path);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Resolve every relative asset and clip path in `project` against `root`, so the engine can
+/// open the files on disk. Already-absolute paths are left as they are.
+pub fn resolve_project_paths(project: &mut Project, root: &std::path::Path) {
+    let resolve = |raw: &mut String| {
+        let path = std::path::Path::new(raw.as_str());
+        if path.is_relative() {
+            let joined = raw
+                .split('/')
+                .fold(root.to_path_buf(), |acc, part| acc.join(part));
+            *raw = joined.to_string_lossy().into_owned();
+        }
+    };
+    for asset in &mut project.assets {
+        resolve(&mut asset.path);
+    }
+    for bank in &mut project.session.banks {
+        for cue in &mut bank.cues {
+            for layer in &mut cue.layers {
+                for element in &mut layer.elements {
+                    for clip in &mut element.clips {
+                        resolve(&mut clip.asset_path);
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

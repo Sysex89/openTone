@@ -175,6 +175,38 @@ Rules in `handlers/` are tested without a window, in `daw_core/tests/handlers.rs
 the code; `daw_ui/tests/ui.rs` drives the panels through egui_kittest and checks that their
 controls reach those rules.
 
+### Embedding the editor
+
+Another `egui` application (such as a game engine's editor) can depend on `daw_ui`, `runtime`,
+and `file_format` without pulling in `eframe`, `rfd`, or OS windowing crates:
+
+```rust
+let mut audio_editor = daw_ui::AudioEditor::with_config(
+    engine.sample_rate,
+    daw_ui::EmbedConfig {
+        asset_root: Some(project_root.join("assets")),
+        ..Default::default()
+    },
+);
+
+// Each frame:
+audio_editor.tick(&mut engine, ctx);
+if audio_pane_focused {
+    audio_editor.handle_shortcuts(&mut engine, &host_dialogs, ctx);
+}
+// Draw whichever panes fit the host's dock/tab layout:
+// audio_editor.show_timeline(&mut engine, ui);
+// audio_editor.show_banks(&mut engine, &host_dialogs, ui);
+// audio_editor.show_assets(&mut engine, &host_dialogs, ui);
+// audio_editor.show_inspector(&mut engine, ui);
+// audio_editor.show_status(&mut engine, &host_dialogs, ui);
+audio_editor.show_overlays(&mut engine, &host_dialogs, ctx);
+```
+
+Host-managed persistence uses `snapshot_project()` (rebasing assets inside `asset_root` to
+portable relative paths), `load_project()` / `start_load_project()`, `mark_saved()`, and
+`export_runtime(&out_path)`.
+
 ## Checks (CI)
 
 CI runs locally:

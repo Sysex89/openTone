@@ -6,10 +6,13 @@
 //! (the standalone desktop app in `daw_app`, or a game's own editor) can embed the individual
 //! panes (`*_contents`) or the full standalone layout ([`app::draw_ui`]).
 
+pub use daw_core::dialogs::{FileDialogs, FileRequest, NoDialogs};
+pub use embed::{AudioEditor, EmbedConfig};
 pub use runtime::{AudioEngineHandle, ElementType, EngineMessage, LayerInfo};
 
-// Frame driver and standalone panel layout
+// Frame driver, standalone panel layout, and embedder facade
 pub mod app;
+pub mod embed;
 
 // UI component modules
 pub mod ui {

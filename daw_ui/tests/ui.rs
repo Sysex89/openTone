@@ -4095,3 +4095,99 @@ fn custom_context_theme_controls_timeline_painting() {
         "timeline painted with the host's custom Theme"
     );
 }
+
+#[test]
+fn audio_editor_facade_drives_embedded_panes_and_host_project_lifecycle() {
+    let dir = temp_dir("embed_facade");
+    let asset_root = dir.join("assets");
+    std::fs::create_dir_all(&asset_root).unwrap();
+    let wav = asset_root.join("lead.wav");
+    write_wav(&wav);
+
+    struct Host {
+        editor: daw_ui::AudioEditor,
+        engine: AudioEngineHandle,
+        _audio: runtime::AudioEngine,
+    }
+
+    let (engine, audio) = create_engine(SR, 2);
+    let editor = daw_ui::AudioEditor::with_config(
+        SR,
+        daw_ui::EmbedConfig {
+            asset_root: Some(asset_root.clone()),
+            ..Default::default()
+        },
+    );
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1400.0, 900.0))
+        .build_ui_state(
+            |ui, host: &mut Host| {
+                let ctx = ui.ctx().clone();
+                host.editor.tick(&mut host.engine, &ctx);
+                host.editor
+                    .handle_shortcuts(&mut host.engine, &NoDialogs, &ctx);
+                egui::CentralPanel::default().show(ui, |ui| {
+                    ui.columns(3, |cols| {
+                        host.editor
+                            .show_banks(&mut host.engine, &NoDialogs, &mut cols[0]);
+                        host.editor.show_timeline(&mut host.engine, &mut cols[1]);
+                        host.editor.show_inspector(&mut host.engine, &mut cols[2]);
+                    });
+                    ui.separator();
+                    host.editor.show_assets(&mut host.engine, &NoDialogs, ui);
+                    host.editor.show_status(&mut host.engine, &NoDialogs, ui);
+                    host.editor.show_game_panel(ui);
+                });
+                host.editor
+                    .show_overlays(&mut host.engine, &NoDialogs, &ctx);
+            },
+            Host {
+                editor,
+                engine,
+                _audio: audio,
+            },
+        );
+    harness.run_steps(3);
+
+    // Edit via embedded Banks pane and route a dropped WAV file into the facade.
+    harness.get_by_label("New Bank").click();
+    harness.run_steps(3);
+    {
+        let host = harness.state_mut();
+        host.editor
+            .import_dropped_files(&mut host.engine, [wav.clone()], None);
+        assert!(host.editor.is_modified(&host.engine));
+        assert_eq!(host.editor.tab_title(&host.engine), "Untitled*");
+    }
+
+    // Snapshot with relative asset root, mark saved, then reload into a clean session.
+    let snapshot = {
+        let host = harness.state_mut();
+        let snap = host.editor.snapshot_project().expect("session loaded");
+        assert_eq!(snap.assets[0].path, "lead.wav");
+        host.editor.mark_saved(&mut host.engine);
+        assert!(!host.editor.is_modified(&host.engine));
+        assert_eq!(host.editor.tab_title(&host.engine), "Untitled");
+        snap
+    };
+
+    {
+        let host = harness.state_mut();
+        host.editor.new_project(&mut host.engine);
+    }
+    harness.run_steps(2);
+    assert_eq!(harness.state().engine.session().banks.len(), 1);
+
+    {
+        let host = harness.state_mut();
+        let warnings = host.editor.load_project(&mut host.engine, snapshot);
+        assert!(warnings.is_empty(), "{warnings:#?}");
+    }
+    harness.run_steps(2);
+    assert_eq!(harness.state().engine.session().banks.len(), 2);
+    assert_eq!(
+        harness.state().editor.state().imported_assets,
+        vec![wav.to_string_lossy().into_owned()]
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -1467,3 +1467,86 @@ fn asset_import_and_locate_missing_ask_the_host_dialogs() {
     assert_eq!(ed.element(0).clips[0].asset_id, found.to_string_lossy());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn in_memory_project_round_trips_with_relative_asset_root_and_mark_saved() {
+    use daw_core::handlers::project;
+    let dir = temp_dir("in_memory_project");
+    let root = dir.join("assets");
+    let sub = root.join("sfx");
+    std::fs::create_dir_all(&sub).unwrap();
+    let wav = sub.join("ping.wav");
+    write_wav(&wav, 0.1);
+
+    let mut ed = editor();
+    daw_core::handlers::assets::import_paths(&mut ed.state, [wav.clone()]);
+    let clip = ed.engine.loader().clip(&wav.to_string_lossy(), 0).unwrap();
+    ed.send(EngineMessage::AddClip {
+        bank_id: 0,
+        cue_id: 0,
+        element_id: 1,
+        clip,
+    });
+    ed.sync();
+    assert!(ed.is_modified());
+
+    // Snapshot with asset_root rewrites paths inside root to portable relative paths.
+    let snapshot = project::snapshot_project(&ed.state, Some(&root)).unwrap();
+    assert_eq!(snapshot.assets.len(), 1);
+    assert_eq!(snapshot.assets[0].path, "sfx/ping.wav");
+    assert_eq!(
+        snapshot.session.banks[0].cues[0].layers[0].elements[1].clips[0].asset_path,
+        "sfx/ping.wav"
+    );
+
+    // Host marks saved without a .rgxproj path: dirty state clears.
+    project::mark_saved(&mut ed.state, &mut ed.engine);
+    assert!(!ed.is_modified());
+
+    // Reset and load synchronously from the in-memory Project, resolving relative paths.
+    project::new_project(&mut ed.state, &mut ed.engine);
+    ed.sync();
+    let warnings = project::load_project_from_model(
+        &mut ed.state,
+        &mut ed.engine,
+        snapshot.clone(),
+        Some(&root),
+        None,
+    );
+    ed.sync();
+    assert!(
+        warnings.iter().all(|w| !w.contains("ping.wav")),
+        "resolved ping.wav should load cleanly: {warnings:#?}"
+    );
+    assert!(!ed.is_modified());
+    assert_eq!(
+        ed.state.imported_assets,
+        vec![wav.to_string_lossy().into_owned()]
+    );
+    assert_eq!(ed.element(1).clips[0].asset_id, wav.to_string_lossy());
+
+    // Background in-memory load also completes via wait_for_load.
+    project::new_project(&mut ed.state, &mut ed.engine);
+    ed.sync();
+    project::start_project_load_from_model(
+        &mut ed.state,
+        &ed.engine,
+        snapshot,
+        Some(&root),
+        "host-project",
+    )
+    .unwrap();
+    ed.wait_for_load();
+    assert_eq!(ed.element(1).clips[0].asset_id, wav.to_string_lossy());
+
+    // Direct runtime export writes .otex + diagnostics without a file dialog.
+    let export_path = dir.join("build.otex");
+    let msg = project::export_runtime_to_path(&ed.state, &export_path)
+        .unwrap()
+        .expect("session present");
+    assert!(msg.contains("Exported"));
+    assert!(export_path.is_file());
+    assert!(export_path.with_extension("diagnostics.json").is_file());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

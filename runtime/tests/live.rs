@@ -89,17 +89,27 @@ fn dropping_the_handle_closes_live_link_clients_and_releases_the_port() {
 
     let client = TcpStream::connect(("127.0.0.1", port)).unwrap();
     client
-        .set_read_timeout(Some(Duration::from_secs(2)))
+        .set_read_timeout(Some(Duration::from_millis(60)))
         .unwrap();
     let mut lines = BufReader::new(client);
 
-    // Ensure the client has been accepted and receives a snapshot.
+    // Render and poll until the client has been accepted and receives a snapshot (the
+    // accept thread may take it in after the first poll).
     let mut buf = vec![0.0f32; 512 * 2];
-    engine.process_block(&mut buf);
-    handle.poll_events().for_each(drop);
     let mut line = String::new();
-    let n = lines.read_line(&mut line).unwrap();
-    assert!(n > 0, "connected client received a snapshot");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        assert!(Instant::now() < deadline, "no snapshot came");
+        engine.process_block(&mut buf);
+        handle.poll_events().for_each(drop);
+        if lines.read_line(&mut line).is_ok_and(|n| n > 0) {
+            break;
+        }
+    }
+    lines
+        .get_ref()
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
 
     // Dropping the handle shuts down the accept & write threads, disconnects clients,
     // and frees the port immediately for reuse.

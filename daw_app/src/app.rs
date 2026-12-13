@@ -20,8 +20,10 @@ impl DawApp {
             .map(daw_core::recent::RecentProjects::load);
         daw_core::handlers::project::reopen_last_project(&mut state, &engine_handle);
 
-        // Apply Windows 95 style visuals once at startup
-        apply_windows95_style(&cc.egui_ctx, daw_ui::ui::theme::theme());
+        // Apply Windows 95 style visuals and editor palette once at startup
+        let theme = daw_ui::ui::theme::Theme::windows95();
+        daw_ui::ui::theme::set(&cc.egui_ctx, theme.clone());
+        apply_windows95_style(&cc.egui_ctx, &theme);
 
         Self {
             engine_handle,

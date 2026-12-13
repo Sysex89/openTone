@@ -10,6 +10,35 @@ use daw_core::utils::time_format::format_time;
 /// How long a status message stays, in seconds.
 pub const STATUS_SECONDS: f64 = 8.0;
 
+/// Which sections [`StatusPanel::show_contents_with`] includes. Embedded hosts that manage
+/// project files or live preview themselves can hide those controls.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StatusOptions {
+    /// New Project, Save, Save As, Load Project, Recent, Export Runtime, and the project name.
+    pub project_controls: bool,
+    /// The "Connect to Game…" button / "Watching a game" indicator.
+    pub live_link: bool,
+}
+
+impl Default for StatusOptions {
+    fn default() -> Self {
+        Self {
+            project_controls: true,
+            live_link: true,
+        }
+    }
+}
+
+impl StatusOptions {
+    /// Options suited for an embedded host that manages its own project files and preview.
+    pub fn embedded() -> Self {
+        Self {
+            project_controls: false,
+            live_link: false,
+        }
+    }
+}
+
 /// Status panel showing selected item and playhead position
 pub struct StatusPanel;
 
@@ -47,8 +76,19 @@ impl StatusPanel {
         dialogs: &dyn FileDialogs,
         ui: &mut egui::Ui,
     ) {
+        Self::show_contents_with(state, engine_handle, dialogs, StatusOptions::default(), ui);
+    }
+
+    /// Draw the status bar into any host `Ui`, choosing which standalone sections to include.
+    pub fn show_contents_with(
+        state: &mut DawState,
+        engine_handle: &mut runtime::AudioEngineHandle,
+        dialogs: &dyn FileDialogs,
+        options: StatusOptions,
+        ui: &mut egui::Ui,
+    ) {
         ui.push_id("status_panel", |ui| {
-            Self::contents(state, engine_handle, dialogs, ui);
+            Self::contents(state, engine_handle, dialogs, options, ui);
         });
     }
 
@@ -56,6 +96,7 @@ impl StatusPanel {
         state: &mut DawState,
         engine_handle: &mut runtime::AudioEngineHandle,
         dialogs: &dyn FileDialogs,
+        options: StatusOptions,
         ui: &mut egui::Ui,
     ) {
         let ctx = &ui.ctx().clone();
@@ -67,23 +108,27 @@ impl StatusPanel {
                 "Playhead: {}",
                 format_time(state.playhead_position, state.sample_rate)
             ));
-            ui.separator();
-            project_controls(ui, state, engine_handle, dialogs, ctx);
+            if options.project_controls {
+                ui.separator();
+                project_controls(ui, state, engine_handle, dialogs);
+            }
             ui.separator();
             history_controls(ui, state, engine_handle);
             ui.separator();
             snap_controls(ui, state);
             problems(ui, state, engine_handle, dialogs);
             other_voices(ui, state, engine_handle);
-            ui.separator();
-            if state.live.is_some() {
-                ui.label("Watching a game");
-            } else if ui
-                .button("Connect to Game…")
-                .on_hover_text("Watch what a running game plays, over its live link")
-                .clicked()
-            {
-                state.connect_open = true;
+            if options.live_link {
+                ui.separator();
+                if state.live.is_some() {
+                    ui.label("Watching a game");
+                } else if ui
+                    .button("Connect to Game…")
+                    .on_hover_text("Watch what a running game plays, over its live link")
+                    .clicked()
+                {
+                    state.connect_open = true;
+                }
             }
             let loading = engine_handle.loads_in_progress();
             if loading > 0 {
@@ -105,16 +150,15 @@ fn project_controls(
     state: &mut DawState,
     engine: &mut runtime::AudioEngineHandle,
     dialogs: &dyn FileDialogs,
-    ctx: &egui::Context,
 ) {
     ui.label(project_name(state))
         .on_hover_text("The project file");
     if daw_core::handlers::project::is_modified(state, engine) {
-        ui.colored_label(egui::Color32::from_rgb(160, 0, 0), "Modified")
+        ui.colored_label(ui.visuals().error_fg_color, "Modified")
             .on_hover_text("There are changes since the project was last saved");
     }
     if ui.button("New Project").clicked() {
-        unsaved_prompt::request(state, engine, dialogs, ctx, GuardedAction::NewProject);
+        unsaved_prompt::request(state, engine, dialogs, GuardedAction::NewProject);
     }
     if ui
         .button("Save")
@@ -131,9 +175,9 @@ fn project_controls(
         save_project(state, engine, dialogs, true);
     }
     if ui.button("Load Project").clicked() {
-        unsaved_prompt::request(state, engine, dialogs, ctx, GuardedAction::LoadProject);
+        unsaved_prompt::request(state, engine, dialogs, GuardedAction::LoadProject);
     }
-    ui.menu_button("Recent", |ui| recent_menu(state, engine, dialogs, ctx, ui))
+    ui.menu_button("Recent", |ui| recent_menu(state, engine, dialogs, ui))
         .response
         .on_hover_text("Projects opened or saved lately");
     if ui.button("Export Runtime").clicked() {
@@ -224,7 +268,7 @@ fn problems(
     if let Some(reason) = &state.audio_output_error {
         ui.separator();
         ui.colored_label(
-            egui::Color32::from_rgb(160, 0, 0),
+            ui.visuals().error_fg_color,
             "No audio output: playback is silent",
         )
         .on_hover_text(reason);
@@ -236,7 +280,7 @@ fn problems(
         .unwrap_or_default();
     if let Some(first) = missing.first() {
         ui.separator();
-        let warning = egui::Color32::from_rgb(160, 0, 0);
+        let warning = ui.visuals().error_fg_color;
         ui.add(Icon::Warning.image(warning));
         ui.colored_label(warning, format!("{} file(s) missing", missing.len()))
             .on_hover_text(missing.join("\n"));
@@ -294,7 +338,6 @@ fn recent_menu(
     state: &mut DawState,
     engine: &mut runtime::AudioEngineHandle,
     dialogs: &dyn FileDialogs,
-    ctx: &egui::Context,
     ui: &mut egui::Ui,
 ) {
     let Some(recent) = &state.recent else {
@@ -343,6 +386,6 @@ fn recent_menu(
         state.status_message = Some(format!("Could not update the recent projects: {e}"));
     }
     if let Some(path) = open {
-        unsaved_prompt::request(state, engine, dialogs, ctx, GuardedAction::LoadPath(path));
+        unsaved_prompt::request(state, engine, dialogs, GuardedAction::LoadPath(path));
     }
 }

@@ -130,7 +130,7 @@ fn jump_region(
     if !strip.shows(rect.min.x, rect.max.x) {
         return None;
     }
-    let theme = crate::ui::theme::theme();
+    let theme = crate::ui::theme::for_ui(ui);
     let color = if state.selection.selected_jump_id == Some(jump.id) {
         theme.mark_selected
     } else {
@@ -210,7 +210,7 @@ fn marker_flag(
     if !strip.shows(x, x + 100.0) {
         return None;
     }
-    let theme = crate::ui::theme::theme();
+    let theme = crate::ui::theme::for_ui(ui);
     let color = if state.selection.selected_marker_id == Some(marker.id) {
         theme.mark_selected
     } else {
@@ -275,7 +275,7 @@ fn tempo_flag(
     if !strip.shows(x, x + 100.0) {
         return None;
     }
-    let theme = crate::ui::theme::theme();
+    let theme = crate::ui::theme::for_ui(ui);
     let color = if state.selection.selected_tempo_id == Some(marker.id) {
         theme.mark_selected
     } else {
@@ -374,7 +374,7 @@ pub fn draw_marker_lines(state: &DawState, ui: &egui::Ui, timeline_rect: egui::R
     };
     let view = state.timeline_view(timeline_rect.to_core());
     let pixels_per_sample = view.zoom / view.sample_rate as f32;
-    let stroke = egui::Stroke::new(1.0, crate::ui::theme::theme().marker_line);
+    let stroke = egui::Stroke::new(1.0, crate::ui::theme::for_ui(ui).marker_line);
     for marker in &cue.markers {
         let x = timeline_rect.min.x
             + (marker.position as i64 - view.view_offset_samples) as f32 * pixels_per_sample;

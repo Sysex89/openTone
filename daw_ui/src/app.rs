@@ -37,6 +37,50 @@ pub struct HostHints {
     pub file_drops_unavailable: Option<(String, String)>,
 }
 
+/// Which keyboard shortcuts [`handle_shortcuts_with`] may consume. Embedded hosts that own
+/// project saving (`Ctrl+S` / `Ctrl+Shift+S`) or history (`Ctrl+Z` / `Ctrl+Y`) can disable
+/// those groups so openTone does not steal them from the host editor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ShortcutOptions {
+    /// `Ctrl+S` (Save) and `Ctrl+Shift+S` (Save As).
+    pub save: bool,
+    /// `Ctrl+Z` (Undo) and `Ctrl+Shift+Z` / `Ctrl+Y` (Redo).
+    pub history: bool,
+    /// `Space` (play/pause) and `Home` / `Enter` (return to start).
+    pub playback: bool,
+    /// `Delete` / `Backspace`, `Ctrl+D`, `Ctrl+C`, `Ctrl+X`, `Ctrl+V`, `M`.
+    pub editing: bool,
+}
+
+impl Default for ShortcutOptions {
+    fn default() -> Self {
+        Self {
+            save: true,
+            history: true,
+            playback: true,
+            editing: true,
+        }
+    }
+}
+
+impl ShortcutOptions {
+    /// Shortcuts suited for an embedded host that owns `Ctrl+S` / Save itself.
+    pub fn embedded() -> Self {
+        Self {
+            save: false,
+            ..Self::default()
+        }
+    }
+}
+
+/// Host-level signals returned by [`show_overlays`].
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct OverlayOutcome {
+    /// `true` when the user confirmed a pending [`daw_core::state::GuardedAction::CloseWindow`]
+    /// in the "save changes?" modal.
+    pub close_confirmed: bool,
+}
+
 /// Per-frame state update without drawing any panel: installs the bundled SVG icon loader,
 /// drains engine events into `state`, advances waveform jobs, and refreshes playback activity.
 pub fn tick(state: &mut DawState, engine_handle: &mut AudioEngineHandle, ctx: &egui::Context) {
@@ -47,16 +91,18 @@ pub fn tick(state: &mut DawState, engine_handle: &mut AudioEngineHandle, ctx: &e
 }
 
 /// Draw the overlays that float above the panels: the right-click context menu, the "save
-/// changes?" modal, and the `?` shortcut sheet.
+/// changes?" modal, and the `?` shortcut sheet. Never sends `egui::ViewportCommand`s: check
+/// [`OverlayOutcome::close_confirmed`] if the host handles window/tab closing.
 pub fn show_overlays(
     state: &mut DawState,
     engine_handle: &mut AudioEngineHandle,
     dialogs: &dyn FileDialogs,
     ctx: &egui::Context,
-) {
+) -> OverlayOutcome {
     ContextMenu::show(state, engine_handle, dialogs, ctx);
-    unsaved_prompt::show(state, engine_handle, dialogs, ctx);
+    let close_confirmed = unsaved_prompt::show(state, engine_handle, dialogs, ctx);
     crate::ui::shortcuts::show(state, ctx);
+    OverlayOutcome { close_confirmed }
 }
 
 /// Draw the transport bar and timeline together into any host `Ui` (such as a dock tab or
@@ -102,7 +148,10 @@ pub fn draw_ui_with(
 ) {
     let ctx = &ui.ctx().clone();
     tick(state, engine_handle, ctx);
-    unsaved_prompt::intercept_close(state, engine_handle, ctx);
+    let close_requested = ctx.input(|i| i.viewport().close_requested());
+    if unsaved_prompt::should_intercept_close(state, engine_handle, close_requested) {
+        ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+    }
     AssetBrowser::accept_dropped_files(state, engine_handle, ctx, hints.pointer_in_window);
     update_window_title(state, engine_handle, ctx);
     // While "save changes?" is open, keys belong to it; while the shortcut list is, only `?`
@@ -127,7 +176,10 @@ pub fn draw_ui_with(
     BankBrowser::show(state, engine_handle, dialogs, ui);
     AssetBrowser::show_with_hint(state, engine_handle, dialogs, drop_hint, ui);
     Inspector::show(state, engine_handle, ui);
-    show_overlays(state, engine_handle, dialogs, ctx);
+    let overlays = show_overlays(state, engine_handle, dialogs, ctx);
+    if overlays.close_confirmed {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
 
     // Main content area
     egui::CentralPanel::default().show(ui, |ui| {
@@ -175,18 +227,35 @@ fn update_waveforms(state: &mut DawState, engine: &AudioEngineHandle) {
     state.waveforms.update(clips);
 }
 
-/// "song.rgxproj* - Regxis": the project file, marked while it has unsaved changes.
-pub fn update_window_title(state: &mut DawState, engine: &AudioEngineHandle, ctx: &egui::Context) {
+/// `"song.rgxproj* - Regxis"`: the project file name, marked while it has unsaved changes.
+/// Embedded hosts can read this for a tab label without sending a `ViewportCommand::Title`.
+pub fn desired_window_title(state: &DawState, engine: &AudioEngineHandle) -> String {
     let modified = daw_core::handlers::project::is_modified(state, engine);
-    let title = format!(
+    format!(
         "{}{} - Regxis",
         daw_core::handlers::project::project_name(state),
         if modified { "*" } else { "" }
-    );
+    )
+}
+
+/// Update the root window title whenever [`desired_window_title`] changes.
+pub fn update_window_title(state: &mut DawState, engine: &AudioEngineHandle, ctx: &egui::Context) {
+    let title = desired_window_title(state, engine);
     if title != state.window_title {
         ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
         state.window_title = title;
     }
+}
+
+/// Handle all editor keyboard shortcuts (equivalent to [`handle_shortcuts_with`] with
+/// [`ShortcutOptions::default`]).
+pub fn handle_shortcuts(
+    state: &mut DawState,
+    engine: &mut AudioEngineHandle,
+    dialogs: &dyn FileDialogs,
+    ctx: &egui::Context,
+) {
+    handle_shortcuts_with(state, engine, dialogs, ShortcutOptions::default(), ctx);
 }
 
 /// Keyboard shortcuts (Cmd for Ctrl on macOS): Ctrl+S save, Ctrl+Shift+S save as, Ctrl+Z
@@ -196,11 +265,13 @@ pub fn update_window_title(state: &mut DawState, engine: &AudioEngineHandle, ctx
 /// M add a marker at the playhead. The shortcut sheet (`ui::shortcuts`) lists them too.
 ///
 /// Runs before any panel is drawn, so the keys it takes never reach a focused button (which
-/// would otherwise click on Space or Enter as well).
-pub fn handle_shortcuts(
+/// would otherwise click on Space or Enter as well). Use `options` to disable groups owned by
+/// an embedded host.
+pub fn handle_shortcuts_with(
     state: &mut DawState,
     engine: &mut AudioEngineHandle,
     dialogs: &dyn FileDialogs,
+    options: ShortcutOptions,
     ctx: &egui::Context,
 ) {
     use egui::{Key, KeyboardShortcut, Modifiers};
@@ -209,28 +280,37 @@ pub fn handle_shortcuts(
         ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(modifiers, key)))
     };
     // The more specific shortcut first: Ctrl+S also matches while Shift is held.
-    if pressed(command_shift, Key::S) {
-        daw_core::handlers::project::save_project(state, engine, dialogs, true);
-    } else if pressed(Modifiers::COMMAND, Key::S) {
-        daw_core::handlers::project::save_project(state, engine, dialogs, false);
+    if options.save {
+        if pressed(command_shift, Key::S) {
+            daw_core::handlers::project::save_project(state, engine, dialogs, true);
+        } else if pressed(Modifiers::COMMAND, Key::S) {
+            daw_core::handlers::project::save_project(state, engine, dialogs, false);
+        }
     }
     // While a text field has the keyboard, undo, redo and plain keys belong to its text.
     if text_field_focused(ctx) {
         return;
     }
-    if pressed(command_shift, Key::Z) || pressed(Modifiers::COMMAND, Key::Y) {
-        daw_core::handlers::commands::step_history(state, engine, false);
-    } else if pressed(Modifiers::COMMAND, Key::Z) {
-        daw_core::handlers::commands::step_history(state, engine, true);
+    if options.history {
+        if pressed(command_shift, Key::Z) || pressed(Modifiers::COMMAND, Key::Y) {
+            daw_core::handlers::commands::step_history(state, engine, false);
+        } else if pressed(Modifiers::COMMAND, Key::Z) {
+            daw_core::handlers::commands::step_history(state, engine, true);
+        }
     }
 
     // Held keys auto-repeat; these act once per press.
     let pressed_once = |modifiers, key| take_key_press(ctx, modifiers, key);
-    if pressed_once(Modifiers::NONE, Key::Space) {
-        commands::toggle_play(engine);
+    if options.playback {
+        if pressed_once(Modifiers::NONE, Key::Space) {
+            commands::toggle_play(engine);
+        }
+        if pressed_once(Modifiers::NONE, Key::Home) | pressed_once(Modifiers::NONE, Key::Enter) {
+            commands::return_to_start(state, engine);
+        }
     }
-    if pressed_once(Modifiers::NONE, Key::Home) | pressed_once(Modifiers::NONE, Key::Enter) {
-        commands::return_to_start(state, engine);
+    if !options.editing {
+        return;
     }
     if pressed_once(Modifiers::NONE, Key::Delete) | pressed_once(Modifiers::NONE, Key::Backspace) {
         commands::delete_selection(state, engine);

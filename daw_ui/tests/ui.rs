@@ -1574,7 +1574,7 @@ fn parameters_are_defined_in_the_inspector() {
 
 /// Top edges of the waveform lines painted in the last frame, left to right.
 fn waveform_tops(harness: &Harness<'_, App>) -> Vec<(f32, f32)> {
-    let color = daw_ui::ui::theme::theme().clip_waveform;
+    let color = daw_ui::ui::theme::of(&harness.ctx).clip_waveform;
     let mut tops: Vec<(f32, f32)> = harness
         .output()
         .shapes
@@ -1894,7 +1894,7 @@ fn render(harness: &mut Harness<'_, App>, frames: usize) {
 }
 
 fn outlined_clips(harness: &Harness<'_, App>) -> usize {
-    let color = daw_ui::ui::theme::theme().clip_playing_stroke;
+    let color = daw_ui::ui::theme::of(&harness.ctx).clip_playing_stroke;
     harness
         .output()
         .shapes
@@ -3963,4 +3963,135 @@ fn panels_can_be_embedded_into_arbitrary_host_uis_without_root_panels() {
     // Controls rendered inside host-managed columns reach the engine as usual.
     click(&mut harness, "New Bank");
     assert_eq!(harness.state().engine.session().banks.len(), 2);
+}
+
+#[test]
+fn embedded_options_hide_standalone_controls_and_yield_save_shortcut() {
+    use std::cell::Cell;
+    struct CountingDialogs(Cell<usize>);
+    impl daw_core::dialogs::FileDialogs for CountingDialogs {
+        fn pick_file(&self, _: &daw_core::dialogs::FileRequest) -> Option<std::path::PathBuf> {
+            self.0.set(self.0.get() + 1);
+            None
+        }
+        fn pick_files(
+            &self,
+            _: &daw_core::dialogs::FileRequest,
+        ) -> Option<Vec<std::path::PathBuf>> {
+            self.0.set(self.0.get() + 1);
+            None
+        }
+        fn save_file(&self, _: &daw_core::dialogs::FileRequest) -> Option<std::path::PathBuf> {
+            self.0.set(self.0.get() + 1);
+            None
+        }
+    }
+
+    struct Embedded {
+        app: App,
+        dialogs: CountingDialogs,
+        close_confirmed: bool,
+    }
+
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1200.0, 800.0))
+        .build_ui_state(
+            |ui, host: &mut Embedded| {
+                let ctx = ui.ctx().clone();
+                daw_ui::app::tick(&mut host.app.state, &mut host.app.engine, &ctx);
+                daw_ui::app::handle_shortcuts_with(
+                    &mut host.app.state,
+                    &mut host.app.engine,
+                    &host.dialogs,
+                    daw_ui::app::ShortcutOptions::embedded(),
+                    &ctx,
+                );
+                egui::CentralPanel::default().show(ui, |ui| {
+                    daw_ui::ui::status_panel::StatusPanel::show_contents_with(
+                        &mut host.app.state,
+                        &mut host.app.engine,
+                        &host.dialogs,
+                        daw_ui::ui::status_panel::StatusOptions::embedded(),
+                        ui,
+                    );
+                });
+                let outcome = daw_ui::app::show_overlays(
+                    &mut host.app.state,
+                    &mut host.app.engine,
+                    &host.dialogs,
+                    &ctx,
+                );
+                host.close_confirmed |= outcome.close_confirmed;
+            },
+            Embedded {
+                app: app(),
+                dialogs: CountingDialogs(Cell::new(0)),
+                close_confirmed: false,
+            },
+        );
+    harness.run_steps(3);
+
+    // Standalone project & live-link buttons are omitted; Undo and Snap stay.
+    assert!(harness.query_by_label("New Project").is_none());
+    assert!(harness.query_by_label("Save").is_none());
+    assert!(harness.query_by_label("Connect to Game…").is_none());
+    harness.get_by_label("Undo");
+    harness.get_by_label("Snap");
+
+    // Ctrl+S does not invoke dialogs when `ShortcutOptions::embedded()` disables save,
+    // while Space still toggles playback.
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::S);
+    harness.run_steps(2);
+    assert_eq!(harness.state().dialogs.0.get(), 0);
+    harness.key_press_modifiers(Modifiers::NONE, Key::Space);
+    harness.run_steps(2);
+    assert!(harness.state().app.engine.is_playing());
+
+    // Unsaved close prompt reports `close_confirmed` without emitting ViewportCommand::Close.
+    {
+        let host = harness.state_mut();
+        assert!(daw_ui::ui::unsaved_prompt::should_intercept_close(
+            &mut host.app.state,
+            &host.app.engine,
+            true,
+        ));
+    }
+    harness.run_steps(2);
+    harness.get_by_label("Don't Save").click();
+    harness.run_steps(2);
+    assert!(harness.state().close_confirmed);
+    let commands = harness
+        .output()
+        .viewport_output
+        .get(&egui::ViewportId::ROOT)
+        .map(|v| v.commands.clone())
+        .unwrap_or_default();
+    assert!(!commands.contains(&egui::ViewportCommand::Close));
+}
+
+#[test]
+fn custom_context_theme_controls_timeline_painting() {
+    let mut custom = daw_ui::ui::theme::Theme::windows95();
+    custom.timeline_bg = egui::Color32::from_rgb(12, 34, 56);
+    let expected = custom.timeline_bg;
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1200.0, 800.0))
+        .build_ui_state(
+            move |ui, app: &mut App| {
+                daw_ui::ui::theme::set(ui.ctx(), custom.clone());
+                draw_ui(&mut app.state, &mut app.engine, &NoDialogs, ui);
+            },
+            app(),
+        );
+    harness.run_steps(3);
+    let painted_custom_bg = harness.output().shapes.iter().any(|s| {
+        matches!(
+            &s.shape,
+            egui::epaint::Shape::Rect(rect) if rect.fill == expected
+        )
+    });
+    assert!(
+        painted_custom_bg,
+        "timeline painted with the host's custom Theme"
+    );
 }

@@ -270,6 +270,12 @@ fn ui_offences(text: &str) -> Vec<(usize, &'static str)> {
                 "ui/ opens a system dialog directly; ask through daw_core::dialogs::FileDialogs",
             ));
         }
+        if code.contains("ViewportCommand") {
+            found.push((
+                i + 1,
+                "ui/ sends a ViewportCommand; return host actions to app/host instead",
+            ));
+        }
     }
     found
 }
@@ -300,9 +306,10 @@ mod tests {
                   engine.continue_undo_step();\n\
                   // rfd::FileDialog in a comment\n\
                   rfd::FileDialog::new();\n\
-                  let _ = SystemDialogs;";
+                  let _ = SystemDialogs;\n\
+                  ctx.send_viewport_cmd(egui::ViewportCommand::Close);";
         let lines: Vec<usize> = ui_offences(ui).iter().map(|o| o.0).collect();
-        assert_eq!(lines, [1, 3, 5, 6]);
+        assert_eq!(lines, [1, 3, 5, 6, 7]);
         let manifest = "[dependencies]\nruntime = { path = \"../runtime\" }\n# egui = \"0.37\"\negui = \"0.37\"\neframe.workspace = true";
         let lines: Vec<usize> = manifest_offences(manifest, UI_CRATES, "ui")
             .iter()

@@ -165,9 +165,11 @@ The compiler keeps egui out of `daw_core` and desktop-host crates out of `daw_ui
 `cargo xtask ci` checks first that `daw_core`'s manifest names no UI crate (`egui`, `eframe`,
 `winit`, `rfd` and the like), that `daw_ui`'s manifest names no desktop-host crate (`eframe`,
 `winit`, `rfd`, `image`, platform crates), and that nothing in `daw_ui`'s `ui/` builds an
-`EngineMessage`, calls `continue_undo_step`, or opens system dialogs directly. The
-editor's state holds no UI types: the colours are the UI's own fixed palette
-(`ui/theme.rs`), and `ui/geometry.rs` converts between egui's geometry and the state's.
+`EngineMessage`, calls `continue_undo_step`, opens system dialogs directly, or sends
+`ViewportCommand`s. The editor's state holds no UI types: `ui/theme.rs` derives a palette
+from the host's `egui::Visuals` by default (with per-context overrides via `theme::set`,
+which `daw_app` uses for its Windows 95 palette), and `ui/geometry.rs` converts between
+egui's geometry and the state's.
 
 Rules in `handlers/` are tested without a window, in `daw_core/tests/handlers.rs` and beside
 the code; `daw_ui/tests/ui.rs` drives the panels through egui_kittest and checks that their

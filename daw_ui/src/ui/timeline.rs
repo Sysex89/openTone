@@ -100,14 +100,14 @@ impl Timeline {
     ) {
         // Draw background
         ui.painter()
-            .rect_filled(timeline_rect, 0.0, crate::ui::theme::theme().timeline_bg);
+            .rect_filled(timeline_rect, 0.0, crate::ui::theme::for_ui(ui).timeline_bg);
 
         // Visual cue for dropping
         if inner_response.dnd_hover_payload::<Arc<String>>().is_some() {
             ui.painter().rect_filled(
                 timeline_rect,
                 0.0,
-                crate::ui::theme::theme().dnd_hover_overlay,
+                crate::ui::theme::for_ui(ui).dnd_hover_overlay,
             );
         }
 
@@ -173,7 +173,7 @@ impl Timeline {
         ui.painter().rect_stroke(
             ruler_rect,
             0.0,
-            egui::Stroke::new(1.0_f32, crate::ui::theme::theme().track_separator),
+            egui::Stroke::new(1.0_f32, crate::ui::theme::for_ui(ui).track_separator),
             egui::StrokeKind::Middle,
         );
         // Markers and jump regions along its top, over the ruler's own clicks.
@@ -265,7 +265,7 @@ impl Timeline {
 
             ui.painter().line_segment(
                 [egui::pos2(x, y_start), egui::pos2(x, ruler_rect.bottom())],
-                egui::Stroke::new(1.0_f32, crate::ui::theme::theme().ruler_lines),
+                egui::Stroke::new(1.0_f32, crate::ui::theme::for_ui(ui).ruler_lines),
             );
 
             if is_major_tick {
@@ -274,7 +274,7 @@ impl Timeline {
                     egui::Align2::LEFT_TOP,
                     format_time_ruler(time),
                     egui::FontId::proportional(10.0),
-                    crate::ui::theme::theme().ruler_text,
+                    crate::ui::theme::for_ui(ui).ruler_text,
                 );
             }
         }
@@ -323,7 +323,7 @@ impl Timeline {
                     egui::pos2(x, ruler_rect.bottom() - height),
                     egui::pos2(x, ruler_rect.bottom()),
                 ],
-                egui::Stroke::new(1.0_f32, crate::ui::theme::theme().marker),
+                egui::Stroke::new(1.0_f32, crate::ui::theme::for_ui(ui).marker),
             );
             if bar_line && x - last_label > 24.0 {
                 ui.painter().text(
@@ -331,7 +331,7 @@ impl Timeline {
                     egui::Align2::LEFT_BOTTOM,
                     beat.bar.to_string(),
                     egui::FontId::proportional(8.0),
-                    crate::ui::theme::theme().marker,
+                    crate::ui::theme::for_ui(ui).marker,
                 );
                 last_label = x;
             }
@@ -419,11 +419,11 @@ impl Timeline {
             );
 
             // Draw track background
-            let bg_color = track_background_color(track_idx, crate::ui::theme::theme());
+            let bg_color = track_background_color(track_idx, &crate::ui::theme::for_ui(ui));
             ui.painter().rect_filled(track_rect, 0.0, bg_color);
             ui.painter().line_segment(
                 [track_rect.left_top(), track_rect.right_top()],
-                egui::Stroke::new(1.0_f32, crate::ui::theme::theme().track_separator),
+                egui::Stroke::new(1.0_f32, crate::ui::theme::for_ui(ui).track_separator),
             );
 
             // Handle right-click on track
@@ -535,7 +535,7 @@ impl Timeline {
         element: &runtime::ElementInfo,
         element_rect: egui::Rect,
     ) {
-        let theme = crate::ui::theme::theme();
+        let theme = crate::ui::theme::for_ui(ui);
         let painter = ui.painter();
         let primary = state.selection.selected_element_id == Some(element.id);
         let multi = state.selection.selected_element_ids.contains(&element.id);
@@ -670,7 +670,7 @@ impl Timeline {
                     egui::pos2(element_rect.min.x, y),
                     egui::pos2(element_rect.max.x, y),
                 ],
-                egui::Stroke::new(0.5_f32, crate::ui::theme::theme().lane_divider),
+                egui::Stroke::new(0.5_f32, crate::ui::theme::for_ui(ui).lane_divider),
             );
         }
     }
@@ -760,7 +760,7 @@ impl Timeline {
         place: &ClipPlace,
         response: &egui::Response,
     ) {
-        let theme = crate::ui::theme::theme();
+        let theme = crate::ui::theme::for_ui(ui);
         let clip_rect = place.rect;
         let selected = state.selection.selected_clip_id == Some(clip.id);
         // A missing file shows red; clips of an unloaded bank (no audio in memory) faded.
@@ -860,7 +860,7 @@ impl Timeline {
         handles: bool,
     ) {
         let (fade_in, fade_out) = clip_edit::fade_handles(rect.to_core(), clip, samples_per_pixel);
-        let stroke = egui::Stroke::new(1.5, crate::ui::theme::theme().clip_playing_stroke);
+        let stroke = egui::Stroke::new(1.5, crate::ui::theme::for_ui(ui).clip_playing_stroke);
         let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
         // `t` from 0 (silent) to 1 (full) between x positions `from` and `to`.
         let fade = |from: f32, to: f32| {
@@ -885,7 +885,11 @@ impl Timeline {
                     egui::pos2(x, rect.top() + clip_edit::HANDLE_BAND / 2.0),
                     egui::vec2(7.0, 7.0),
                 );
-                painter.rect_filled(handle, 1.0, crate::ui::theme::theme().clip_playing_stroke);
+                painter.rect_filled(
+                    handle,
+                    1.0,
+                    crate::ui::theme::for_ui(ui).clip_playing_stroke,
+                );
             }
         }
     }
@@ -926,7 +930,7 @@ impl Timeline {
             10f32.powf(clip.gain_db / 20.0)
         };
         let y = |sample: f32| center - (sample * gain).clamp(-1.0, 1.0) * half_height;
-        let stroke = egui::Stroke::new(1.0_f32, crate::ui::theme::theme().clip_waveform);
+        let stroke = egui::Stroke::new(1.0_f32, crate::ui::theme::for_ui(ui).clip_waveform);
         let mut lines = Vec::new();
         let mut x = visible.min.x.floor();
         while x < visible.max.x {
@@ -1174,7 +1178,7 @@ impl Timeline {
                 ],
                 egui::Stroke::new(
                     2.0_f32,
-                    crate::ui::theme::theme().playhead.gamma_multiply(0.45),
+                    crate::ui::theme::for_ui(ui).playhead.gamma_multiply(0.45),
                 ),
             );
         }
@@ -1187,7 +1191,7 @@ impl Timeline {
                 egui::pos2(playhead_x, timeline_rect.top()),
                 egui::pos2(playhead_x, timeline_rect.bottom()),
             ],
-            egui::Stroke::new(2.0_f32, crate::ui::theme::theme().playhead),
+            egui::Stroke::new(2.0_f32, crate::ui::theme::for_ui(ui).playhead),
         );
     }
 
@@ -1327,14 +1331,18 @@ impl Timeline {
             egui::Align2::RIGHT_TOP,
             indicator_text,
             egui::FontId::proportional(11.0),
-            crate::ui::theme::theme().cue_indicator_text,
+            crate::ui::theme::for_ui(ui).cue_indicator_text,
         );
         if cue_name.is_some() {
             let icon_rect = egui::Rect::from_min_size(
                 egui::pos2(text_rect.min.x - 15.0, text_rect.min.y),
                 egui::vec2(12.0, 12.0),
             );
-            Icon::Music.paint(ui, icon_rect, crate::ui::theme::theme().cue_indicator_text);
+            Icon::Music.paint(
+                ui,
+                icon_rect,
+                crate::ui::theme::for_ui(ui).cue_indicator_text,
+            );
         }
     }
 
@@ -1349,7 +1357,7 @@ impl Timeline {
 
         // Draw subtle background
         ui.painter()
-            .rect_filled(message_rect, 0.0, crate::ui::theme::theme().empty_cue_bg);
+            .rect_filled(message_rect, 0.0, crate::ui::theme::for_ui(ui).empty_cue_bg);
 
         // Draw message text in the center
         let text = if state.current_cue().is_none() {
@@ -1358,7 +1366,7 @@ impl Timeline {
             "Drag an audio file here to create the first track"
         };
         let font_id = egui::FontId::proportional(14.0);
-        let text_color = crate::ui::theme::theme().empty_cue_text;
+        let text_color = crate::ui::theme::for_ui(ui).empty_cue_text;
 
         ui.painter().text(
             message_rect.center(),

@@ -176,11 +176,29 @@ pub fn remove_assets(
     });
 }
 
-/// List again the files removed from the asset list that a clip plays once more (as after
-/// undoing the deletion of a file's last clip, then removing the file). Returns whether any
-/// was.
+/// After an undo or redo: list again the files removed from the asset list that a clip
+/// plays once more (as after undoing the deletion of a file's last clip, then removing the
+/// file), and put back in its place a relinked file the clips play again. Returns whether a
+/// removed file was listed again.
 pub fn relist_used_assets(state: &mut DawState, session: &runtime::Session) -> bool {
     let usage = asset_usage(session);
+    // A relink undone (or redone): the file the clips play again takes back its place in
+    // the list from the one they no longer play. Latest first, for relinks of relinks.
+    for (old, new) in state.relinked_assets.iter().rev() {
+        let (used, unused) = match (
+            usage.contains_key(old.as_str()),
+            usage.contains_key(new.as_str()),
+        ) {
+            (true, false) => (old, new),
+            (false, true) => (new, old),
+            _ => continue,
+        };
+        if !state.imported_assets.contains(used)
+            && let Some(slot) = state.imported_assets.iter_mut().find(|a| *a == unused)
+        {
+            *slot = used.clone();
+        }
+    }
     let (back, still_removed): (Vec<String>, Vec<String>) =
         std::mem::take(&mut state.removed_assets)
             .into_iter()

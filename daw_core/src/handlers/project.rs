@@ -130,6 +130,7 @@ pub fn new_project(state: &mut DawState, engine_handle: &mut runtime::AudioEngin
     state.imported_assets.clear();
     state.saved_assets.clear();
     state.removed_assets.clear();
+    state.relinked_assets.clear();
     state.saved_parameter_values.clear();
     state.reset_for_new_session();
     engine_handle.send(EngineMessage::NewProject {
@@ -443,6 +444,7 @@ fn switch_to_loaded(
     state.imported_assets = project.assets.iter().map(|a| a.path.clone()).collect();
     state.saved_assets = state.imported_assets.clone();
     state.removed_assets.clear();
+    state.relinked_assets.clear();
     if let Some(ui) = &project.ui_state {
         restore_view(state, ui, project.session.sample_rate);
     }

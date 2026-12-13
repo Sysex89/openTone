@@ -19,6 +19,10 @@ pub struct DawState {
     /// Files taken out of the asset list since the project was started or loaded, so undo
     /// can list one again when it brings back a clip that plays it.
     pub removed_assets: Vec<String>,
+    /// Relinks made since the project was started or loaded, as (old file, new file), the
+    /// new file having taken the old one's place in the asset list: undo and redo swap them
+    /// back as the clips go back and forth.
+    pub relinked_assets: Vec<(String, String)>,
     /// The parameter values set to try out rules, as the project file last saved or loaded
     /// holds them.
     pub saved_parameter_values: std::collections::BTreeMap<String, f32>,
@@ -364,6 +368,7 @@ impl DawState {
             imported_assets: Vec::new(),
             saved_assets: Vec::new(),
             removed_assets: Vec::new(),
+            relinked_assets: Vec::new(),
             saved_parameter_values: Default::default(),
             playhead_position: 0,
             sample_rate,

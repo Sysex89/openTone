@@ -1575,6 +1575,38 @@ fn asset_import_and_locate_missing_ask_the_host_dialogs() {
 }
 
 #[test]
+fn undoing_a_relink_lists_the_old_file_again_in_its_place() {
+    let dir = temp_dir("relink_undo");
+    let found = dir.join("kick.wav");
+    write_wav(&found, 0.1);
+    let found = found.to_string_lossy().into_owned();
+    let mut ed = editor();
+    let listed = ["/audio/kick.wav", "/audio/snare.wav"].map(String::from);
+    ed.state.imported_assets = listed.to_vec();
+    daw_core::handlers::project::mark_saved(&mut ed.state, &mut ed.engine);
+    ed.sync();
+    assert!(!ed.is_modified());
+
+    commands::relink(
+        &mut ed.state,
+        &mut ed.engine,
+        "/audio/kick.wav",
+        std::path::Path::new(&found),
+    );
+    ed.sync();
+    assert_eq!(ed.state.imported_assets, [found.clone(), listed[1].clone()]);
+    commands::step_history(&mut ed.state, &mut ed.engine, true);
+    ed.sync();
+    assert_eq!(ed.element(0).clips[0].asset_id, "/audio/kick.wav");
+    assert_eq!(ed.state.imported_assets, listed);
+    assert!(!ed.is_modified(), "back as saved");
+    commands::step_history(&mut ed.state, &mut ed.engine, false);
+    ed.sync();
+    assert_eq!(ed.state.imported_assets, [found, listed[1].clone()]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn in_memory_project_round_trips_with_relative_asset_root_and_mark_saved() {
     use daw_core::handlers::project;
     let dir = temp_dir("in_memory_project");

@@ -7,11 +7,6 @@ when it is fixed; add new ones as they are found.
 
 ### Medium
 
-- **Undoing commands::relink loses the original asset from imported_assets and leaves
-  is_modified stuck true**
-  - daw_core/src/handlers/commands.rs:721-735
-  - relink overwrites from with to in imported_assets without recording from in
-    removed_assets, so relist_used_assets on Undo cannot restore from or remove to.
 - **No-op drags/resizes pollute undo & dirty state; multi-element drag splits into N undo
   steps; missing targets fall back to ID/track 0**
   - daw_core/src/handlers/drag_drop.rs:379-493, daw_core/src/handlers/drag_drop.rs:658-693

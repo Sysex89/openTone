@@ -720,14 +720,21 @@ pub fn relink(
     }
     for (from, to) in &pairs {
         let to = to.to_string_lossy().into_owned();
-        for asset in &mut state.imported_assets {
-            if asset == from {
-                *asset = to.clone();
+        if state.imported_assets.contains(&to) {
+            // Relinked to a file already listed: listed once, and the old file listed
+            // again (at the end) if undo brings its clips back.
+            state.imported_assets.retain(|a| a != from);
+            if !state.removed_assets.contains(from) {
+                state.removed_assets.push(from.clone());
             }
+        } else {
+            for asset in &mut state.imported_assets {
+                if asset == from {
+                    *asset = to.clone();
+                }
+            }
+            state.relinked_assets.push((from.clone(), to.clone()));
         }
-        // Relinked to a file already listed: listed once.
-        let mut seen = std::collections::HashSet::new();
-        state.imported_assets.retain(|a| seen.insert(a.clone()));
         engine.send(EngineMessage::RelinkAudio {
             from: from.clone(),
             to,

@@ -172,6 +172,20 @@ pub struct ProjectCue {
 }
 
 impl ProjectCue {
+    /// Move format 1.10's `exit` and `entry` into `leave` and `enter`, which later formats
+    /// write instead: left where they were, they would be dropped on saving, and passed over
+    /// once anything else in `leave` or `enter` changed.
+    pub(crate) fn upgrade_exit_and_entry(&mut self) {
+        let exit = std::mem::take(&mut self.exit);
+        if self.leave == CueLeave::default() {
+            self.leave.exit = exit;
+        }
+        let entry = std::mem::take(&mut self.entry);
+        if self.enter == CueEnter::default() {
+            self.enter.entry = entry;
+        }
+    }
+
     /// How a change leaves it, from a file of any format.
     pub fn effective_leave(&self) -> CueLeave {
         if self.leave == CueLeave::default() {

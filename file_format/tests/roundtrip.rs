@@ -335,6 +335,19 @@ fn a_project_from_format_1_10_keeps_its_exit_and_entry() {
         file_format::project::model::EnterAt::SamePosition
     );
     assert_eq!(cue.effective_leave().tail_ms, 0, "no tail, as before");
+
+    // Saved again (in the current format, which writes only `leave` and `enter`), it keeps
+    // them; and so it does with another part of `leave` changed.
+    let mut project = project;
+    let mut saved = Vec::new();
+    save_project_to_writer(&mut saved, &project).unwrap();
+    let again = load_project_from_reader(saved.as_slice()).unwrap();
+    let cue_again = &again.session.banks[0].cues[0];
+    assert_eq!(cue_again.effective_leave().exit, ExitAt::LoopEnd);
+    assert_eq!(cue_again.effective_enter().entry, EnterAt::SamePosition);
+    let cue = &mut project.session.banks[0].cues[0];
+    cue.leave.tail_ms = 100;
+    assert_eq!(cue.effective_leave().exit, ExitAt::LoopEnd);
 }
 
 #[test]

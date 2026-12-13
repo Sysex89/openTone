@@ -16,7 +16,15 @@ pub fn load_project_from_reader<R: Read>(mut r: R) -> Result<Project> {
     if version != CURRENT_PROJECT_VERSION {
         run_migrations(version, &mut json)?;
     }
-    let project: Project = serde_json::from_value(json)?;
+    let mut project: Project = serde_json::from_value(json)?;
+    for cue in project
+        .session
+        .banks
+        .iter_mut()
+        .flat_map(|b| b.cues.iter_mut())
+    {
+        cue.upgrade_exit_and_entry();
+    }
     Ok(project)
 }
 

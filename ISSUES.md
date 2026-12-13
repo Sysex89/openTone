@@ -7,13 +7,6 @@ when it is fixed; add new ones as they are found.
 
 ### High
 
-- **Format 1.10 exit/entry settings silently lost on file_format load → save round-trip (or
-  partial leave/enter edit)**
-  - file_format/src/project/model.rs:148-198, file_format/src/project/load.rs:16-60
-  - exit and entry have skip_serializing, leave and enter have skip_serializing_if =
-    is_default, and load_project_from_reader never migrates exit → leave or entry → enter.
-    Loading and re-saving a 1.10 project drops both fields; mutating any other field of
-    cue.leave (e.g. tail_ms) also causes effective_leave() to discard cue.exit.
 - **bundle_assets silently truncates audio files to 0 bytes if source and destination are
   the same file**
   - file_format/src/export/bundle.rs:40-55

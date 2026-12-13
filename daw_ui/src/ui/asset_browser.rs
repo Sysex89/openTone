@@ -108,10 +108,22 @@ impl AssetBrowser {
                             if Self::remove_button(ui, used).clicked() {
                                 remove = Some(vec![asset_id.clone()]);
                             }
-                            ui.dnd_drag_source(item_id, Arc::new(asset_id.clone()), |ui| {
-                                Self::draw_asset_item(ui, asset_id, label_text, used, state)
+                            // The drag source lays a drag-only widget over the tile, and
+                            // egui gives no clicks to a widget under a drag-only one; so
+                            // the drag source itself takes the clicks too.
+                            let tile = ui
+                                .dnd_drag_source(item_id, Arc::new(asset_id.clone()), |ui| {
+                                    Self::draw_asset_item(ui, asset_id, label_text, used, state);
+                                })
+                                .response
+                                .interact(egui::Sense::click());
+                            tile.widget_info(|| {
+                                egui::WidgetInfo::labeled(egui::Role::Button, true, label_text)
+                            });
+                            tile.on_hover_text(match used {
+                                Some(usage) => in_use_text(Some(usage)),
+                                None => "No clip uses this file".to_string(),
                             })
-                            .response
                         })
                         .inner
                     })
@@ -239,22 +251,18 @@ impl AssetBrowser {
         }
     }
 
-    /// An asset's tile: its colour and name, dimmed and marked if no clip uses it.
+    /// Paint an asset's tile: its colour and name, dimmed and marked if no clip uses it.
     fn draw_asset_item(
         ui: &mut egui::Ui,
         asset_id: &str,
         label_text: &str,
         used: Option<AssetUsage>,
         state: &DawState,
-    ) -> egui::Response {
-        let (rect, response) = ui.allocate_exact_size(
+    ) {
+        let (rect, _) = ui.allocate_exact_size(
             egui::vec2(ui.available_width(), ASSET_ROW_HEIGHT),
-            egui::Sense::click(),
+            egui::Sense::hover(),
         );
-        let response = response.on_hover_text(match used {
-            Some(usage) => in_use_text(Some(usage)),
-            None => "No clip uses this file".to_string(),
-        });
 
         let is_selected = state.selection.selected_asset_id.as_deref() == Some(asset_id);
         let color = color_from_string(asset_id);
@@ -291,8 +299,6 @@ impl AssetBrowser {
                 egui::Color32::from_gray(200),
             );
         }
-
-        response
     }
 }
 /// Height of a row of the asset list.

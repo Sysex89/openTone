@@ -2295,6 +2295,61 @@ fn only_unused_assets_can_be_removed_and_undo_keeps_a_clip_s_file_listed() {
     );
 }
 
+#[test]
+fn an_asset_tile_is_selected_by_a_click_and_has_a_menu() {
+    let mut harness = harness(app());
+    let listed = ["kick", "pad"].map(|n| format!("/audio/{n}.wav"));
+    let state = &mut harness.state_mut().state;
+    state.imported_assets = listed.to_vec();
+    state.saved_assets = listed.to_vec();
+    harness.run_steps(2);
+
+    harness.get_by_label("pad").click();
+    harness.run_steps(3);
+    assert_eq!(
+        harness.state().state.selection.selected_asset_id.as_deref(),
+        Some("/audio/pad.wav")
+    );
+
+    let pad = harness.get_by_label("pad").rect().center();
+    right_click(&mut harness, pad);
+    // The row's close button and the menu's entry.
+    assert_eq!(harness.get_all_by_label("Remove from Assets").count(), 3);
+    harness.key_press(Key::Escape);
+    harness.run_steps(3);
+
+    // The tile still drags onto a track: empty space there gets a new element.
+    let to = timeline_pos(&harness, 3.0, 10.0);
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    harness
+        .input_mut()
+        .events
+        .extend([egui::Event::PointerMoved(pad), button(pad, true)]);
+    harness.run_steps(1);
+    for step in 1..=5 {
+        let pos = pad + (to - pad) * step as f32 / 5.0;
+        harness
+            .input_mut()
+            .events
+            .push(egui::Event::PointerMoved(pos));
+        harness.run_steps(1);
+    }
+    harness.input_mut().events.push(button(to, false));
+    harness.run_steps(3);
+    assert!(
+        elements_on_first_track(&harness)
+            .iter()
+            .any(|(name, start, _)| name == "pad.wav Element" && *start == 3 * SR as u64),
+        "{:?}",
+        elements_on_first_track(&harness)
+    );
+}
+
 // ---------- Recent projects ----------
 
 /// Run frames until a project started loading has been switched to.

@@ -4544,6 +4544,82 @@ fn transition_handover_copies_parameter_updates_made_while_waiting() {
     );
 }
 
+/// Markers in a pickup are the entering cue's lead-in, not yet the music; from the entry on
+/// they are. That holds whichever voice slot the entering cue took: the first change below
+/// starts it in a slot after the music's, the second (back) in one before.
+#[test]
+fn a_pickup_reports_its_markers_from_the_entry_on_whatever_slot_it_took() {
+    let mut rig = two_cue_rig(0);
+    // There and back: 0 leaves at 2000 for 1 at 700 (picked up from 300); 1 leaves at 3000
+    // for 0 at 5000 (picked up from 4600). "lead" lies in each pickup, "after" just past
+    // each entry, in the block of the change.
+    for (name, position) in [
+        ("exit", 2000),
+        ("up", 4600),
+        ("lead", 4800),
+        ("in", 5000),
+        ("after", 5020),
+    ] {
+        marker(&mut rig, 0, name, position);
+    }
+    for (name, position) in [
+        ("up", 300),
+        ("lead", 500),
+        ("in", 700),
+        ("after", 720),
+        ("exit", 3000),
+    ] {
+        marker(&mut rig, 1, name, position);
+    }
+    for cue in [0, 1] {
+        rig.send(EngineMessage::SetCueLeave {
+            bank_id: 0,
+            cue_id: cue,
+            leave: runtime::Leave {
+                exit: runtime::ExitAt::NextMarker {
+                    named: Some("exit".into()),
+                },
+                ..Default::default()
+            },
+        });
+        enter(
+            &mut rig,
+            cue,
+            runtime::Enter {
+                entry: runtime::EnterAt::Marker("in".into()),
+                pickup_from: Some("up".into()),
+                ..Default::default()
+            },
+        );
+    }
+    rig.block();
+    rig.send(EngineMessage::Play);
+    rig.block();
+    rig.handle.transition_to(0, 1);
+    play_frames(&mut rig, 2560 - 512);
+    rig.handle.transition_to(0, 0);
+    play_frames(&mut rig, 5120 - 2560);
+    let reached = events_of(&rig, |e| match e {
+        UIEvent::MarkerReached {
+            voice: 0,
+            cue_id,
+            name,
+            ..
+        } => Some((*cue_id, name.clone())),
+        _ => None,
+    });
+    let expected = [
+        (0, "exit"),
+        (1, "in"),
+        (1, "after"),
+        (1, "exit"),
+        (0, "in"),
+        (0, "after"),
+    ]
+    .map(|(cue, name)| (cue, name.to_string()));
+    assert_eq!(reached, expected);
+}
+
 #[test]
 fn deleting_the_active_cue_cancels_an_entering_pickup_voice() {
     let mut rig = two_cue_rig(0);

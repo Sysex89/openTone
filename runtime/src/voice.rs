@@ -180,6 +180,9 @@ pub(crate) struct Voice {
     pub(crate) entering: Option<usize>,
     /// Frames of the current block before this voice starts (started partway through it).
     pub(crate) delay: usize,
+    /// An entering voice whose exit point the leaving voice reached in this block: it takes
+    /// over this ID that many frames in, playing its pickup up to there as before.
+    pub(crate) takes_over: Option<(VoiceId, usize)>,
 }
 
 impl Voice {
@@ -210,6 +213,7 @@ impl Voice {
             pending: None,
             entering: None,
             delay: 0,
+            takes_over: None,
         }
     }
 

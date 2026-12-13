@@ -1167,11 +1167,14 @@ impl AudioEngine {
                 voice.glide(frames, &mut ctx);
             }
         }
-        // Voices started partway through the block are rendered in turn, after the others.
+        // Voices started partway through the block are rendered in turn, after the others;
+        // an entering voice after the one it enters for, which may hand over to it.
         let mut rendered = [false; MAX_VOICES];
-        while let Some(slot) = (0..MAX_VOICES)
-            .find(|&i| !rendered[i] && self.voices[i].as_ref().is_some_and(|v| v.playing))
-        {
+        while let Some(slot) = (0..MAX_VOICES).find(|&i| {
+            !rendered[i]
+                && self.voices[i].as_ref().is_some_and(|v| v.playing)
+                && !self.waits_for_its_exit(i, &rendered)
+        }) {
             rendered[slot] = true;
             self.render_voice(slot, frames, &mut rendered);
         }
@@ -1190,6 +1193,19 @@ impl AudioEngine {
         music_played
     }
 
+    /// Whether the voice in `slot` is entering for a voice not yet rendered in this block,
+    /// whose exit point may come in it.
+    fn waits_for_its_exit(&self, slot: usize, rendered: &[bool; MAX_VOICES]) -> bool {
+        self.voices[slot]
+            .as_ref()
+            .is_some_and(|v| v.role == Role::Entering)
+            && self.voices.iter().zip(rendered).any(|(v, &done)| {
+                !done
+                    && v.as_ref()
+                        .is_some_and(|v| v.playing && v.entering == Some(slot))
+            })
+    }
+
     /// Render the voice in `slot` for the block and add it to the mix, acting on whatever
     /// stops it partway.
     fn render_voice(&mut self, slot: usize, frames: usize, rendered: &mut [bool; MAX_VOICES]) {
@@ -1199,6 +1215,11 @@ impl AudioEngine {
             .as_ref()
             .is_some_and(|v| v.role != Role::Stinger);
         let mut from = 0;
+        // An entering voice plays its pickup up to the exit point, then takes over.
+        let mut end = self.voices[slot]
+            .as_ref()
+            .and_then(|v| v.takes_over)
+            .map_or(frames, |(_, at)| at.min(frames));
         loop {
             let free_slot = self.free_slot();
             let stinger = self.stinger.take();
@@ -1217,9 +1238,19 @@ impl AudioEngine {
                 free_slot,
                 stinger_points: points,
             };
-            let step = voice.render(&mut ctx, &mut self.voice_mix[..frames * 2], from, frames);
+            let step = voice.render(&mut ctx, &mut self.voice_mix[..frames * 2], from, end);
             self.stinger = stinger;
             match step {
+                Step::Done if end < frames => {
+                    if let Some(voice) = self.voices[slot].as_mut()
+                        && let Some((id, _)) = voice.takes_over.take()
+                    {
+                        voice.id = Some(id);
+                        voice.role = Role::Cue;
+                    }
+                    from = end;
+                    end = frames;
+                }
                 Step::Done => break,
                 Step::Spawn { at, voice } => {
                     if let Some(free) = free_slot {
@@ -1245,7 +1276,8 @@ impl AudioEngine {
                     let was_main = self.voices[slot]
                         .as_ref()
                         .is_some_and(|v| v.id == Some(MAIN_VOICE));
-                    if let Some(installed) = self.hand_over(slot, entering, voice, position)
+                    if let Some(installed) =
+                        self.hand_over(slot, entering, voice, position, at, rendered)
                         && installed != slot
                     {
                         rendered[installed] = false;
@@ -1299,15 +1331,18 @@ impl AudioEngine {
         }
     }
 
-    /// The voice in `slot` reached its exit point: the entering voice (already in slot
-    /// `entering`, or `voice` to start) takes its ID, and it rings out as a tail. Returns the
-    /// slot of a newly installed voice, if one was created here.
+    /// The voice in `slot` reached its exit point, `at` frames into the block: the entering
+    /// voice (already in slot `entering`, or `voice` to start) takes its ID, and it rings out
+    /// as a tail. An entering voice not yet `rendered` in this block takes the ID from `at`
+    /// on, as it renders. Returns the slot of a newly installed voice, if one was created.
     fn hand_over(
         &mut self,
         slot: usize,
         entering: Option<usize>,
         voice: Option<Voice>,
         position: u64,
+        at: usize,
+        rendered: &[bool; MAX_VOICES],
     ) -> Option<usize> {
         let id = self.voices[slot].as_ref().and_then(|v| v.id)?;
         let (target, installed) = match (entering, voice) {
@@ -1342,8 +1377,12 @@ impl AudioEngine {
         };
         let target = target?;
         if let Some(voice) = self.voices[target].as_mut() {
-            voice.id = Some(id);
-            voice.role = Role::Cue;
+            if voice.role == Role::Entering && !rendered[target] {
+                voice.takes_over = Some((id, at));
+            } else {
+                voice.id = Some(id);
+                voice.role = Role::Cue;
+            }
             let cue = voice.graph.key;
             report(
                 &mut self.events,

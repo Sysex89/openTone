@@ -7,15 +7,6 @@ when it is fixed; add new ones as they are found.
 
 ### High
 
-- **Pickup transitions depend on voice slot index order, losing or prematurely emitting
-  handover events**
-  - runtime/src/engine.rs:1171-1177, runtime/src/engine.rs:1248-1252,
-    runtime/src/engine.rs:1305-1358
-  - render_voices iterates slots 0..MAX_VOICES in ascending order for the whole block. On
-    the handover block, if entering < slot (every second pickup transition), entering
-    renders at..frames while still Role::Entering (id == None), silently dropping entry
-    Beat/Marker/CueEnded/ElementActivity events; if entering > slot, entering renders its
-    pre-handover pickup stretch 0..at after promotion, emitting those events prematurely.
 - **Non-main bridge transition race resurrects a finished voice as a zombie voice**
   - runtime/src/handle.rs:1624-1641, runtime/src/handle.rs:1671-1690
   - If a non-looping bridge finishes before poll_events drains CueChanged + VoiceEnded,

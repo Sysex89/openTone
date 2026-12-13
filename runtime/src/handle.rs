@@ -1287,7 +1287,10 @@ impl AudioEngineHandle {
         } = snapshot;
         // Where the project is saved and which banks are loaded are not edits: keep them.
         session.project_path = self.session.project_path.clone();
+        let defaults = self.defaults_read();
         let old = std::mem::replace(&mut self.session, session);
+        // The step may change definitions, so defaults read.
+        self.follow_defaults(defaults);
         // A state set on a group the step takes away is no longer set.
         let groups = &self.session.state_groups;
         self.states_now
@@ -1893,6 +1896,33 @@ impl AudioEngineHandle {
             self.load_bank(bank_id);
         }
         true
+    }
+
+    /// The parameters not set, which read their defaults (0 if undefined): name, ID and
+    /// value. See [`Self::follow_defaults`].
+    fn defaults_read(&self) -> Vec<(String, u32, f32)> {
+        self.params
+            .iter()
+            .filter(|(_, (_, set))| set.is_none())
+            .map(|(name, &(id, _))| (name.clone(), id, self.parameter(name)))
+            .collect()
+    }
+
+    /// After definitions changed: send the audio thread the parameters not set whose
+    /// defaults changed from those `before` ([`Self::defaults_read`]). Every voice reads
+    /// them: beds and stingers, whose graphs no edit replaces, and paused music, whose next
+    /// graph takes the value on (queued after this).
+    fn follow_defaults(&mut self, before: Vec<(String, u32, f32)>) {
+        for (name, id, was) in before {
+            let value = self.parameter(&name);
+            if value != was {
+                self.outbox.push_back(Command::SetParam {
+                    id,
+                    value,
+                    immediate: false,
+                });
+            }
+        }
     }
 
     fn active_cue_mut(&mut self) -> Option<&mut Cue> {

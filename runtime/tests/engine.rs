@@ -1058,6 +1058,67 @@ fn a_layer_volume_follows_its_curve() {
     assert_eq!(settled(&mut rig), 0.5);
 }
 
+/// One cue whose layer plays DC 0.5 at a volume following "intensity": silent at 0, full
+/// at 1. The parameter is defined, defaulting to 1, and not set.
+fn intensity_rig() -> Rig {
+    let mut rig = Rig::new().with_element(ElementType::Sequential, 0, 4 * SR as u64);
+    rig.add_clip(0, dc_clip(1, 4 * SR as usize, 0.5));
+    rig.send(EngineMessage::SetLayerVolumeCurve {
+        bank_id: 0,
+        cue_id: 0,
+        layer_id: 0,
+        curve: Some(runtime::VolumeCurve::new(
+            "intensity",
+            [(0.0, f32::NEG_INFINITY), (1.0, 0.0)],
+        )),
+    });
+    rig.send(define_intensity(Some(1.0)));
+    rig
+}
+
+fn define_intensity(default: Option<f32>) -> EngineMessage {
+    EngineMessage::DefineParameter {
+        name: "intensity".into(),
+        definition: default.map(|d| ParameterDef::new(d, 0.0, 1.0)),
+    }
+}
+
+/// The level once the layer gain has settled.
+fn settled(rig: &mut Rig) -> f32 {
+    for _ in 0..10 {
+        rig.block();
+    }
+    *left(&rig.block()).last().unwrap()
+}
+
+#[test]
+fn a_bed_follows_a_new_default_of_a_parameter_not_set() {
+    let mut rig = intensity_rig();
+    rig.handle.play_alongside(0, 0);
+    assert_eq!(settled(&mut rig), 0.5);
+    rig.send(define_intensity(Some(0.0)));
+    assert_eq!(settled(&mut rig), 0.0, "the new default");
+    rig.send(define_intensity(Some(1.0)));
+    assert_eq!(settled(&mut rig), 0.5);
+    rig.send(define_intensity(None));
+    assert_eq!(settled(&mut rig), 0.0, "undefined: 0");
+    rig.send(EngineMessage::Undo);
+    assert_eq!(settled(&mut rig), 0.5, "defined again by undo");
+}
+
+#[test]
+fn paused_music_resumes_at_a_new_default_of_a_parameter_not_set() {
+    let mut rig = intensity_rig();
+    rig.send(EngineMessage::Play);
+    assert_eq!(settled(&mut rig), 0.5);
+    rig.send(EngineMessage::Pause);
+    rig.block();
+    rig.send(define_intensity(Some(0.0)));
+    rig.block();
+    rig.send(EngineMessage::Play);
+    assert_eq!(peak(&rig.block()), 0.0, "silent from the start");
+}
+
 #[test]
 fn parameters_glide_at_their_speeds() {
     let mut rig = conditional_rig(serde_json::json!({

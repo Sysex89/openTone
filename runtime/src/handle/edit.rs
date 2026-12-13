@@ -380,28 +380,11 @@ impl AudioEngineHandle {
             M::DeleteCue { bank_id, cue_id } => return self.delete_cue(bank_id, cue_id),
 
             // Session settings.
-            M::DefineParameter { name, definition } => match definition {
-                Some(def) => {
-                    let def = ParameterDef::new(def.default, def.min, def.max)
-                        .with_speed(def.rise, def.fall);
-                    if let Some((id, Some(value))) = self.params.get_mut(&name) {
-                        let clamped = def.clamp(*value);
-                        if clamped != *value {
-                            *value = clamped;
-                            let id = *id;
-                            self.outbox.push_back(Command::SetParam {
-                                id,
-                                value: clamped,
-                                immediate: true,
-                            });
-                        }
-                    }
-                    self.session.parameters.insert(name, def);
-                }
-                None => {
-                    self.session.parameters.remove(&name);
-                }
-            },
+            M::DefineParameter { name, definition } => {
+                let before = self.defaults_read();
+                self.define_parameter(&name, definition);
+                self.follow_defaults(before);
+            }
             M::SetParameterLabels { name, labels } => {
                 if labels.is_empty() {
                     self.session.parameter_labels.remove(&name);
@@ -783,6 +766,33 @@ impl AudioEngineHandle {
             b.remove_cue(cue_id);
         });
         self.forget_cues(|key| key == (bank_id, cue_id))
+    }
+
+    /// Define parameter `name` (`None`: take its definition away). A value set is kept in
+    /// the new range.
+    fn define_parameter(&mut self, name: &str, definition: Option<ParameterDef>) {
+        match definition {
+            Some(def) => {
+                let def =
+                    ParameterDef::new(def.default, def.min, def.max).with_speed(def.rise, def.fall);
+                if let Some((id, Some(value))) = self.params.get_mut(name) {
+                    let clamped = def.clamp(*value);
+                    if clamped != *value {
+                        *value = clamped;
+                        let id = *id;
+                        self.outbox.push_back(Command::SetParam {
+                            id,
+                            value: clamped,
+                            immediate: true,
+                        });
+                    }
+                }
+                self.session.parameters.insert(name.to_string(), def);
+            }
+            None => {
+                self.session.parameters.remove(name);
+            }
+        }
     }
 
     /// Cues for which `gone` holds were deleted: drop the rules that change to them, the

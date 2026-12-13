@@ -651,11 +651,22 @@ fn resolve_cue_references(project: &Project, session: &mut Session) {
 
 /// Rewrite every asset and clip path in `project` that sits inside `root` into a portable
 /// `/`-separated path relative to `root`. Paths outside `root` (or already relative) are left
-/// as they are.
+/// as they are. A relative `root` (the empty folder of a bare file name, say) is taken from
+/// the current directory.
 pub fn rebase_project_paths_relative(project: &mut Project, root: &std::path::Path) {
+    let root = if root.is_relative() {
+        let Ok(here) = std::env::current_dir() else {
+            return;
+        };
+        here.join(root)
+    } else {
+        root.to_path_buf()
+    };
     let rewrite = |raw: &mut String| {
         let path = std::path::Path::new(raw.as_str());
-        if let Ok(rel) = path.strip_prefix(root) {
+        if path.is_absolute()
+            && let Ok(rel) = path.strip_prefix(&root)
+        {
             let parts: Vec<String> = rel
                 .components()
                 .map(|c| c.as_os_str().to_string_lossy().into_owned())
@@ -680,11 +691,12 @@ pub fn rebase_project_paths_relative(project: &mut Project, root: &std::path::Pa
 }
 
 /// Resolve every relative asset and clip path in `project` against `root`, so the engine can
-/// open the files on disk. Already-absolute paths are left as they are.
+/// open the files on disk. Already-absolute paths are left as they are, and so are empty ones
+/// (naming no file, they would name the root folder).
 pub fn resolve_project_paths(project: &mut Project, root: &std::path::Path) {
     let resolve = |raw: &mut String| {
         let path = std::path::Path::new(raw.as_str());
-        if path.is_relative() {
+        if !raw.is_empty() && path.is_relative() {
             let joined = raw
                 .split('/')
                 .fold(root.to_path_buf(), |acc, part| acc.join(part));
@@ -1397,6 +1409,71 @@ mod tests {
         assert!(
             exported.session.state_groups.is_empty(),
             "unrelated state groups are not leaked into .rgxbank"
+        );
+    }
+
+    /// The project's paths: its asset list's, then its clips'.
+    fn paths(project: &Project) -> Vec<String> {
+        let clips = project
+            .session
+            .banks
+            .iter()
+            .flat_map(|b| &b.cues)
+            .flat_map(|c| &c.layers)
+            .flat_map(|l| &l.elements)
+            .flat_map(|e| &e.clips)
+            .map(|c| c.asset_path.clone());
+        project
+            .assets
+            .iter()
+            .map(|a| a.path.clone())
+            .chain(clips)
+            .collect()
+    }
+
+    #[test]
+    fn paths_inside_a_root_given_relative_to_here_are_stored_relative() {
+        let here = std::env::current_dir().unwrap();
+        let wav = here.join("music").join("a.wav");
+        let mut project = sample_project(wav.to_str().unwrap(), 100);
+        // The folder of "song.otp" is "": here.
+        rebase_project_paths_relative(&mut project, std::path::Path::new(""));
+        assert!(
+            paths(&project).iter().all(|p| p == "music/a.wav"),
+            "{:?}",
+            paths(&project)
+        );
+        let mut project = sample_project(wav.to_str().unwrap(), 100);
+        rebase_project_paths_relative(&mut project, std::path::Path::new("music"));
+        assert!(
+            paths(&project).iter().all(|p| p == "a.wav"),
+            "{:?}",
+            paths(&project)
+        );
+    }
+
+    #[test]
+    fn an_empty_path_is_not_resolved_to_the_root() {
+        let mut project = sample_project("/music/a.wav", 100);
+        for asset in &mut project.assets {
+            asset.path.clear();
+        }
+        for bank in &mut project.session.banks {
+            for clip in bank
+                .cues
+                .iter_mut()
+                .flat_map(|c| &mut c.layers)
+                .flat_map(|l| &mut l.elements)
+                .flat_map(|e| &mut e.clips)
+            {
+                clip.asset_path.clear();
+            }
+        }
+        resolve_project_paths(&mut project, std::path::Path::new("/music"));
+        assert!(
+            paths(&project).iter().all(String::is_empty),
+            "{:?}",
+            paths(&project)
         );
     }
 }

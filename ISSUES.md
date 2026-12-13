@@ -9,9 +9,6 @@ when it is fixed; add new ones as they are found.
 
 ### Low
 
-- **Path rebasing/resolution edge cases — daw_core/src/project_util.rs:655-708:
-  rebase_project_paths_relative fails if asset_root is relative while paths are absolute;
-  resolve_project_paths turns empty  asset paths into root.**
 - **parameters::new_label and commands::add_marker generate duplicate names after deletion —
   daw_core/src/handlers/parameters.rs:41-43, daw_core/src/handlers/commands.rs:769-775.**
 - **DawState::update_bank desyncs state.banks from state.session.banks, which can panic in

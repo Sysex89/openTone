@@ -1,8 +1,6 @@
 //! The editor's icons: Lucide (ISC; some derived from Feather, MIT), stored white in
 //! `resources/icons/lucide` (see its README and LICENSE) and tinted where they are shown.
 
-use eframe::egui;
-
 /// Edge of an icon in a button or beside text, in points.
 pub const SIZE: f32 = 14.0;
 

@@ -6,7 +6,6 @@ use daw_core::{
     handlers::cue_edits::{CueEdits, LayerMix},
     state::{DawState, MenuTarget},
 };
-use eframe::egui;
 use runtime::LayerInfo;
 
 /// The column left of the timeline's lanes: the master fader beside the ruler, then a header

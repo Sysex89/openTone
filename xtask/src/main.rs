@@ -84,7 +84,9 @@ fn run_cargo(args: &[&str]) -> bool {
 fn ci() -> ExitCode {
     let started = Instant::now();
     let total = CI_STEPS.len() + 1;
-    println!("\n==> [1/{total}] layers: the editor's daw_core and daw_ui split (see README)");
+    println!(
+        "\n==> [1/{total}] layers: the editor's daw_core / daw_ui / daw_app split (see README)"
+    );
     let broken = check_layers(&workspace_root());
     if !broken.is_empty() {
         for line in &broken {
@@ -152,20 +154,53 @@ const UI_CRATES: &[&str] = &[
     "rfd",
 ];
 
-/// What the editor's crates under the workspace `root` do against their rules: `daw_core`
-/// depends on none of [`UI_CRATES`] (so the compiler keeps egui out of its code), and nothing
-/// in `daw_ui`'s `ui/` builds an engine message, joins undo steps (`daw_core::handlers`
-/// does), or opens system dialogs directly (the host supplies `FileDialogs`). One line per
-/// offence, as `path:line: why`.
+/// Desktop-host crates that `daw_ui` must not depend on: `daw_ui` holds pure embeddable
+/// `egui` panels, while `daw_app` owns the desktop window, dialogs and platform workarounds.
+const DESKTOP_CRATES: &[&str] = &[
+    "eframe",
+    "winit",
+    "rfd",
+    "image",
+    "x11rb",
+    "windows-sys",
+    "objc2",
+    "objc2-foundation",
+    "objc2-app-kit",
+];
+
+/// What the editor's crates under the workspace `root` do against their rules:
+/// - `daw_core` depends on none of [`UI_CRATES`] (so the compiler keeps egui out of its code),
+/// - `daw_ui` depends on none of [`DESKTOP_CRATES`] (so any egui host can embed its panels),
+/// - nothing in `daw_ui`'s `ui/` builds an engine message, joins undo steps
+///   (`daw_core::handlers` does), or opens system dialogs directly (the host supplies
+///   `FileDialogs`).
+///
+/// One line per offence, as `path:line: why`.
 fn check_layers(root: &Path) -> Vec<String> {
     let mut broken = Vec::new();
     match fs::read_to_string(root.join("daw_core/Cargo.toml")) {
         Ok(manifest) => {
-            for (line, why) in manifest_offences(&manifest) {
+            for (line, why) in manifest_offences(
+                &manifest,
+                UI_CRATES,
+                "daw_core depends on a UI crate; draw in daw_ui, or ask the host",
+            ) {
                 broken.push(format!("daw_core/Cargo.toml:{line}: {why}"));
             }
         }
         Err(e) => broken.push(format!("daw_core/Cargo.toml: could not read ({e})")),
+    }
+    match fs::read_to_string(root.join("daw_ui/Cargo.toml")) {
+        Ok(manifest) => {
+            for (line, why) in manifest_offences(
+                &manifest,
+                DESKTOP_CRATES,
+                "daw_ui depends on a desktop-host crate; keep windowing and dialogs in daw_app",
+            ) {
+                broken.push(format!("daw_ui/Cargo.toml:{line}: {why}"));
+            }
+        }
+        Err(e) => broken.push(format!("daw_ui/Cargo.toml: could not read ({e})")),
     }
     let ui = root.join("daw_ui/src/ui");
     let mut files = Vec::new();
@@ -194,9 +229,13 @@ fn check_layers(root: &Path) -> Vec<String> {
     broken
 }
 
-/// The lines of `daw_core`'s Cargo.toml (1-based) that name a crate of [`UI_CRATES`] as a
-/// dependency, and why. Comments do not count.
-fn manifest_offences(text: &str) -> Vec<(usize, &'static str)> {
+/// The lines of a `Cargo.toml` (1-based) that name a crate of `forbidden` as a dependency,
+/// and why. Comments do not count.
+fn manifest_offences(
+    text: &str,
+    forbidden: &[&str],
+    why: &'static str,
+) -> Vec<(usize, &'static str)> {
     let mut found = Vec::new();
     for (i, line) in text.lines().enumerate() {
         let code = line.split('#').next().unwrap_or("");
@@ -204,11 +243,8 @@ fn manifest_offences(text: &str) -> Vec<(usize, &'static str)> {
             continue;
         };
         let name = name.split('.').next().unwrap_or("").trim();
-        if UI_CRATES.contains(&name) {
-            found.push((
-                i + 1,
-                "daw_core depends on a UI crate; draw in daw_ui, or ask the host",
-            ));
+        if forbidden.contains(&name) {
+            found.push((i + 1, why));
         }
     }
     found
@@ -268,8 +304,17 @@ mod tests {
         let lines: Vec<usize> = ui_offences(ui).iter().map(|o| o.0).collect();
         assert_eq!(lines, [1, 3, 5, 6]);
         let manifest = "[dependencies]\nruntime = { path = \"../runtime\" }\n# egui = \"0.37\"\negui = \"0.37\"\neframe.workspace = true";
-        let lines: Vec<usize> = manifest_offences(manifest).iter().map(|o| o.0).collect();
+        let lines: Vec<usize> = manifest_offences(manifest, UI_CRATES, "ui")
+            .iter()
+            .map(|o| o.0)
+            .collect();
         assert_eq!(lines, [4, 5]);
+        let ui_manifest = "[dependencies]\negui = \"0.37\"\neframe = \"0.37\"\nrfd = \"0.18\"";
+        let lines: Vec<usize> = manifest_offences(ui_manifest, DESKTOP_CRATES, "desktop")
+            .iter()
+            .map(|o| o.0)
+            .collect();
+        assert_eq!(lines, [3, 4]);
     }
 
     #[test]
@@ -278,7 +323,11 @@ mod tests {
         let broken = check_layers(&missing);
         assert!(
             broken.iter().any(|s| s.starts_with("daw_core/Cargo.toml:")),
-            "missing manifest should fail: {broken:#?}"
+            "missing daw_core manifest should fail: {broken:#?}"
+        );
+        assert!(
+            broken.iter().any(|s| s.starts_with("daw_ui/Cargo.toml:")),
+            "missing daw_ui manifest should fail: {broken:#?}"
         );
         assert!(
             broken.iter().any(|s| s.starts_with("daw_ui/src/ui:")),

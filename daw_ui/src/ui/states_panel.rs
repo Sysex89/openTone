@@ -1,7 +1,6 @@
 //! The session's state groups (named states a game sets, each playing a cue) and its ducking,
 //! as collapsing sections of the bank browser.
 
-use eframe::egui;
 use runtime::{AudioEngineHandle, Ducking, StateGroup, StateVoice};
 
 use crate::ui::icons::Icon;

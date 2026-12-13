@@ -1,7 +1,6 @@
 //! What a game connected over its live link plays: its voices, parameters, states and
 //! ducking, in a panel along the bottom; and the "Connect to Game" dialog.
 
-use eframe::egui;
 use file_format::live::LiveSnapshot;
 
 use daw_core::live_client::LiveClient;
@@ -9,38 +8,65 @@ use daw_core::state::DawState;
 
 /// The panel, while a game is connected; the connect dialog, while it is open.
 pub fn show(state: &mut DawState, ui: &mut egui::Ui) {
-    connect_dialog(state, ui.ctx());
-    let Some(live) = &state.live else {
-        return;
-    };
-    if !live.is_connected() {
-        state.live = None;
-        state.status_message = Some("The game closed its live link".to_string());
+    show_connect_dialog(state, ui.ctx());
+    if !poll_connection(state) {
         return;
     }
-    let snapshot = live.snapshot();
-    let port = live.port;
-    let mut disconnect = false;
     egui::Panel::bottom("game_panel")
         .resizable(true)
         .default_size(140.0)
         .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.strong(format!("Game (port {port})"));
-                if ui.button("Disconnect").clicked() {
-                    disconnect = true;
-                }
-            });
-            match &snapshot {
-                None => {
-                    ui.weak("Waiting for the game…");
-                }
-                Some(snapshot) => contents(ui, snapshot),
+            show_contents(state, ui);
+        });
+}
+
+/// Draw the connected game snapshot into any host `Ui` (such as a dock tab or panel).
+pub fn show_contents(state: &mut DawState, ui: &mut egui::Ui) {
+    ui.push_id("game_panel", |ui| {
+        if !poll_connection(state) {
+            ui.weak("No game connected.");
+            return;
+        }
+        let Some(live) = &state.live else {
+            return;
+        };
+        let snapshot = live.snapshot();
+        let port = live.port;
+        let mut disconnect = false;
+        ui.horizontal(|ui| {
+            ui.strong(format!("Game (port {port})"));
+            if ui.button("Disconnect").clicked() {
+                disconnect = true;
             }
         });
-    if disconnect {
+        match &snapshot {
+            None => {
+                ui.weak("Waiting for the game…");
+            }
+            Some(snapshot) => contents(ui, snapshot),
+        }
+        if disconnect {
+            state.live = None;
+        }
+    });
+}
+
+/// Show the "Connect to Game" window while `state.connect_open` is true.
+pub fn show_connect_dialog(state: &mut DawState, ctx: &egui::Context) {
+    connect_dialog(state, ctx);
+}
+
+/// Drop a closed live link (with a status message) and report whether one is still active.
+fn poll_connection(state: &mut DawState) -> bool {
+    let Some(live) = &state.live else {
+        return false;
+    };
+    if !live.is_connected() {
         state.live = None;
+        state.status_message = Some("The game closed its live link".to_string());
+        return false;
     }
+    true
 }
 
 /// The snapshot, in columns.

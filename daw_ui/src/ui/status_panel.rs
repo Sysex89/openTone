@@ -6,7 +6,6 @@ use daw_core::handlers::project::{attempt_export, save_project};
 use daw_core::state::DawState;
 use daw_core::state::GuardedAction;
 use daw_core::utils::time_format::format_time;
-use eframe::egui;
 
 /// How long a status message stays, in seconds.
 pub const STATUS_SECONDS: f64 = 8.0;
@@ -29,50 +28,72 @@ fn expire_status(state: &mut DawState, now: f64) {
 }
 
 impl StatusPanel {
+    /// Draw the status bar inside a bottom [`egui::Panel`].
     pub fn show(
         state: &mut DawState,
         engine_handle: &mut runtime::AudioEngineHandle,
         dialogs: &dyn FileDialogs,
         parent: &mut egui::Ui,
     ) {
-        let ctx = &parent.ctx().clone();
-        expire_status(state, ctx.input(|i| i.time));
         egui::Panel::bottom("status_panel").show(parent, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(state.get_selected_path());
+            Self::show_contents(state, engine_handle, dialogs, ui);
+        });
+    }
+
+    /// Draw the status bar into any host `Ui` (such as a toolbar or bottom strip).
+    pub fn show_contents(
+        state: &mut DawState,
+        engine_handle: &mut runtime::AudioEngineHandle,
+        dialogs: &dyn FileDialogs,
+        ui: &mut egui::Ui,
+    ) {
+        ui.push_id("status_panel", |ui| {
+            Self::contents(state, engine_handle, dialogs, ui);
+        });
+    }
+
+    fn contents(
+        state: &mut DawState,
+        engine_handle: &mut runtime::AudioEngineHandle,
+        dialogs: &dyn FileDialogs,
+        ui: &mut egui::Ui,
+    ) {
+        let ctx = &ui.ctx().clone();
+        expire_status(state, ctx.input(|i| i.time));
+        ui.horizontal(|ui| {
+            ui.label(state.get_selected_path());
+            ui.separator();
+            ui.label(format!(
+                "Playhead: {}",
+                format_time(state.playhead_position, state.sample_rate)
+            ));
+            ui.separator();
+            project_controls(ui, state, engine_handle, dialogs, ctx);
+            ui.separator();
+            history_controls(ui, state, engine_handle);
+            ui.separator();
+            snap_controls(ui, state);
+            problems(ui, state, engine_handle, dialogs);
+            other_voices(ui, state, engine_handle);
+            ui.separator();
+            if state.live.is_some() {
+                ui.label("Watching a game");
+            } else if ui
+                .button("Connect to Game…")
+                .on_hover_text("Watch what a running game plays, over its live link")
+                .clicked()
+            {
+                state.connect_open = true;
+            }
+            let loading = engine_handle.loads_in_progress();
+            if loading > 0 {
                 ui.separator();
-                ui.label(format!(
-                    "Playhead: {}",
-                    format_time(state.playhead_position, state.sample_rate)
-                ));
+                ui.label(format!("Loading {loading} audio file(s)..."));
+            }
+            if let Some(msg) = &state.status_message {
                 ui.separator();
-                project_controls(ui, state, engine_handle, dialogs, ctx);
-                ui.separator();
-                history_controls(ui, state, engine_handle);
-                ui.separator();
-                snap_controls(ui, state);
-                problems(ui, state, engine_handle, dialogs);
-                other_voices(ui, state, engine_handle);
-                ui.separator();
-                if state.live.is_some() {
-                    ui.label("Watching a game");
-                } else if ui
-                    .button("Connect to Game…")
-                    .on_hover_text("Watch what a running game plays, over its live link")
-                    .clicked()
-                {
-                    state.connect_open = true;
-                }
-                let loading = engine_handle.loads_in_progress();
-                if loading > 0 {
-                    ui.separator();
-                    ui.label(format!("Loading {loading} audio file(s)..."));
-                }
-                if let Some(msg) = &state.status_message {
-                    ui.separator();
-                    ui.label(msg);
-                }
-            });
+                ui.label(msg);
+            }
         });
     }
 }

@@ -1,7 +1,7 @@
 //! The editor's colours: one fixed palette, after Windows 95 (medium-light greys, navy
 //! selection). It is the UI's alone; the editor's state does not hold it.
 
-use eframe::egui::Color32;
+use egui::Color32;
 use std::sync::LazyLock;
 
 /// The palette the editor draws with.

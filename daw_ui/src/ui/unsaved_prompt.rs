@@ -6,7 +6,6 @@ use daw_core::dialogs::FileDialogs;
 use daw_core::handlers::project;
 use daw_core::state::DawState;
 use daw_core::state::GuardedAction;
-use eframe::egui;
 
 /// What the question says `action` is about to do.
 fn before(action: &GuardedAction) -> &'static str {

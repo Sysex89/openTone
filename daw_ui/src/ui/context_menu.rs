@@ -8,7 +8,6 @@ use daw_core::dialogs::FileDialogs;
 use daw_core::handlers::commands::{self, LoopEnd};
 use daw_core::handlers::{clip_edit, cue_edits::CueEdits};
 use daw_core::state::{ContextMenuState, DawState, MenuTarget};
-use eframe::egui;
 
 pub struct ContextMenu;
 

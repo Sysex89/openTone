@@ -1,13 +1,15 @@
-//! The editor's egui panels, drawn over [`daw_core`]'s state, and the desktop app that hosts
-//! them. `ui/` only draws and reports what the user changed; the edits are made by
-//! `daw_core::handlers`.
+//! The editor's embeddable `egui` panels, drawn over [`daw_core`]'s state. `ui/` only draws
+//! and reports what the user changed; the edits are made by `daw_core::handlers`, and file
+//! dialogs are asked of the host through `daw_core::dialogs::FileDialogs`.
+//!
+//! Nothing here depends on `eframe`, `rfd`, or OS windowing: any host with an `egui` context
+//! (the standalone desktop app in `daw_app`, or a game's own editor) can embed the individual
+//! panes (`*_contents`) or the full standalone layout ([`app::draw_ui`]).
 
 pub use runtime::{AudioEngineHandle, ElementType, EngineMessage, LayerInfo};
 
-// The app shell: the window, and what the platform tells it
+// Frame driver and standalone panel layout
 pub mod app;
-pub mod dialogs;
-pub mod platform;
 
 // UI component modules
 pub mod ui {

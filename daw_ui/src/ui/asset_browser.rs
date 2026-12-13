@@ -7,106 +7,134 @@ use daw_core::handlers::assets::{
 };
 use daw_core::handlers::selection::SelectionHandler;
 use daw_core::state::DawState;
-use eframe::egui;
 use std::collections::HashMap;
 use std::sync::Arc;
 
 pub struct AssetBrowser;
 
 impl AssetBrowser {
+    /// Draw the Assets pane inside a left-side [`egui::Panel`].
     pub fn show(
         state: &mut DawState,
         engine: &mut runtime::AudioEngineHandle,
         dialogs: &dyn FileDialogs,
         ui: &mut egui::Ui,
     ) {
+        Self::show_with_hint(state, engine, dialogs, None, ui);
+    }
+
+    /// Draw the Assets pane inside a left-side [`egui::Panel`], optionally replacing the
+    /// default drag-and-drop hint with a host-supplied `(label, hover_text)` note.
+    pub fn show_with_hint(
+        state: &mut DawState,
+        engine: &mut runtime::AudioEngineHandle,
+        dialogs: &dyn FileDialogs,
+        drop_hint: Option<(&str, &str)>,
+        ui: &mut egui::Ui,
+    ) {
         egui::Panel::left("side_panel").show(ui, |ui| {
-            ui.heading("Assets");
+            Self::show_contents(state, engine, dialogs, drop_hint, ui);
+        });
+    }
 
-            // Import File button (WAV is the only format the engine can decode)
-            if ui.button("Import File").clicked() {
-                pick_and_import(state, dialogs);
-            }
-            if crate::platform::file_drops_unavailable() {
-                ui.small(format!(
-                    "Dropping files needs {}=1 under Wayland",
-                    crate::platform::X11_ENV
-                ))
-                .on_hover_text(
-                    "The windowing library cannot receive drag and drop on Wayland; \
-                     with this set the editor runs through XWayland.",
-                );
-            } else {
-                ui.small("…or drop WAV files or folders onto the window");
-            }
+    /// Draw the Assets pane into any host `Ui` (such as a dock tab or side panel).
+    pub fn show_contents(
+        state: &mut DawState,
+        engine: &mut runtime::AudioEngineHandle,
+        dialogs: &dyn FileDialogs,
+        drop_hint: Option<(&str, &str)>,
+        ui: &mut egui::Ui,
+    ) {
+        ui.push_id("asset_browser", |ui| {
+            Self::contents(state, engine, dialogs, drop_hint, ui);
+        });
+    }
 
-            let usage: HashMap<String, AssetUsage> = asset_usage(engine.session())
-                .into_iter()
-                .map(|(path, usage)| (path.to_string(), usage))
-                .collect();
-            let unused: Vec<String> = state
-                .imported_assets
-                .iter()
-                .filter(|a| !usage.contains_key(a.as_str()))
-                .cloned()
-                .collect();
-            let mut remove: Option<Vec<String>> = None;
-            if ui
-                .add_enabled(!unused.is_empty(), egui::Button::new("Remove unused"))
-                .on_hover_text("Take the files no clip uses out of Assets")
-                .on_disabled_hover_text("Every file in Assets is used by a clip")
-                .clicked()
-            {
-                remove = Some(unused);
-            }
+    fn contents(
+        state: &mut DawState,
+        engine: &mut runtime::AudioEngineHandle,
+        dialogs: &dyn FileDialogs,
+        drop_hint: Option<(&str, &str)>,
+        ui: &mut egui::Ui,
+    ) {
+        ui.heading("Assets");
 
-            ui.separator();
+        // Import File button (WAV is the only format the engine can decode)
+        if ui.button("Import File").clicked() {
+            pick_and_import(state, dialogs);
+        }
+        if let Some((label, hover)) = drop_hint {
+            ui.small(label).on_hover_text(hover);
+        } else {
+            ui.small("…or drop WAV files or folders onto the window");
+        }
 
-            // Asset list with drag and drop
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                for asset_id in &state.imported_assets.clone() {
-                    let label_text = file_name(asset_id).trim_end_matches(".wav");
-                    let used = usage.get(asset_id).copied();
+        let usage: HashMap<String, AssetUsage> = asset_usage(engine.session())
+            .into_iter()
+            .map(|(path, usage)| (path.to_string(), usage))
+            .collect();
+        let unused: Vec<String> = state
+            .imported_assets
+            .iter()
+            .filter(|a| !usage.contains_key(a.as_str()))
+            .cloned()
+            .collect();
+        let mut remove: Option<Vec<String>> = None;
+        if ui
+            .add_enabled(!unused.is_empty(), egui::Button::new("Remove unused"))
+            .on_hover_text("Take the files no clip uses out of Assets")
+            .on_disabled_hover_text("Every file in Assets is used by a clip")
+            .clicked()
+        {
+            remove = Some(unused);
+        }
 
-                    let item_id = ui.scope_id().with(asset_id);
-                    let response = ui
-                        .horizontal(|ui| {
-                            Self::audition_button(ui, engine, asset_id);
-                            // Right to left: the remove button, then the item in the rest.
-                            let row = egui::vec2(ui.available_width(), ASSET_ROW_HEIGHT);
-                            let layout = egui::Layout::right_to_left(egui::Align::Center);
-                            ui.allocate_ui_with_layout(row, layout, |ui| {
-                                if Self::remove_button(ui, used).clicked() {
-                                    remove = Some(vec![asset_id.clone()]);
-                                }
-                                ui.dnd_drag_source(item_id, Arc::new(asset_id.clone()), |ui| {
-                                    Self::draw_asset_item(ui, asset_id, label_text, used, state)
-                                })
-                                .response
+        ui.separator();
+
+        // Asset list with drag and drop
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            for asset_id in &state.imported_assets.clone() {
+                let label_text = file_name(asset_id).trim_end_matches(".wav");
+                let used = usage.get(asset_id).copied();
+
+                let item_id = ui.scope_id().with(asset_id);
+                let response = ui
+                    .horizontal(|ui| {
+                        Self::audition_button(ui, engine, asset_id);
+                        // Right to left: the remove button, then the item in the rest.
+                        let row = egui::vec2(ui.available_width(), ASSET_ROW_HEIGHT);
+                        let layout = egui::Layout::right_to_left(egui::Align::Center);
+                        ui.allocate_ui_with_layout(row, layout, |ui| {
+                            if Self::remove_button(ui, used).clicked() {
+                                remove = Some(vec![asset_id.clone()]);
+                            }
+                            ui.dnd_drag_source(item_id, Arc::new(asset_id.clone()), |ui| {
+                                Self::draw_asset_item(ui, asset_id, label_text, used, state)
                             })
-                            .inner
+                            .response
                         })
-                        .inner;
+                        .inner
+                    })
+                    .inner;
 
-                    if response.clicked() {
-                        SelectionHandler::handle_asset_click(state, asset_id);
-                    }
-                    response.context_menu(|ui| {
-                        if ui
-                            .add_enabled(used.is_none(), egui::Button::new("Remove from Assets"))
-                            .on_disabled_hover_text(in_use_text(used))
-                            .clicked()
-                        {
-                            remove = Some(vec![asset_id.clone()]);
-                            ui.close();
-                        }
-                    });
+                if response.clicked() {
+                    SelectionHandler::handle_asset_click(state, asset_id);
                 }
-            });
-            if let Some(paths) = remove {
-                remove_assets(state, engine, &paths);
+                response.context_menu(|ui| {
+                    if ui
+                        .add_enabled(used.is_none(), egui::Button::new("Remove from Assets"))
+                        .on_disabled_hover_text(in_use_text(used))
+                        .clicked()
+                    {
+                        remove = Some(vec![asset_id.clone()]);
+                        ui.close();
+                    }
+                });
             }
         });
+        if let Some(paths) = remove {
+            remove_assets(state, engine, &paths);
+        }
     }
 
     /// The button taking an asset out of the list; only for files no clip uses.
@@ -119,13 +147,40 @@ impl AssetBrowser {
         .on_disabled_hover_text(in_use_text(used))
     }
 
+    /// Import `paths` dropped from a file manager, placing them onto the track at `pointer`
+    /// (if any), and write a summary to `state.status_message`.
+    pub fn import_dropped_files(
+        state: &mut DawState,
+        engine: &mut runtime::AudioEngineHandle,
+        paths: impl IntoIterator<Item = std::path::PathBuf>,
+        pointer: Option<egui::Pos2>,
+    ) {
+        let report = import_paths(state, paths);
+        let mut message = report.message();
+        if let Some(pos) = pointer
+            && let Some(placed) = daw_core::handlers::drag_drop::place_dropped_files(
+                state,
+                engine,
+                pos.to_core(),
+                &report.files,
+            )
+        {
+            message = format!("{message}; {placed}");
+        }
+        state.status_message = Some(message);
+    }
+
     /// Import files dropped onto the window from the file manager, placing them on the track
     /// they were dropped on, if any; and while files are being dragged over the window, say
     /// what dropping them will do.
+    ///
+    /// Pass `system_pointer` from a native host when its windowing backend omits the pointer
+    /// position on OS drops; without a native window (as in tests), egui's pointer is used.
     pub fn accept_dropped_files(
         state: &mut DawState,
         engine: &mut runtime::AudioEngineHandle,
         ctx: &egui::Context,
+        system_pointer: Option<egui::Pos2>,
     ) {
         let (hovering, dropped) = ctx.input(|i| {
             let paths = i
@@ -138,25 +193,13 @@ impl AssetBrowser {
         });
         if !dropped.is_empty() {
             // The system's pointer; without a native window (tests), egui's.
-            let pointer = crate::platform::pointer_in_window(ctx).or_else(|| {
+            let pointer = system_pointer.or_else(|| {
                 ctx.input(|i| i.viewport().inner_rect)
                     .is_none()
                     .then(|| ctx.input(|i| i.pointer.latest_pos()))
                     .flatten()
             });
-            let report = import_paths(state, dropped);
-            let mut message = report.message();
-            if let Some(pos) = pointer
-                && let Some(placed) = daw_core::handlers::drag_drop::place_dropped_files(
-                    state,
-                    engine,
-                    pos.to_core(),
-                    &report.files,
-                )
-            {
-                message = format!("{message}; {placed}");
-            }
-            state.status_message = Some(message);
+            Self::import_dropped_files(state, engine, dropped, pointer);
         }
         if hovering {
             let painter = ctx.layer_painter(egui::LayerId::new(

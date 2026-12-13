@@ -7,7 +7,7 @@ use daw_core::dialogs::NoDialogs;
 use daw_core::handlers::selection::SelectionHandler;
 use daw_core::state::DawState;
 use daw_ui::app::draw_ui;
-use eframe::egui::{self, Key, Modifiers};
+use egui::{Key, Modifiers};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use runtime::{
@@ -3910,4 +3910,57 @@ fn a_number_field_dragged_with_a_pause_undoes_in_one_step() {
         SR as u64,
         "one undo, the whole drag"
     );
+}
+
+#[test]
+fn panels_can_be_embedded_into_arbitrary_host_uis_without_root_panels() {
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1400.0, 900.0))
+        .build_ui_state(
+            |ui, app: &mut App| {
+                let ctx = ui.ctx().clone();
+                daw_ui::app::tick(&mut app.state, &mut app.engine, &ctx);
+                egui::CentralPanel::default().show(ui, |ui| {
+                    ui.columns(3, |cols| {
+                        daw_ui::ui::bank_browser::BankBrowser::show_contents(
+                            &mut app.state,
+                            &mut app.engine,
+                            &NoDialogs,
+                            &mut cols[0],
+                        );
+                        daw_ui::app::show_timeline_pane(
+                            &mut app.state,
+                            &mut app.engine,
+                            &mut cols[1],
+                        );
+                        daw_ui::ui::inspector::Inspector::show_contents(
+                            &mut app.state,
+                            &mut app.engine,
+                            &mut cols[2],
+                        );
+                    });
+                    ui.separator();
+                    daw_ui::ui::asset_browser::AssetBrowser::show_contents(
+                        &mut app.state,
+                        &mut app.engine,
+                        &NoDialogs,
+                        None,
+                        ui,
+                    );
+                    daw_ui::ui::status_panel::StatusPanel::show_contents(
+                        &mut app.state,
+                        &mut app.engine,
+                        &NoDialogs,
+                        ui,
+                    );
+                    daw_ui::ui::game_panel::show_contents(&mut app.state, ui);
+                });
+                daw_ui::app::show_overlays(&mut app.state, &mut app.engine, &NoDialogs, &ctx);
+            },
+            app(),
+        );
+    harness.run_steps(3);
+    // Controls rendered inside host-managed columns reach the engine as usual.
+    click(&mut harness, "New Bank");
+    assert_eq!(harness.state().engine.session().banks.len(), 2);
 }

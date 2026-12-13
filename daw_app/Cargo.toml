@@ -1,0 +1,33 @@
+[package]
+name = "daw_app"
+version = "0.1.0"
+edition = "2024"
+description = "The desktop host for the openTone editor: the eframe window, system file dialogs and platform workarounds over daw_ui."
+
+[[bin]]
+name = "daw"
+path = "src/main.rs"
+
+[dependencies]
+daw_core = { path = "../daw_core" }
+daw_ui = { path = "../daw_ui" }
+runtime = { path = "../runtime" }
+egui = "0.37.0"
+eframe = "0.37.0"
+rfd = "0.18"
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+# For `with_x11` (see `platform::X11_ENV`); the same winit eframe uses.
+[target.'cfg(target_os = "linux")'.dependencies]
+winit = { version = "0.30", default-features = false, features = ["x11"] }
+# Where the pointer is when files are dropped (see `platform::pointer_in_window`); the
+# windowing library reports no position with them. These are already in the tree through it.
+x11rb = "0.13"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", features = ["NSArray", "NSGeometry"] }
+objc2-app-kit = { version = "0.3", features = ["NSEvent", "NSScreen", "NSResponder", "objc2-core-foundation"] }

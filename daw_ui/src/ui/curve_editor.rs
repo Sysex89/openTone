@@ -1,6 +1,5 @@
 //! A small graph for editing a volume curve: parameter value across, gain in decibels up.
 
-use eframe::egui;
 use runtime::VolumeCurve;
 
 /// Highest gain the graph shows, in decibels.

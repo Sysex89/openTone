@@ -3,10 +3,11 @@
 Concise, project-specific guidance for AI assistants working in this repo. Focus on real architectural facts—avoid speculative redesigns unless explicitly asked.
 
 ## 1. Workspace & Crates
-Rust cargo workspace (root `Cargo.toml`) with 4 crates (plus `xtask` for CI):
+Rust cargo workspace (root `Cargo.toml`) with 5 crates (plus `xtask` for CI):
 - `runtime/`: real-time audio engine (cpal + ringbuf + rubato). Embeddable; provides `start_audio_engine()`, message-based control and `load_export()` for runtime exports. Depends on `file_format` for the export model.
 - `daw_core/`: the authoring tool without its window: `DawState`, and the handlers that drive the engine by sending `EngineMessage`s and reacting to `UIEvent`s. No egui; file dialogs are asked of the host through `dialogs::FileDialogs`.
-- `daw_ui/`: the egui/eframe panels over `daw_core`, and the desktop app (binary `daw`) that hosts them.
+- `daw_ui/`: the embeddable `egui` panels over `daw_core` (no `eframe`, `rfd`, or windowing backend). Each panel exposes `show_contents` for host docks/tabs plus a root-panel `show` wrapper; `daw_ui::app` exposes composable `tick`, `handle_shortcuts`, `show_timeline_pane`, `show_overlays`, and the full standalone `draw_ui` / `draw_ui_with`.
+- `daw_app/`: the standalone desktop host (binary `daw`) over `daw_ui`: `eframe` window (`DawApp`), `rfd` dialogs (`SystemDialogs`), and OS workarounds (`platform.rs`).
 - `file_format/`: editable project format (`.rgxproj`, JSON, versioned with migrations) and the runtime export (`.otex`: a magic/version header then postcard, which is not self-describing, so any change to the export model needs a new major `CURRENT_EXPORT_VERSION`; names of banks, cues, layers and elements are kept unless `include_debug_names` is off; `export::bundle` copies the audio into `<name>_assets` beside it) plus export diagnostics. Sample positions in an export are at its `sample_rate`; `runtime/src/export.rs` rescales them to the engine rate.
 
 Always keep the audio thread real-time safe: no disk IO, no blocking, no allocating or freeing memory. `runtime/tests/realtime.rs` enforces this with a counting allocator; extend its scenario when you add an engine path.
@@ -24,7 +25,7 @@ Per block (`AudioEngine::render`, at most `MAX_BLOCK_FRAMES` per step): apply co
 `create_engine(rate, channels)` returns a handle and an engine without starting a thread or device; tests and offline rendering call `AudioEngine::process_block` directly.
 
 ## 3. DAW (egui) Structure
-Entry: `daw_ui/src/main.rs` → `DawApp` (`daw_ui/src/app.rs`). Update loop:
+Entry: `daw_app/src/main.rs` → `DawApp` (`daw_app/src/app.rs`) → `daw_ui::app::draw_ui_with`. Update loop:
 1. `handle_engine_events` polls the handle, updates `DawState`, advances pending asset drops and finishes a background project load (`finish_project_load`).
 2. `handle_shortcuts` (Ctrl+S, Ctrl+Shift+S, Ctrl+Z, Ctrl+Shift+Z / Ctrl+Y, Space play/pause, Home / Enter return to start, Delete / Backspace delete the selection, Ctrl+D duplicate it). It runs before the panels so a focused button never also gets Space or Enter, and stands aside only while a text field has focus. The actions shared with buttons and menus are in `handlers/commands.rs`. `ui/shortcuts.rs` lists every keyboard and mouse shortcut for the `?` overlay: update it with them.
 3. Panels: `StatusPanel` (new/save/save as/load/export, undo/redo, snap, status message), `BankBrowser` (banks and cues, bank import/export, load/unload), `AssetBrowser`, `Inspector` (selected element's name and behavior settings, selected clip's gain, engine parameter test values), `ContextMenu` (right-click menu chosen by `MenuTarget`: empty track space at a time, element and its selection, clip, ruler), `unsaved_prompt::show` (the "save changes?" modal), `TransportControls`, `LayerMixer` (per-track name, M/S/volume/pan, move up/down, delete), `Timeline`.

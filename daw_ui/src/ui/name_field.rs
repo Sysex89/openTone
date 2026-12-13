@@ -1,7 +1,5 @@
 //! A one-line text field for renaming something the engine owns.
 
-use eframe::egui;
-
 /// Show a text field holding `current` and return the new name once an edit is finished:
 /// Enter, or focus moving elsewhere (a click outside counts, in the frame of the press).
 /// Escape abandons the edit, and an empty or unchanged name is ignored.

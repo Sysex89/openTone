@@ -3,7 +3,6 @@ use crate::ui::icons::Icon;
 use daw_core::dialogs::FileDialogs;
 use daw_core::handlers::{banks, project, session};
 use daw_core::state::DawState;
-use eframe::egui;
 use runtime::{BankId, BankInfo, CueId, CueInfo, LoadPriority};
 
 pub struct BankBrowser;
@@ -19,48 +18,70 @@ enum Asked {
 }
 
 impl BankBrowser {
+    /// Draw the Banks pane inside a left-side [`egui::Panel`].
     pub fn show(
         state: &mut DawState,
         engine: &mut AudioEngineHandle,
         dialogs: &dyn FileDialogs,
         parent: &mut egui::Ui,
     ) {
-        let ctx = &parent.ctx().clone();
         egui::Panel::left("bank_browser")
             .default_size(250.0)
             .resizable(true)
             .show(parent, |ui| {
-                ui.heading("Banks");
-                if state.session.is_some() {
-                    session_settings(ui, state, engine);
-                    ui.separator();
-                }
-                let mut asked = toolbar(ui, state, engine, dialogs);
-                ui.separator();
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    for bank in &state.banks {
-                        let is_current = state.current_bank_id == Some(bank.id);
-                        asked = bank_row(ui, engine, bank, is_current).or(asked.take());
-                        if is_current {
-                            asked = cue_rows(ui, state, engine, bank).or(asked.take());
-                        }
-                        load_row(ui, engine, bank);
-                        ui.separator();
-                    }
-                });
-                if let Some(asked) = asked {
-                    do_asked(state, engine, dialogs, asked);
-                }
-                if let Some(session) = &state.session {
-                    ui.separator();
-                    ui.small(format!("Loaded banks: {}", session.loaded_bank_ids.len()));
-                    ui.small(format!(
-                        "Sample rate: {} Hz",
-                        session.global_settings.sample_rate
-                    ));
-                }
+                Self::show_contents(state, engine, dialogs, ui);
             });
-        rename_dialogs(state, engine, ctx);
+    }
+
+    /// Draw the Banks pane into any host `Ui` (such as a dock tab or side panel).
+    pub fn show_contents(
+        state: &mut DawState,
+        engine: &mut AudioEngineHandle,
+        dialogs: &dyn FileDialogs,
+        ui: &mut egui::Ui,
+    ) {
+        let ctx = ui.ctx().clone();
+        ui.push_id("bank_browser", |ui| {
+            Self::contents(state, engine, dialogs, ui);
+        });
+        rename_dialogs(state, engine, &ctx);
+    }
+
+    fn contents(
+        state: &mut DawState,
+        engine: &mut AudioEngineHandle,
+        dialogs: &dyn FileDialogs,
+        ui: &mut egui::Ui,
+    ) {
+        ui.heading("Banks");
+        if state.session.is_some() {
+            session_settings(ui, state, engine);
+            ui.separator();
+        }
+        let mut asked = toolbar(ui, state, engine, dialogs);
+        ui.separator();
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            for bank in &state.banks {
+                let is_current = state.current_bank_id == Some(bank.id);
+                asked = bank_row(ui, engine, bank, is_current).or(asked.take());
+                if is_current {
+                    asked = cue_rows(ui, state, engine, bank).or(asked.take());
+                }
+                load_row(ui, engine, bank);
+                ui.separator();
+            }
+        });
+        if let Some(asked) = asked {
+            do_asked(state, engine, dialogs, asked);
+        }
+        if let Some(session) = &state.session {
+            ui.separator();
+            ui.small(format!("Loaded banks: {}", session.loaded_bank_ids.len()));
+            ui.small(format!(
+                "Sample rate: {} Hz",
+                session.global_settings.sample_rate
+            ));
+        }
     }
 }
 

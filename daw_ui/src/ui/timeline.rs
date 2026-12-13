@@ -18,7 +18,6 @@ use daw_core::{
     utils::coordinates::*,
     utils::time_format::*,
 };
-use eframe::egui;
 use std::collections::HashMap;
 use std::sync::Arc;
 

@@ -4,7 +4,6 @@
 //! `From` impls.
 
 use daw_core::utils::geometry::{Pos, Rect, Vec2};
-use eframe::egui;
 
 /// A value of the state's geometry, as egui's.
 pub trait ToEgui {

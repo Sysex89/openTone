@@ -5,7 +5,6 @@ use crate::{AudioEngineHandle, ui::name_field::name_field};
 use daw_core::handlers::cue_edits::{self, CueEdits, MIN_ELEMENT_SECONDS};
 use daw_core::handlers::{clip_edit, parameters};
 use daw_core::state::DawState;
-use eframe::egui;
 use file_format::behavior::DEFAULT_SWITCH_FADE_MS;
 use file_format::behavior::{behavior_from_params, behavior_params, random_params, random_spec};
 use file_format::project::model::{
@@ -37,85 +36,96 @@ struct CueCtx<'a> {
 }
 
 impl Inspector {
+    /// Draw the Inspector pane inside a right-side [`egui::Panel`].
     pub fn show(state: &mut DawState, engine: &mut AudioEngineHandle, parent: &mut egui::Ui) {
         egui::Panel::right("inspector")
             .default_size(280.0)
             .resizable(true)
             .show(parent, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    ui.heading("Inspector");
-                    let (Some(bank_id), Some(cue_id)) =
-                        (state.current_bank_id, state.current_cue_id)
-                    else {
-                        ui.label("No cue selected");
-                        return;
-                    };
-                    let selected_clip = state.selection.selected_clip_id.and_then(|id| {
-                        elements(state).find_map(|e| e.clips.iter().find(|c| c.id == id).cloned())
-                    });
-                    let selected_element = state
-                        .selection
-                        .selected_element_id
-                        .and_then(|id| elements(state).find(|e| e.id == id).cloned());
-                    let selected_layer = state.selection.selected_layer_id.and_then(|id| {
-                        state
-                            .current_cue()?
-                            .layers
-                            .iter()
-                            .find(|l| l.id == id)
-                            .cloned()
-                    });
-                    let mut ctx = CueCtx {
-                        edits: CueEdits::new(&mut *engine, bank_id, cue_id)
-                            .during_drag(crate::ui::drag::drag_under_way(ui)),
-                        state: &*state,
-                    };
-                    if let Some(clip) = &selected_clip {
-                        clip_section(ui, engine, clip, state.sample_rate);
-                    } else if let Some(element) = &selected_element {
-                        element_section(ui, &mut ctx, element);
-                    } else if let Some(layer) = &selected_layer {
-                        track_section(ui, &mut ctx, layer);
-                    } else if let Some(marker) = state.selection.selected_marker_id.and_then(|id| {
-                        state
-                            .current_cue()?
-                            .markers
-                            .iter()
-                            .find(|m| m.id == id)
-                            .cloned()
-                    }) {
-                        marker_section(ui, &mut ctx, &marker);
-                    } else if let Some(jump) = state.selection.selected_jump_id.and_then(|id| {
-                        state
-                            .current_cue()?
-                            .jumps
-                            .iter()
-                            .find(|j| j.id == id)
-                            .cloned()
-                    }) {
-                        jump_section(ui, &mut ctx, &jump);
-                    } else if let Some(tempo) = state.selection.selected_tempo_id.and_then(|id| {
-                        state
-                            .current_cue()?
-                            .tempo
-                            .iter()
-                            .find(|t| t.id == id)
-                            .cloned()
-                    }) {
-                        tempo_section(ui, &mut ctx, &tempo);
-                    } else {
-                        ui.label(
-                            "Select an element, a clip or a track (by its header) to edit its \
-                             settings.",
-                        );
-                        if let Some(cue) = state.current_cue().cloned() {
-                            ui.separator();
-                            cue_section(ui, &mut ctx, &cue);
-                        }
-                    }
-                    parameters_section(ui, engine, state);
-                });
+                Self::show_contents(state, engine, ui);
             });
+    }
+
+    /// Draw the Inspector pane into any host `Ui` (such as a dock tab or side panel).
+    pub fn show_contents(state: &mut DawState, engine: &mut AudioEngineHandle, ui: &mut egui::Ui) {
+        ui.push_id("inspector", |ui| {
+            Self::contents(state, engine, ui);
+        });
+    }
+
+    fn contents(state: &mut DawState, engine: &mut AudioEngineHandle, ui: &mut egui::Ui) {
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            ui.heading("Inspector");
+            let (Some(bank_id), Some(cue_id)) = (state.current_bank_id, state.current_cue_id)
+            else {
+                ui.label("No cue selected");
+                return;
+            };
+            let selected_clip = state.selection.selected_clip_id.and_then(|id| {
+                elements(state).find_map(|e| e.clips.iter().find(|c| c.id == id).cloned())
+            });
+            let selected_element = state
+                .selection
+                .selected_element_id
+                .and_then(|id| elements(state).find(|e| e.id == id).cloned());
+            let selected_layer = state.selection.selected_layer_id.and_then(|id| {
+                state
+                    .current_cue()?
+                    .layers
+                    .iter()
+                    .find(|l| l.id == id)
+                    .cloned()
+            });
+            let mut ctx = CueCtx {
+                edits: CueEdits::new(&mut *engine, bank_id, cue_id)
+                    .during_drag(crate::ui::drag::drag_under_way(ui)),
+                state: &*state,
+            };
+            if let Some(clip) = &selected_clip {
+                clip_section(ui, engine, clip, state.sample_rate);
+            } else if let Some(element) = &selected_element {
+                element_section(ui, &mut ctx, element);
+            } else if let Some(layer) = &selected_layer {
+                track_section(ui, &mut ctx, layer);
+            } else if let Some(marker) = state.selection.selected_marker_id.and_then(|id| {
+                state
+                    .current_cue()?
+                    .markers
+                    .iter()
+                    .find(|m| m.id == id)
+                    .cloned()
+            }) {
+                marker_section(ui, &mut ctx, &marker);
+            } else if let Some(jump) = state.selection.selected_jump_id.and_then(|id| {
+                state
+                    .current_cue()?
+                    .jumps
+                    .iter()
+                    .find(|j| j.id == id)
+                    .cloned()
+            }) {
+                jump_section(ui, &mut ctx, &jump);
+            } else if let Some(tempo) = state.selection.selected_tempo_id.and_then(|id| {
+                state
+                    .current_cue()?
+                    .tempo
+                    .iter()
+                    .find(|t| t.id == id)
+                    .cloned()
+            }) {
+                tempo_section(ui, &mut ctx, &tempo);
+            } else {
+                ui.label(
+                    "Select an element, a clip or a track (by its header) to edit its \
+                     settings.",
+                );
+                if let Some(cue) = state.current_cue().cloned() {
+                    ui.separator();
+                    cue_section(ui, &mut ctx, &cue);
+                }
+            }
+            parameters_section(ui, engine, state);
+        });
     }
 }
 

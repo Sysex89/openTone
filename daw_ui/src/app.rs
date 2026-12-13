@@ -1,4 +1,17 @@
-use crate::dialogs::SystemDialogs;
+//! Frame driver and standalone panel layout for the `egui` editor.
+//!
+//! Embedded hosts (a game's own editor, with docks or tabs) can drive the editor piece by
+//! piece:
+//! 1. Call [`tick`] each frame to poll the engine, advance waveform overviews, and install the
+//!    bundled SVG icons.
+//! 2. Call [`handle_shortcuts`] when an openTone pane has keyboard focus.
+//! 3. Draw whichever panes fit the host's layout using each panel's `show_contents` (and
+//!    [`show_timeline_pane`] for transport + timeline).
+//! 4. Call [`show_overlays`] once per frame for context menus and modals.
+//!
+//! Standalone hosts (such as `daw_app`) and tests can call [`draw_ui`] (or [`draw_ui_with`])
+//! to draw the full root-window layout in one step.
+
 use crate::{
     AudioEngineHandle,
     ui::{
@@ -12,57 +25,85 @@ use daw_core::{
     handlers::{commands, engine_events::handle_engine_events},
     state::DawState,
 };
-use eframe::egui;
 
-/// Main DAW application
-pub struct DawApp {
-    engine_handle: AudioEngineHandle,
-    state: DawState,
+/// Optional platform hints a desktop host can supply to [`draw_ui_with`].
+#[derive(Debug, Default, Clone)]
+pub struct HostHints {
+    /// Native pointer position in window points, for hosts whose windowing backend does not
+    /// attach a position to OS file drops.
+    pub pointer_in_window: Option<egui::Pos2>,
+    /// If OS file drops are unavailable (e.g. native Wayland), a `(short_label, hover_text)`
+    /// hint shown in the Assets pane instead of the default drop prompt.
+    pub file_drops_unavailable: Option<(String, String)>,
 }
 
-impl DawApp {
-    pub fn new(cc: &eframe::CreationContext<'_>, engine_handle: AudioEngineHandle) -> Self {
-        let sample_rate = engine_handle.sample_rate;
-        let mut state = DawState::new(sample_rate);
-        state.recent = daw_core::recent::RecentProjects::default_file()
-            .map(daw_core::recent::RecentProjects::load);
-        daw_core::handlers::project::reopen_last_project(&mut state, &engine_handle);
-
-        // Apply Windows 95 style visuals once at startup
-        apply_windows95_style(&cc.egui_ctx, crate::ui::theme::theme());
-
-        Self {
-            engine_handle,
-            state,
-        }
-    }
+/// Per-frame state update without drawing any panel: installs the bundled SVG icon loader,
+/// drains engine events into `state`, advances waveform jobs, and refreshes playback activity.
+pub fn tick(state: &mut DawState, engine_handle: &mut AudioEngineHandle, ctx: &egui::Context) {
+    crate::ui::icons::install(ctx);
+    handle_engine_events(state, engine_handle);
+    update_waveforms(state, engine_handle);
+    update_activity(state, engine_handle);
 }
 
-impl eframe::App for DawApp {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        draw_ui(&mut self.state, &mut self.engine_handle, &SystemDialogs, ui);
-
-        // Request repaint to keep playhead updated
-        ui.ctx().request_repaint();
-    }
+/// Draw the overlays that float above the panels: the right-click context menu, the "save
+/// changes?" modal, and the `?` shortcut sheet.
+pub fn show_overlays(
+    state: &mut DawState,
+    engine_handle: &mut AudioEngineHandle,
+    dialogs: &dyn FileDialogs,
+    ctx: &egui::Context,
+) {
+    ContextMenu::show(state, engine_handle, dialogs, ctx);
+    unsaved_prompt::show(state, engine_handle, dialogs, ctx);
+    crate::ui::shortcuts::show(state, ctx);
 }
 
-/// One frame of the editor in the window's root `ui`: take in engine events, handle
-/// shortcuts, draw every panel. File dialogs are asked of `dialogs`.
+/// Draw the transport bar and timeline together into any host `Ui` (such as a dock tab or
+/// central panel), clipping the timeline to the available rect.
+pub fn show_timeline_pane(
+    state: &mut DawState,
+    engine_handle: &mut AudioEngineHandle,
+    ui: &mut egui::Ui,
+) {
+    ui.push_id("timeline_pane", |ui| {
+        // A row wider than the panel widens the `ui`; the timeline keeps to the panel.
+        let panel_right = ui.max_rect().right();
+        TransportControls::show(state, engine_handle, ui);
+        ui.separator();
+
+        let mut timeline_area = ui.available_rect_before_wrap();
+        timeline_area.max.x = timeline_area.max.x.min(panel_right);
+        ui.scope_builder(egui::UiBuilder::new().max_rect(timeline_area), |ui| {
+            Timeline::show(state, engine_handle, ui);
+        });
+    });
+}
+
+/// One frame of the standalone editor in the window's root `ui`, with default host hints.
 pub fn draw_ui(
     state: &mut DawState,
     engine_handle: &mut AudioEngineHandle,
     dialogs: &dyn FileDialogs,
     ui: &mut egui::Ui,
 ) {
+    draw_ui_with(state, engine_handle, dialogs, &HostHints::default(), ui);
+}
+
+/// One frame of the standalone editor in the window's root `ui`: tick engine state, intercept
+/// window close, accept OS file drops, update the window title, handle shortcuts, and draw
+/// every panel and overlay.
+pub fn draw_ui_with(
+    state: &mut DawState,
+    engine_handle: &mut AudioEngineHandle,
+    dialogs: &dyn FileDialogs,
+    hints: &HostHints,
+    ui: &mut egui::Ui,
+) {
     let ctx = &ui.ctx().clone();
-    crate::ui::icons::install(ctx);
-    // Handle events from the audio engine
-    handle_engine_events(state, engine_handle);
+    tick(state, engine_handle, ctx);
     unsaved_prompt::intercept_close(state, engine_handle, ctx);
-    AssetBrowser::accept_dropped_files(state, engine_handle, ctx);
-    update_waveforms(state, engine_handle);
-    update_activity(state, engine_handle);
+    AssetBrowser::accept_dropped_files(state, engine_handle, ctx, hints.pointer_in_window);
     update_window_title(state, engine_handle, ctx);
     // While "save changes?" is open, keys belong to it; while the shortcut list is, only `?`
     // and Escape (to close it) do anything.
@@ -77,27 +118,20 @@ pub fn draw_ui(
     }
 
     // Show UI components
+    let drop_hint = hints
+        .file_drops_unavailable
+        .as_ref()
+        .map(|(label, hover)| (label.as_str(), hover.as_str()));
     StatusPanel::show(state, engine_handle, dialogs, ui);
     crate::ui::game_panel::show(state, ui);
     BankBrowser::show(state, engine_handle, dialogs, ui);
-    AssetBrowser::show(state, engine_handle, dialogs, ui);
+    AssetBrowser::show_with_hint(state, engine_handle, dialogs, drop_hint, ui);
     Inspector::show(state, engine_handle, ui);
-    ContextMenu::show(state, engine_handle, dialogs, ctx);
-    unsaved_prompt::show(state, engine_handle, dialogs, ctx);
-    crate::ui::shortcuts::show(state, ctx);
+    show_overlays(state, engine_handle, dialogs, ctx);
 
     // Main content area
     egui::CentralPanel::default().show(ui, |ui| {
-        // A row wider than the panel widens the `ui`; the timeline keeps to the panel.
-        let panel_right = ui.max_rect().right();
-        TransportControls::show(state, engine_handle, ui);
-        ui.separator();
-
-        let mut timeline_area = ui.available_rect_before_wrap();
-        timeline_area.max.x = timeline_area.max.x.min(panel_right);
-        ui.scope_builder(egui::UiBuilder::new().max_rect(timeline_area), |ui| {
-            Timeline::show(state, engine_handle, ui);
-        });
+        show_timeline_pane(state, engine_handle, ui);
     });
 }
 
@@ -142,7 +176,7 @@ fn update_waveforms(state: &mut DawState, engine: &AudioEngineHandle) {
 }
 
 /// "song.rgxproj* - Regxis": the project file, marked while it has unsaved changes.
-fn update_window_title(state: &mut DawState, engine: &AudioEngineHandle, ctx: &egui::Context) {
+pub fn update_window_title(state: &mut DawState, engine: &AudioEngineHandle, ctx: &egui::Context) {
     let modified = daw_core::handlers::project::is_modified(state, engine);
     let title = format!(
         "{}{} - Regxis",
@@ -163,7 +197,7 @@ fn update_window_title(state: &mut DawState, engine: &AudioEngineHandle, ctx: &e
 ///
 /// Runs before any panel is drawn, so the keys it takes never reach a focused button (which
 /// would otherwise click on Space or Enter as well).
-fn handle_shortcuts(
+pub fn handle_shortcuts(
     state: &mut DawState,
     engine: &mut AudioEngineHandle,
     dialogs: &dyn FileDialogs,
@@ -283,61 +317,4 @@ fn take_key_press(ctx: &egui::Context, modifiers: egui::Modifiers, key: egui::Ke
         });
         fresh
     })
-}
-
-/// Apply a Windows95 inspired egui style (three-tone greys, inset/outset look)
-fn apply_windows95_style(ctx: &egui::Context, theme: &crate::ui::theme::Theme) {
-    use egui::{Stroke, Visuals, style::Selection};
-    let mut style = (*ctx.global_style()).clone();
-
-    // Base greys
-    let light = egui::Color32::from_rgb(240, 240, 240); // button highlight
-    let mid = egui::Color32::from_rgb(214, 211, 206); // face
-    let dark = egui::Color32::from_rgb(128, 128, 128); // shadow
-    let darker = egui::Color32::from_rgb(64, 64, 64); // deep shadow
-
-    let mut visuals = Visuals::light();
-    visuals.panel_fill = mid; // background panels
-    visuals.window_fill = mid;
-    visuals.widgets.noninteractive.bg_fill = mid;
-    visuals.widgets.inactive.bg_fill = mid;
-    visuals.widgets.hovered.bg_fill = egui::Color32::from_rgb(222, 219, 214);
-    visuals.widgets.active.bg_fill = egui::Color32::from_rgb(200, 197, 192);
-    visuals.widgets.open.bg_fill = visuals.widgets.active.bg_fill;
-    // Black text in every state. Not through `override_text_color`: that would also win over
-    // `selection.stroke`, leaving selected (navy) toggles and labels with black text.
-    for widget in [
-        &mut visuals.widgets.noninteractive,
-        &mut visuals.widgets.inactive,
-        &mut visuals.widgets.hovered,
-        &mut visuals.widgets.active,
-        &mut visuals.widgets.open,
-    ] {
-        widget.fg_stroke = Stroke::new(1.0_f32, egui::Color32::BLACK);
-    }
-    visuals.window_stroke = Stroke::new(1.0_f32, dark);
-    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, dark);
-    visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, darker);
-    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, darker);
-    visuals.selection = Selection {
-        bg_fill: theme.clip_bg_selected, // navy-ish
-        stroke: Stroke::new(1.0_f32, light),
-    };
-    visuals.extreme_bg_color = light; // used for sunken panels
-    visuals.code_bg_color = egui::Color32::from_rgb(235, 235, 235);
-    // Current egui version removed direct rounding fields or changed them; rely on square defaults.
-
-    style.visuals = visuals;
-    style.spacing.button_padding = egui::vec2(6.0, 2.0);
-    style.spacing.item_spacing = egui::vec2(6.0, 4.0);
-    // Adjust window margins (convert to i8 bounds if needed by API). Here we just tweak existing margins.
-    // window_margin fields are i8 in this egui version
-    style.spacing.window_margin.left = 6;
-    style.spacing.window_margin.right = 6;
-    style.spacing.window_margin.top = 6;
-    style.spacing.window_margin.bottom = 6;
-    style.visuals.indent_has_left_vline = false; // cleaner retro look
-    // The same look whichever theme the system asks for.
-    ctx.set_style_of(egui::Theme::Light, style.clone());
-    ctx.set_style_of(egui::Theme::Dark, style);
 }

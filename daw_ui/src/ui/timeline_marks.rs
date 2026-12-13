@@ -3,7 +3,6 @@
 //! marker's line drawn down through the lanes.
 
 use crate::ui::geometry::ToCore;
-use eframe::egui;
 use runtime::{AudioEngineHandle, Jump, JumpTo, TempoMarker};
 
 use crate::ui::context_menu::ContextMenu;

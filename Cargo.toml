@@ -3,6 +3,7 @@ members = [
     "runtime",
     "daw_core",
     "daw_ui",
+    "daw_app",
     "file_format",
     "xtask",
 ]

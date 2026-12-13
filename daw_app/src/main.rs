@@ -1,11 +1,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")] // hide console window on Windows in release
 
-use daw_ui::app::DawApp;
-use eframe::egui::IconData;
+use daw_app::app::DawApp;
+use egui::IconData;
 
 fn load_app_icon() -> Option<IconData> {
     // Embed the PNG at compile time so we don't depend on runtime relative paths.
-    // Path is relative to this source file: daw_ui/src/main.rs -> ../../resources/icon_lores.png
+    // Path is relative to this source file: daw_app/src/main.rs -> ../../resources/icon_lores.png
     const ICON_BYTES: &[u8] = include_bytes!("../../resources/icon_lores.png");
     match image::load_from_memory(ICON_BYTES) {
         Ok(img) => {
@@ -29,7 +29,7 @@ fn main() -> eframe::Result<()> {
 
     // Maximized, and restored to a size that fits the side panels and the full width of the
     // transport row and timeline between them.
-    let mut viewport = eframe::egui::ViewportBuilder::default()
+    let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size([1500.0, 900.0])
         .with_min_inner_size([1024.0, 600.0])
         .with_maximized(true);
@@ -44,7 +44,7 @@ fn main() -> eframe::Result<()> {
 
     // Files dropped from the file manager only arrive through X11 (see `platform::X11_ENV`).
     #[cfg(target_os = "linux")]
-    if daw_ui::platform::x11_requested() {
+    if daw_app::platform::x11_requested() {
         native_options.event_loop_builder = Some(Box::new(|builder| {
             use winit::platform::x11::EventLoopBuilderExtX11;
             builder.with_x11();

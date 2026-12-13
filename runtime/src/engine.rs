@@ -283,8 +283,9 @@ pub struct AudioEngine {
     master_gain: f32,
     /// Length of the transport fade, in frames (0: none).
     fade_frames: u32,
-    /// Gain of the voices: 1 while playing, rising from 0 after the music resumes partway
-    /// through, falling to 0 while a command waits in `after_fade`.
+    /// Gain of the voices: 1 while playing, falling to 0 while a command waits in
+    /// `after_fade`, and rising again after it if voices still play. (Voices resuming fade
+    /// in on their own, leaving any that played on alone.)
     fade_gain: f32,
     /// A command that would cut the music off (Stop, Pause, ClearGraph, or a graph that
     /// restarts the transport), held while it fades out. Later commands wait behind it.
@@ -806,21 +807,20 @@ impl AudioEngine {
             }
             self.settle_params(slot);
             // Resuming partway through fades in; starting from the top keeps the
-            // opening attack.
-            let at_start = self.voices[slot].as_ref().is_some_and(|v| v.playhead == 0);
-            self.fade_gain = if self.fade_frames > 0 && !at_start {
-                0.0
-            } else {
-                1.0
-            };
+            // opening attack. Only the music: a bed playing on is left alone.
             if let Some(voice) = self.voices[slot].as_mut() {
+                if voice.playhead > 0 {
+                    voice.fade_in_from_here(self.fade_frames as u64);
+                }
                 voice.playing = true;
             }
         }
-        // Voices the transport paused go on too.
+        // Voices the transport paused (and faded out) go on too, fading back in.
+        let fade = self.fade_frames as u64;
         for voice in self.voices.iter_mut().flatten().filter(|v| v.paused) {
             voice.paused = false;
             voice.playing = true;
+            voice.fade_in_from_here(fade);
         }
     }
 
@@ -975,7 +975,6 @@ impl AudioEngine {
         };
         self.install(slot, voice);
         if id == MAIN_VOICE {
-            self.fade_gain = 1.0;
             self.release_stinger(0);
         }
         self.retire_plan(plan);
@@ -1131,6 +1130,11 @@ impl AudioEngine {
         {
             // Faded out: carry out what was waiting, then whatever queued up behind it.
             moved |= self.execute(command);
+            // Nothing left sounding to bring back up: ready at full for what starts next
+            // (music played from the top keeps its attack).
+            if !self.voices.iter().flatten().any(|v| v.playing) {
+                self.fade_gain = 1.0;
+            }
             moved |= self.handle_commands();
         }
         moved

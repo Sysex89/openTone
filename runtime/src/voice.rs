@@ -217,6 +217,16 @@ impl Voice {
         }
     }
 
+    /// Fade in from silence over `frames` from here (none if 0), as on resuming partway
+    /// through after a pause faded it out.
+    pub(crate) fn fade_in_from_here(&mut self, frames: u64) {
+        self.fade_in = (frames > 0).then_some(FadeIn {
+            elapsed: 0,
+            len: frames,
+            curve: CrossfadeCurve::Linear,
+        });
+    }
+
     /// Fade out to silence over `frames` (at once if 0), then end.
     pub(crate) fn release(&mut self, frames: u64, curve: CrossfadeCurve) {
         self.release = Some(Release::new(frames, frames, curve));

@@ -2453,6 +2453,100 @@ fn infinite_volumes_are_refused() {
     assert!((*left(&out).last().unwrap() - 0.5).abs() < 1e-4);
 }
 
+/// Cue 0 playing a constant 0.5, cue 1 (for a bed) 0.25, and cue 2 silence, ten seconds
+/// each, with the transport fade set to `fade_ms`.
+fn level_cues_rig(fade_ms: u32) -> Rig {
+    let mut rig = Rig::new().with_element(ElementType::Sequential, 0, 10 * SR as u64);
+    rig.add_clip(0, dc_clip(1, 10 * SR as usize, 0.5));
+    for (cue_id, level) in [(1, 0.25), (2, 0.0)] {
+        rig.send(EngineMessage::CreateCue {
+            bank_id: 0,
+            name: format!("Cue {cue_id}"),
+        });
+        rig.send(EngineMessage::AddLayerToCue { bank_id: 0, cue_id });
+        rig.send(EngineMessage::AddElementToCue {
+            bank_id: 0,
+            cue_id,
+            layer_id: 0,
+            element_type: ElementType::Sequential,
+            name: "e".into(),
+            start_time_samples: 0,
+            duration_samples: 10 * SR as u64,
+        });
+        rig.send(EngineMessage::AddClip {
+            bank_id: 0,
+            cue_id,
+            element_id: 0,
+            clip: dc_clip(1, 10 * SR as usize, level),
+        });
+    }
+    rig.send(EngineMessage::SetFadeTime { ms: fade_ms });
+    rig.block();
+    rig
+}
+
+#[test]
+fn resuming_fades_in_the_music_and_leaves_a_bed_playing_alone() {
+    let fade_frames = SR as usize / 100; // 10 ms
+    let mut rig = level_cues_rig(10);
+    rig.send(EngineMessage::Play);
+    rig.render(SR as usize / 10);
+    rig.send(EngineMessage::Pause);
+    rig.render(SR as usize / 10);
+    // A bed set off while the music is paused.
+    rig.handle.play_alongside(0, 1);
+    let before = *left(&rig.render(SR as usize / 20)).last().unwrap();
+    assert!((before - 0.25).abs() < 1e-6, "the bed alone: {before}");
+    rig.send(EngineMessage::Play);
+    let out = rig.render(2 * fade_frames);
+    let first = left(&out)[0];
+    assert!(
+        (first - before).abs() < 0.01,
+        "the bed goes on: {before} then {first}"
+    );
+    assert!(
+        largest_step(&out) < 0.01,
+        "no click: {}",
+        largest_step(&out)
+    );
+    let last = *left(&out).last().unwrap();
+    assert!(
+        (last - 0.75).abs() < 1e-6,
+        "the music faded in over the bed: {last}"
+    );
+}
+
+#[test]
+fn a_bed_coming_back_after_its_music_was_deleted_glides_on_through_a_change_of_cue() {
+    let mut rig = level_cues_rig(100);
+    rig.send(EngineMessage::Play);
+    rig.handle.play_alongside(0, 1);
+    rig.render(SR as usize / 5);
+    // The music's cue deleted: everything fades out over 100 ms, then the bed comes back up.
+    rig.send(EngineMessage::DeleteCue {
+        bank_id: 0,
+        cue_id: 0,
+    });
+    let out = play_frames(&mut rig, SR as usize * 16 / 100);
+    let before = *out.last().unwrap();
+    assert!(
+        before > 0.0 && before < 0.2,
+        "the bed coming back: {before}"
+    );
+    // A new (silent) cue for the music while it does: the bed glides on.
+    rig.handle.transition_to(0, 2);
+    let out = play_frames(&mut rig, SR as usize / 50);
+    assert!(
+        (out[0] - before).abs() < 0.01,
+        "no jump: {before} then {}",
+        out[0]
+    );
+    let step = out
+        .windows(2)
+        .fold(0.0f32, |a, w| a.max((w[1] - w[0]).abs()));
+    assert!(step < 0.01, "no click: {step}");
+}
+
 #[test]
 fn stop_fades_out_over_the_fade_time_then_rewinds() {
     let fade_frames = SR as usize / 100; // 10 ms

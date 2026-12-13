@@ -8,9 +8,6 @@ when it is fixed; add new ones as they are found.
 ### Medium
 
 - **Runtime engine & handle state/audio bugs:**
-  - Global fade_gain clicks beds/stingers (runtime/src/engine.rs:803-808,
-    runtime/src/engine.rs:1362-1379): Resuming or switching MAIN_VOICE resets self.fade_gain
-    = 0.0 across the whole mix, causing hard dropouts/clicks on playing beds and stingers.
   - decode_wav OOM abort & NaN float PCM poisoning (runtime/src/assets.rs:182-195):
     Pre-allocates Vec::with_capacity(reader.duration() as usize) directly from untrusted
     header bytes and feeds non-finite float samples verbatim into DSP filters.

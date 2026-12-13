@@ -2292,12 +2292,17 @@ impl AudioEngineHandle {
         id
     }
 
-    /// The cue a voice plays, as far as the handle knows.
+    /// The cue a voice plays, or is on its way to, as far as the handle knows.
     fn voice_cue(&self, voice: VoiceId) -> Option<(BankId, CueId)> {
         if voice == MAIN_VOICE {
             self.active_cue
         } else {
-            self.voices.get(&voice).copied()
+            // A voice set off for a cue the audio thread has not reported it playing yet is
+            // on its way there: that cue's settings apply to what is asked of it next.
+            self.voice_changes
+                .get(&voice)
+                .or_else(|| self.voices.get(&voice))
+                .copied()
         }
     }
 

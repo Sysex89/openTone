@@ -8,9 +8,6 @@ when it is fixed; add new ones as they are found.
 ### Medium
 
 - **Runtime engine & handle state/audio bugs:**
-  - voice_cue() ignores self.voice_changes (runtime/src/handle.rs:2266-2272): Rapid
-    set_state or play_alongside → transition_voice/stop_voice before poll_events drops leave
-    fades, rules, and bridges.
   - stop_voice(MAIN_VOICE) removes main voice on audio thread without updating handle
     (runtime/src/handle.rs:893-902, runtime/src/engine.rs:730-741): Silently breaks all
     subsequent main transport commands.

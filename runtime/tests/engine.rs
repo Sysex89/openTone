@@ -3526,6 +3526,29 @@ fn voices_set_off_just_before_the_session_is_replaced_end_with_it() {
 }
 
 #[test]
+fn a_bed_stopped_as_soon_as_it_is_set_off_fades_out_as_its_cue_says() {
+    let mut rig = level_cues_rig(0);
+    rig.send(EngineMessage::SetCueLeave {
+        bank_id: 0,
+        cue_id: 1,
+        leave: runtime::Leave {
+            fade_out_ms: Some(100),
+            ..Default::default()
+        },
+    });
+    rig.block();
+    // Stopped before the audio thread has reported it started.
+    let bed = rig.handle.play_alongside(0, 1);
+    rig.handle.stop_voice(bed);
+    let out = play_frames(&mut rig, SR as usize / 50);
+    assert!(
+        out[480] > 0.2 && out[480] < 0.25,
+        "10 ms into a 100 ms fade from 0.25: {}",
+        out[480]
+    );
+}
+
+#[test]
 fn stopping_ends_every_voice() {
     let mut rig = two_cue_rig(0);
     rig.send(EngineMessage::Play);

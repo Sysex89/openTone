@@ -475,3 +475,54 @@ fn missing_first_clip_in_essential_bank_keeps_conditional_indices_aligned() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Bundling an export whose audio already is its bundled copies (exported again over
+/// itself) keeps the audio: copying a file onto itself would empty it.
+#[test]
+fn bundling_again_in_place_keeps_the_audio() {
+    let dir = temp_dir("in_place");
+    let project = project(&dir, 48_000);
+    let path = dir.join("out").join("music.otex");
+    std::fs::create_dir_all(dir.join("out")).unwrap();
+    let mut artifact = build_export(
+        &project,
+        &ExportOptions {
+            target_sample_rate: project.session.sample_rate,
+            ..ExportOptions::default()
+        },
+    )
+    .unwrap();
+    assert!(bundle_assets(&mut artifact.session, &path).is_empty());
+    let sizes = |session: &file_format::export::model::RuntimeSession| -> Vec<u64> {
+        session
+            .assets
+            .iter()
+            .map(|a| {
+                std::fs::metadata(dir.join("out").join(&a.path))
+                    .unwrap()
+                    .len()
+            })
+            .collect()
+    };
+    let before = sizes(&artifact.session);
+    assert!(before.iter().all(|&n| n > 0));
+
+    // The bundled copies, by absolute path, and through a link to one of them.
+    for asset in &mut artifact.session.assets {
+        asset.path = dir
+            .join("out")
+            .join(&asset.path)
+            .to_string_lossy()
+            .into_owned();
+    }
+    #[cfg(unix)]
+    {
+        let link = dir.join("link.wav");
+        std::os::unix::fs::symlink(&artifact.session.assets[0].path, &link).unwrap();
+        artifact.session.assets[0].path = link.to_string_lossy().into_owned();
+    }
+    let problems = bundle_assets(&mut artifact.session, &path);
+    assert!(problems.is_empty(), "{problems:?}");
+    assert_eq!(sizes(&artifact.session), before);
+    let _ = std::fs::remove_dir_all(&dir);
+}

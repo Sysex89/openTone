@@ -45,7 +45,15 @@ pub fn bundle_assets(session: &mut RuntimeSession, export_path: &Path) -> Vec<Ex
             .unwrap_or_else(|| "wav".to_string());
         // Named by key: unique even when two source files share a file name.
         let file_name = format!("{:016x}.{extension}", asset.key.0);
-        match std::fs::copy(source, dir.join(&file_name)) {
+        let target = dir.join(&file_name);
+        // Already the bundled copy (exported again over itself): copying a file onto itself
+        // empties it.
+        let copied = if same_file(source, &target) {
+            Ok(0)
+        } else {
+            std::fs::copy(source, &target)
+        };
+        match copied {
             Ok(_) => asset.path = format!("{dir_name}/{file_name}"),
             Err(e) => diagnostics.push(ExportDiagnostic::warning(
                 "ASSET_NOT_COPIED",
@@ -54,4 +62,23 @@ pub fn bundle_assets(session: &mut RuntimeSession, export_path: &Path) -> Vec<Ex
         }
     }
     diagnostics
+}
+
+/// Whether `a` and `b` are the same file: the same path once links are followed, or (on
+/// Unix) two names of it.
+fn same_file(a: &Path, b: &Path) -> bool {
+    let (Ok(ca), Ok(cb)) = (a.canonicalize(), b.canonicalize()) else {
+        return false;
+    };
+    if ca == cb {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let (Ok(ma), Ok(mb)) = (std::fs::metadata(&ca), std::fs::metadata(&cb)) {
+            return ma.dev() == mb.dev() && ma.ino() == mb.ino();
+        }
+    }
+    false
 }

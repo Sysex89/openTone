@@ -7,12 +7,6 @@ when it is fixed; add new ones as they are found.
 
 ### High
 
-- **bundle_assets silently truncates audio files to 0 bytes if source and destination are
-  the same file**
-  - file_format/src/export/bundle.rs:40-55
-  - std::fs::copy(source, dir.join(&file_name)) has no same-file check; on Unix, copying a
-    file onto itself (e.g., re-bundling in place or via symlink/hardlink) truncates it to 0
-    bytes and returns Ok(0).
 - **DawState::update_session desyncs from active_cue after undoing deletion of a bank's last
   cue**
   - daw_core/src/state.rs:425-442

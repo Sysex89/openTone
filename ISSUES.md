@@ -9,10 +9,6 @@ when it is fixed; add new ones as they are found.
 
 ### Low
 
-- **Clicking Remove definition while editing a sibling DragValue immediately re-adds the
-  definition on the same frame — daw_ui/src/ui/inspector.rs:2046-2089.**
-- **curve_editor panics in f32::clamp if dragged with points outside range or unsorted —
-  daw_ui/src/ui/curve_editor.rs:207-218.**
 - **Missing denormal flushing in DelayLine and Reverb — runtime/src/dsp.rs:179-226.**
 - **paused_below not updated on repeated Pause or cleared on restart() —
   runtime/src/handle.rs:829-833, runtime/src/handle.rs:1819-1860.**

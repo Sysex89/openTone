@@ -208,8 +208,7 @@ fn point_handles(
         if point.dragged()
             && let Some(pos) = point.interact_pointer_pos()
         {
-            let after = index.checked_sub(1).map_or(plot.lo, |i| points[i].0);
-            let before = points.get(index + 1).map_or(plot.hi, |p| p.0);
+            let (after, before) = drag_bounds(plot, points, index);
             let mut moved = points.to_vec();
             moved[index] = (plot.value_of(pos.x).clamp(after, before), plot.db_of(pos.y));
             edited = Some(CurveEdit {
@@ -230,6 +229,19 @@ fn point_handles(
         });
     }
     edited
+}
+
+/// Where point `index` may be dragged: between its neighbours (the plot's ends for the
+/// first and last), as a range `clamp` takes. Points a file holds may be out of order, past
+/// the plot's ends or not numbers: the neighbours are kept on the plot (`max` and `min` pass
+/// over a NaN) and taken lower first.
+fn drag_bounds(plot: &Plot, points: &[(f32, f32)], index: usize) -> (f32, f32) {
+    let on_plot = |value: f32| value.max(plot.lo).min(plot.hi);
+    let after = index
+        .checked_sub(1)
+        .map_or(plot.lo, |i| on_plot(points[i].0));
+    let before = points.get(index + 1).map_or(plot.hi, |p| on_plot(p.0));
+    (after.min(before), after.max(before))
 }
 
 #[cfg(test)]
@@ -270,5 +282,22 @@ mod tests {
             (3.0, 3.0),
         );
         assert_eq!((plot.lo, plot.hi), (3.0, 4.0));
+    }
+
+    #[test]
+    fn a_point_out_of_order_or_out_of_range_is_dragged_within_a_range() {
+        let plot = plot();
+        // As a file may hold them: unsorted, and past the plot's end.
+        for points in [
+            vec![(0.8, 0.0), (0.2, -6.0), (0.5, -3.0)],
+            vec![(0.2, 0.0), (1.5, -6.0), (0.9, -3.0)],
+            vec![(-0.5, 0.0), (f32::NAN, -6.0)],
+        ] {
+            for index in 0..points.len() {
+                let (lo, hi) = drag_bounds(&plot, &points, index);
+                assert!(lo <= hi, "{points:?} point {index}: {lo}..{hi}");
+                let _ = 0.5f32.clamp(lo, hi);
+            }
+        }
     }
 }

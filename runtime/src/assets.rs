@@ -179,7 +179,13 @@ fn decode_wav(path: &Path) -> Result<(WavInfo, Vec<Vec<f32>>)> {
     let spec = reader.spec();
     let channels = spec.channels as usize;
     let kept = channels.min(2);
-    let frames = reader.duration() as usize;
+    let file_len = std::fs::metadata(path).map_or(0, |m| m.len());
+    let frames = frames_to_reserve(
+        reader.duration() as u64,
+        file_len,
+        channels,
+        spec.bits_per_sample,
+    );
     let mut out: Vec<Vec<f32>> = (0..kept).map(|_| Vec::with_capacity(frames)).collect();
     let mut push = |i: usize, v: f32| {
         let ch = i % channels;
@@ -189,8 +195,11 @@ fn decode_wav(path: &Path) -> Result<(WavInfo, Vec<Vec<f32>>)> {
     };
     match spec.sample_format {
         SampleFormat::Float => {
+            // A sample that is not a number (or is infinite) would poison every filter and
+            // mix it reaches: read as silence.
             for (i, s) in reader.samples::<f32>().enumerate() {
-                push(i, s?);
+                let s = s?;
+                push(i, if s.is_finite() { s } else { 0.0 });
             }
         }
         SampleFormat::Int => {
@@ -211,6 +220,13 @@ fn decode_wav(path: &Path) -> Result<(WavInfo, Vec<Vec<f32>>)> {
         frames: whole as u64,
     };
     Ok((info, out))
+}
+
+/// Frames to make room for while decoding: as many as the header declares, but no more than
+/// a file of `file_len` bytes could hold (a damaged header may declare gigabytes).
+fn frames_to_reserve(declared: u64, file_len: u64, channels: usize, bits: u16) -> usize {
+    let bytes_per_frame = (channels as u64 * bits.div_ceil(8) as u64).max(1);
+    declared.min(file_len / bytes_per_frame) as usize
 }
 
 /// Number of frames `frames` source frames occupy at `to` Hz (rounded up, so the last
@@ -487,6 +503,36 @@ mod tests {
             }
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn samples_that_are_not_numbers_are_read_as_silence() {
+        let dir = temp_dir("wav_nan");
+        let path = dir.join("nan.wav");
+        let spec = WavSpec {
+            channels: 2,
+            sample_rate: 48_000,
+            bits_per_sample: 32,
+            sample_format: SampleFormat::Float,
+        };
+        write(
+            &path,
+            spec,
+            &[[f64::NAN, f64::INFINITY], [0.5, f64::NEG_INFINITY]],
+        );
+        let (_, channels) = decode_wav(&path).unwrap();
+        assert_eq!(channels, [vec![0.0, 0.5], vec![0.0, 0.0]]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn room_is_made_for_no_more_frames_than_the_file_holds() {
+        // A header declaring 4 GB of 8-bit mono audio in a file of a kilobyte.
+        assert_eq!(frames_to_reserve(u32::MAX as u64, 1024, 1, 8), 1024);
+        // 24-bit stereo: six bytes a frame.
+        assert_eq!(frames_to_reserve(u32::MAX as u64, 600, 2, 24), 100);
+        // A header declaring less than the file holds is taken at its word.
+        assert_eq!(frames_to_reserve(10, 1024, 2, 16), 10);
     }
 
     #[test]

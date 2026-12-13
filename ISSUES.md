@@ -8,9 +8,6 @@ when it is fixed; add new ones as they are found.
 ### Medium
 
 - **Runtime engine & handle state/audio bugs:**
-  - decode_wav OOM abort & NaN float PCM poisoning (runtime/src/assets.rs:182-195):
-    Pre-allocates Vec::with_capacity(reader.duration() as usize) directly from untrusted
-    header bytes and feeds non-finite float samples verbatim into DSP filters.
   - LiveLink unbounded channel, blocking writes under mutex, & thread leak on spawn failure
     (runtime/src/live.rs:39-64, runtime/src/live.rs:90-120): Slow local client grows channel
     unboundedly, stalls Drop, and a write_thread spawn failure leaks accept_thread and the

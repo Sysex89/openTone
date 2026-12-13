@@ -1699,6 +1699,37 @@ fn parameters_are_defined_in_the_inspector() {
     harness.get_by_label("Remove definition").click();
     harness.run_steps(3);
     assert_eq!(defined(&harness), None);
+
+    // Removed while a field is being typed in: the field lets go of focus in the frame the
+    // button is let go (egui's default), and must not define the parameter again then.
+    click(&mut harness, "Define");
+    harness
+        .get_by_role_and_label(egui::accesskit::Role::SpinButton, "speed up")
+        .focus();
+    harness.run_steps(2);
+    press(&mut harness, Modifiers::COMMAND, Key::A);
+    harness
+        .get_by_role_and_label(egui::accesskit::Role::SpinButton, "speed up")
+        .type_text("3");
+    harness.run_steps(1);
+    // A click as a hand makes it: pressed, and let go a frame later.
+    let at = harness.get_by_label("Remove definition").rect().center();
+    let button = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    harness
+        .input_mut()
+        .events
+        .push(egui::Event::PointerMoved(at));
+    harness.run_steps(1);
+    harness.input_mut().events.push(button(true));
+    harness.run_steps(1);
+    harness.input_mut().events.push(button(false));
+    harness.run_steps(3);
+    assert_eq!(defined(&harness), None, "removed");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

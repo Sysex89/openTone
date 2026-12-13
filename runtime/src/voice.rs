@@ -43,6 +43,11 @@ pub(crate) enum EntryPlan {
 
 /// A change of cue, as the audio thread carries it out.
 pub(crate) struct Plan {
+    /// Which change it is, numbered by the handle: the change's [`EngineEvent::CueChanged`]
+    /// says so, telling it apart from earlier changes to the same cue.
+    ///
+    /// [`EngineEvent::CueChanged`]: crate::engine::EngineEvent::CueChanged
+    pub(crate) seq: u64,
     /// The cue changed to; taken when it starts playing.
     pub(crate) graph: Option<Box<CueGraph>>,
     pub(crate) exit: ExitPlan,

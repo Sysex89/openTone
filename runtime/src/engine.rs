@@ -230,6 +230,8 @@ pub(crate) enum EngineEvent {
         voice: VoiceId,
         cue: (BankId, CueId),
         position: u64,
+        /// The change's number (its plan's `seq`).
+        seq: u64,
     },
     /// A voice started (a bed, a stinger, or a change of cue on a voice not playing).
     VoiceStarted {
@@ -977,6 +979,7 @@ impl AudioEngine {
         if id == MAIN_VOICE {
             self.release_stinger(0);
         }
+        let seq = plan.seq;
         self.retire_plan(plan);
         report(
             &mut self.events,
@@ -984,6 +987,7 @@ impl AudioEngine {
                 voice: id,
                 cue: key,
                 position,
+                seq,
             },
         );
         true
@@ -1283,12 +1287,13 @@ impl AudioEngine {
                     voice,
                     plan,
                 } => {
+                    let seq = plan.seq;
                     self.retire_plan(plan);
                     let was_main = self.voices[slot]
                         .as_ref()
                         .is_some_and(|v| v.id == Some(MAIN_VOICE));
                     if let Some(installed) =
-                        self.hand_over(slot, entering, voice, position, at, rendered)
+                        self.hand_over(slot, entering, voice, (position, seq), at, rendered)
                         && installed != slot
                     {
                         rendered[installed] = false;
@@ -1351,7 +1356,7 @@ impl AudioEngine {
         slot: usize,
         entering: Option<usize>,
         voice: Option<Voice>,
-        position: u64,
+        (position, seq): (u64, u64),
         at: usize,
         rendered: &[bool; MAX_VOICES],
     ) -> Option<usize> {
@@ -1401,6 +1406,7 @@ impl AudioEngine {
                     voice: id,
                     cue,
                     position,
+                    seq,
                 },
             );
         }

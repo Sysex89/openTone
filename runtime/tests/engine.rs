@@ -3567,6 +3567,48 @@ fn the_music_is_not_a_voice_to_stop_and_its_transport_goes_on_working() {
 }
 
 #[test]
+fn a_change_of_cue_called_off_is_not_taken_for_a_later_one_to_the_same_cue() {
+    let mut rig = level_cues_rig(0);
+    rig.send(EngineMessage::Play);
+    rig.block();
+    // A change to cue 1, at once: the audio thread makes it and says so, but the handle has
+    // not read that when Stop calls the change off. Then cue 0 is set to leave only at a
+    // marker 9 s in, and a second change to cue 1 waits for it.
+    rig.handle.transition_to(0, 1);
+    rig.events.extend(rig.handle.poll_events());
+    let mut buf = vec![0.0f32; BLOCK * 2];
+    rig.engine.process_block(&mut buf);
+    rig.send(EngineMessage::Stop);
+    marker(&mut rig, 0, "far", 9 * SR as u64);
+    rig.send(EngineMessage::SetCueLeave {
+        bank_id: 0,
+        cue_id: 0,
+        leave: runtime::Leave {
+            exit: runtime::ExitAt::NextMarker {
+                named: Some("far".into()),
+            },
+            ..Default::default()
+        },
+    });
+    rig.send(EngineMessage::Play);
+    rig.handle.transition_to(0, 1);
+    for _ in 0..4 {
+        rig.block();
+    }
+    assert_eq!(left(&rig.block())[0], 0.5, "cue 0 plays on");
+    assert_eq!(
+        rig.handle.active_cue(),
+        Some((0, 0)),
+        "and is the cue edited"
+    );
+    assert_eq!(
+        rig.handle.pending_cue(),
+        Some((0, 1)),
+        "cue 1 still to come"
+    );
+}
+
+#[test]
 fn stopping_ends_every_voice() {
     let mut rig = two_cue_rig(0);
     rig.send(EngineMessage::Play);

@@ -711,7 +711,9 @@ pub struct AudioEngineHandle {
     /// The cues the music's changes of cue sent since its graph was last replaced head for,
     /// oldest first. A change the audio thread reports is believed only if it is one of
     /// these: any other was called off by a graph sent after it.
-    main_changes: VecDeque<(BankId, CueId)>,
+    main_changes: VecDeque<(u64, (BankId, CueId))>,
+    /// The number the next change of cue's plan gets.
+    next_change: u64,
     /// The voices playing besides the music, and their cues.
     voices: BTreeMap<VoiceId, (BankId, CueId)>,
     /// Voices besides the music starting, or changing, to a cue the audio thread has not
@@ -792,6 +794,7 @@ impl AudioEngineHandle {
             active_cue: Some((0, 0)),
             pending_cue: None,
             main_changes: VecDeque::new(),
+            next_change: 0,
             voices: BTreeMap::new(),
             voice_changes: BTreeMap::new(),
             ended_early: BTreeSet::new(),
@@ -1606,12 +1609,14 @@ impl AudioEngineHandle {
                     voice,
                     cue,
                     position,
+                    seq,
                 } => {
                     if voice == MAIN_VOICE {
                         // A change called off since (stopped, another cue selected) was
                         // made before the audio thread heard so: the graph sent after
-                        // it replaces it.
-                        let Some(i) = self.main_changes.iter().position(|&k| k == cue) else {
+                        // it replaces it. Told apart by its number from a later change to
+                        // the same cue.
+                        let Some(i) = self.main_changes.iter().position(|&(s, _)| s == seq) else {
                             continue;
                         };
                         self.main_changes.drain(..=i);
@@ -2652,7 +2657,10 @@ impl AudioEngineHandle {
         let Some(graph) = self.build_graph(target) else {
             return;
         };
+        let seq = self.next_change;
+        self.next_change += 1;
         let plan = Box::new(Plan {
+            seq,
             graph: Some(graph),
             exit,
             entry,
@@ -2667,7 +2675,7 @@ impl AudioEngineHandle {
         self.outbox.push_back(Command::Transition { voice, plan });
         if voice == MAIN_VOICE {
             self.pending_cue = Some(to);
-            self.main_changes.push_back(target);
+            self.main_changes.push_back((seq, target));
             self.is_playing = true;
         } else {
             self.voice_changes.insert(voice, target);

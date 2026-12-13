@@ -450,3 +450,14 @@ fn a_target_sample_rate_of_zero_is_refused() {
         "every timing would be zero"
     );
 }
+
+#[test]
+fn diagnostics_written_out_read_back() {
+    use file_format::diagnostics::ExportDiagnostic;
+    let written = vec![ExportDiagnostic::warning("CLIP_TRIMMED", "trimmed")];
+    let json = serde_json::to_vec(&written).unwrap();
+    // From a file, say: not borrowed from text that lives for ever.
+    let read: Vec<ExportDiagnostic> = serde_json::from_reader(json.as_slice()).unwrap();
+    assert_eq!(read[0].code, "CLIP_TRIMMED");
+    assert_eq!(read[0].message, "trimmed");
+}

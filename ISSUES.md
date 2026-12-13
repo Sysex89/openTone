@@ -8,9 +8,6 @@ when it is fixed; add new ones as they are found.
 ### Medium
 
 - **file_format export & versioning bugs:**
-  - ExportDiagnostic derives Deserialize with pub code: &'static str
-    (file_format/src/diagnostics.rs:10-16): Cannot be deserialized from String, readers, or
-    serde_json::Value (breaks reading back .diagnostics.json).
   - ElementKey/ClipKey collide across banks sharing a cue name
     (file_format/src/export/build.rs:256-267): Unlike cue_key, build_layers_for_cue omits
     bank_index/cue_index and uses unescaped : separators.

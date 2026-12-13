@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum ExportDiagnosticLevel {
@@ -10,7 +11,8 @@ pub enum ExportDiagnosticLevel {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExportDiagnostic {
     pub level: ExportDiagnosticLevel,
-    pub code: &'static str,
+    /// A fixed code when made here; owned when read back (from a `.diagnostics.json`, say).
+    pub code: Cow<'static, str>,
     pub message: String,
     pub context: Option<String>,
 }
@@ -19,7 +21,7 @@ impl ExportDiagnostic {
     pub fn info(code: &'static str, message: impl Into<String>) -> Self {
         Self {
             level: ExportDiagnosticLevel::Info,
-            code,
+            code: Cow::Borrowed(code),
             message: message.into(),
             context: None,
         }
@@ -27,7 +29,7 @@ impl ExportDiagnostic {
     pub fn warning(code: &'static str, message: impl Into<String>) -> Self {
         Self {
             level: ExportDiagnosticLevel::Warning,
-            code,
+            code: Cow::Borrowed(code),
             message: message.into(),
             context: None,
         }
@@ -35,7 +37,7 @@ impl ExportDiagnostic {
     pub fn error(code: &'static str, message: impl Into<String>) -> Self {
         Self {
             level: ExportDiagnosticLevel::Error,
-            code,
+            code: Cow::Borrowed(code),
             message: message.into(),
             context: None,
         }

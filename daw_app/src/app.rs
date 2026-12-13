@@ -43,7 +43,7 @@ impl eframe::App for DawApp {
             )
         });
         let hints = HostHints {
-            pointer_in_window: platform::pointer_in_window(ui.ctx()),
+            pointer_in_window: pointer_for_drops(ui.ctx(), platform::pointer_in_window),
             file_drops_unavailable,
         };
         draw_ui_with(
@@ -57,6 +57,16 @@ impl eframe::App for DawApp {
         // Request repaint to keep playhead updated
         ui.ctx().request_repaint();
     }
+}
+
+/// Where files dropped this frame landed, from `query` (which asks the system, so a round
+/// trip to the display server on Linux); not asked when nothing was dropped.
+fn pointer_for_drops(
+    ctx: &egui::Context,
+    query: impl FnOnce(&egui::Context) -> Option<egui::Pos2>,
+) -> Option<egui::Pos2> {
+    let dropped = ctx.input(|i| !i.raw.dropped_files.is_empty());
+    if dropped { query(ctx) } else { None }
 }
 
 /// Apply a Windows95 inspired egui style (three-tone greys, inset/outset look)
@@ -114,4 +124,84 @@ pub fn apply_windows95_style(ctx: &egui::Context, theme: &daw_ui::ui::theme::The
     // The same look whichever theme the system asks for.
     ctx.set_style_of(egui::Theme::Light, style.clone());
     ctx.set_style_of(egui::Theme::Dark, style);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use daw_ui::ui::curve_editor::curve_editor;
+    use daw_ui::ui::theme::{self, Theme};
+
+    /// WCAG contrast ratio of two opaque colours: 1 (the same) to 21 (black on white).
+    fn contrast(a: egui::Color32, b: egui::Color32) -> f32 {
+        let luminance = |c: egui::Color32| {
+            let [r, g, b, _] = egui::Rgba::from(c).to_array();
+            0.2126 * r + 0.7152 * g + 0.0722 * b
+        };
+        let (la, lb) = (luminance(a), luminance(b));
+        (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+    }
+
+    #[derive(Debug)]
+    struct Dropped;
+
+    impl egui::DroppedFile for Dropped {
+        fn path(&self) -> &std::path::Path {
+            "/audio/kick.wav".as_ref()
+        }
+        fn bytes(&self) -> Result<Vec<u8>, String> {
+            Ok(Vec::new())
+        }
+    }
+
+    #[test]
+    fn the_system_is_asked_for_the_pointer_only_when_files_are_dropped() {
+        let ctx = egui::Context::default();
+        let queries = std::cell::Cell::new(0);
+        let frame = |input: egui::RawInput| {
+            let mut output = ctx.run_ui(input, |ui| {
+                pointer_for_drops(ui.ctx(), |_| {
+                    queries.set(queries.get() + 1);
+                    Some(egui::pos2(1.0, 2.0))
+                });
+            });
+            output.textures_delta.clear();
+        };
+        frame(egui::RawInput::default());
+        frame(egui::RawInput::default());
+        assert_eq!(queries.get(), 0);
+        frame(egui::RawInput {
+            dropped_files: vec![std::sync::Arc::new(Dropped) as egui::DroppedFileHandle],
+            ..Default::default()
+        });
+        assert_eq!(queries.get(), 1);
+    }
+
+    #[test]
+    fn the_volume_curve_stands_out_from_its_background_in_the_desktop_style() {
+        let ctx = egui::Context::default();
+        theme::set(&ctx, Theme::windows95());
+        apply_windows95_style(&ctx, &Theme::windows95());
+        let points = [(0.0, 0.0), (1.0, -24.0)];
+        let mut background = None;
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            background = Some(ui.visuals().extreme_bg_color);
+            curve_editor(ui, &points, (0.0, 1.0), None);
+        });
+        output.textures_delta.clear();
+        // The curve is the only line of more than two points.
+        let curve = output
+            .shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                egui::Shape::Path(path) if path.points.len() > 2 => Some(path.stroke.color.clone()),
+                _ => None,
+            })
+            .expect("a curve is drawn");
+        let egui::epaint::ColorMode::Solid(curve) = curve else {
+            panic!("a solid curve");
+        };
+        let ratio = contrast(curve, background.unwrap());
+        assert!(ratio >= 3.0, "contrast {ratio}");
+    }
 }

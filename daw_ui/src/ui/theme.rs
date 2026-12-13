@@ -84,6 +84,9 @@ pub struct Theme {
     pub jump_region: Color32,
     /// What is selected on the ruler.
     pub mark_selected: Color32,
+    /// A volume curve and the point handle under the pointer, over the graph's background
+    /// (`egui::Visuals::extreme_bg_color`).
+    pub curve: Color32,
 }
 
 impl Default for Theme {
@@ -128,6 +131,7 @@ impl Theme {
             marker_line: Color32::from_rgba_unmultiplied(150, 60, 0, 70),
             jump_region: Color32::from_rgb(0, 110, 90),
             mark_selected: Color32::from_rgb(0, 0, 160),
+            curve: Color32::from_rgb(0, 0, 160),
         }
     }
 
@@ -211,6 +215,8 @@ impl Theme {
             marker_line,
             jump_region,
             mark_selected,
+            // The same blue: it stands out from both the panels and the graph's background.
+            curve: mark_selected,
         }
     }
 }

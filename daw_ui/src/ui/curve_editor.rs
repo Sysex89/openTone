@@ -158,7 +158,7 @@ fn draw_curve(
         .collect();
     painter.add(egui::Shape::line(
         line,
-        egui::Stroke::new(1.5, visuals.selection.stroke.color),
+        egui::Stroke::new(1.5, crate::ui::theme::for_ui(ui).curve),
     ));
     if let Some(now) = now {
         let x = plot.x_of(now.clamp(plot.lo, plot.hi));
@@ -179,6 +179,7 @@ fn point_handles(
     id: egui::Id,
 ) -> Option<CurveEdit> {
     let visuals = ui.visuals();
+    let hot = crate::ui::theme::for_ui(ui).curve;
     let mut edited = None;
     let mut remove = None;
     for (index, &(value, db)) in points.iter().enumerate() {
@@ -199,7 +200,7 @@ fn point_handles(
                 "{value:.3}: {gain}. Drag to move, right-click to remove"
             ));
         let color = if point.hovered() || point.dragged() {
-            visuals.selection.stroke.color
+            hot
         } else {
             visuals.widgets.inactive.fg_stroke.color
         };

@@ -7,20 +7,6 @@ when it is fixed; add new ones as they are found.
 
 ### High
 
-- **Volume curve line and hovered/dragged handles are invisible in daw_app**
-  - daw_ui/src/ui/curve_editor.rs:111, daw_ui/src/ui/curve_editor.rs:161,
-    daw_ui/src/ui/curve_editor.rs:202, daw_app/src/app.rs:68, daw_app/src/app.rs:96-100
-  - apply_windows95_style sets both visuals.extreme_bg_color and
-    visuals.selection.stroke.color to rgb(240, 240, 240). curve_editor fills the plot
-    background with extreme_bg_color and strokes the curve and active handles with
-    selection.stroke.color (zero contrast).
-- **daw_app opens a new X11 connection and blocks on a synchronous round-trip every frame on
-  Linux (regression from 7411de7)**
-  - daw_app/src/app.rs:45-58, daw_app/src/platform.rs:25-51
-  - DawApp::ui calls platform::pointer_in_window unconditionally every frame (with
-    request_repaint() every frame), performing x11rb::connect(None) +
-    query_pointer().reply() 60–144+ times/sec even though hints.pointer_in_window is only
-    read when files are dropped.
 - **Timeline snap grid is 100% occluded by opaque track fills and has no spacing cap**
   - daw_ui/src/ui/timeline.rs:106-145, daw_ui/src/ui/timeline.rs:341-398,
     daw_ui/src/ui/timeline.rs:422-423

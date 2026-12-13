@@ -485,3 +485,64 @@ fn elements_and_clips_of_same_named_cues_in_two_banks_get_their_own_keys() {
         .collect();
     assert_eq!(clips.len(), 4, "every clip its own key");
 }
+
+#[test]
+fn references_to_cues_that_are_not_there_are_reported() {
+    let mut project = demo_project();
+    let gone = |cue: &str| CueRef {
+        bank: "BankA".into(),
+        cue: cue.into(),
+    };
+    let here = gone("Cue1");
+    project.session.banks[0].cues[0].rules = vec![
+        ProjectCueRule {
+            to: gone("Nowhere"),
+            leave: None,
+            enter: None,
+            bridge: None,
+        },
+        ProjectCueRule {
+            to: here.clone(),
+            leave: None,
+            enter: None,
+            bridge: Some(gone("Lost bridge")),
+        },
+    ];
+    project.session.state_groups = vec![ProjectStateGroup {
+        name: "Weather".into(),
+        voice: Default::default(),
+        states: vec![
+            ProjectNamedState {
+                name: "rain".into(),
+                cue: Some(gone("Rain")),
+            },
+            ProjectNamedState {
+                name: "clear".into(),
+                cue: Some(here),
+            },
+        ],
+    }];
+    let artifact = build_export(&project, &ExportOptions::default()).unwrap();
+    let warned = |code: &str, about: &str| {
+        artifact
+            .diagnostics
+            .iter()
+            .any(|d| d.code == code && d.message.contains(about))
+    };
+    assert!(
+        warned("RULE_TO_MISSING_CUE", "Nowhere"),
+        "{:#?}",
+        artifact.diagnostics
+    );
+    assert!(warned("BRIDGE_TO_MISSING_CUE", "Lost bridge"));
+    assert!(warned("STATE_TO_MISSING_CUE", "Rain"));
+    assert_eq!(
+        artifact
+            .diagnostics
+            .iter()
+            .filter(|d| d.code.ends_with("MISSING_CUE"))
+            .count(),
+        3,
+        "the references that are there are not reported"
+    );
+}

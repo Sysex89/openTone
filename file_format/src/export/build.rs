@@ -153,14 +153,38 @@ pub fn build_export(project: &Project, opts: &ExportOptions) -> Result<ExportArt
                     .rules
                     .iter()
                     .filter_map(|rule| {
+                        let from = format!("{} / {}", bank.name, cue.name);
+                        let Some(&to) = keys.get(&(&rule.to.bank, &rule.to.cue)) else {
+                            diagnostics.push(ExportDiagnostic::warning(
+                                "RULE_TO_MISSING_CUE",
+                                format!(
+                                    "Cue {from} has a rule for changing to {}, which is not \
+                                     there: the rule is left out",
+                                    cue_ref(&rule.to)
+                                ),
+                            ));
+                            return None;
+                        };
+                        let bridge = rule.bridge.as_ref().and_then(|b| {
+                            let key = keys.get(&(&b.bank, &b.cue)).copied();
+                            if key.is_none() {
+                                diagnostics.push(ExportDiagnostic::warning(
+                                    "BRIDGE_TO_MISSING_CUE",
+                                    format!(
+                                        "Cue {from} changes to {} through {}, which is not \
+                                         there: it changes straight there",
+                                        cue_ref(&rule.to),
+                                        cue_ref(b)
+                                    ),
+                                ));
+                            }
+                            key
+                        });
                         Some(RuntimeCueRule {
-                            to: *keys.get(&(&rule.to.bank, &rule.to.cue))?,
+                            to,
                             leave: rule.leave.clone(),
                             enter: rule.enter.clone(),
-                            bridge: rule
-                                .bridge
-                                .as_ref()
-                                .and_then(|b| keys.get(&(&b.bank, &b.cue)).copied()),
+                            bridge,
                         })
                     })
                     .collect(),
@@ -201,6 +225,39 @@ pub fn build_export(project: &Project, opts: &ExportOptions) -> Result<ExportArt
     parameters.sort_by(|a, b| a.name.cmp(&b.name));
     parameters.dedup_by(|a, b| a.name == b.name);
 
+    let state_groups = project
+        .session
+        .state_groups
+        .iter()
+        .map(|group| RuntimeStateGroup {
+            name: group.name.clone(),
+            voice: group.voice.clone(),
+            states: group
+                .states
+                .iter()
+                .map(|state| {
+                    let cue = state.cue.as_ref().and_then(|c| {
+                        let key = keys.get(&(&c.bank, &c.cue)).copied();
+                        if key.is_none() {
+                            diagnostics.push(ExportDiagnostic::warning(
+                                "STATE_TO_MISSING_CUE",
+                                format!(
+                                    "State {} of group {} plays {}, which is not there: the \
+                                     state plays no cue",
+                                    state.name,
+                                    group.name,
+                                    cue_ref(c)
+                                ),
+                            ));
+                        }
+                        key
+                    });
+                    (state.name.clone(), cue)
+                })
+                .collect(),
+        })
+        .collect();
+
     let session = RuntimeSession {
         version: CURRENT_EXPORT_VERSION,
         sample_rate: opts.target_sample_rate,
@@ -212,32 +269,18 @@ pub fn build_export(project: &Project, opts: &ExportOptions) -> Result<ExportArt
         parameters,
         duck: project.session.duck,
         parameter_labels: project.session.parameter_labels.clone(),
-        state_groups: project
-            .session
-            .state_groups
-            .iter()
-            .map(|group| RuntimeStateGroup {
-                name: group.name.clone(),
-                voice: group.voice.clone(),
-                states: group
-                    .states
-                    .iter()
-                    .map(|state| {
-                        let cue = state
-                            .cue
-                            .as_ref()
-                            .and_then(|c| keys.get(&(&c.bank, &c.cue)).copied());
-                        (state.name.clone(), cue)
-                    })
-                    .collect(),
-            })
-            .collect(),
+        state_groups,
     };
 
     Ok(ExportArtifact {
         session,
         diagnostics,
     })
+}
+
+/// A cue reference as a message names it.
+fn cue_ref(cue: &crate::project::model::CueRef) -> String {
+    format!("{} / {}", cue.bank, cue.cue)
 }
 
 /// Convert a sample count from `rates.0` Hz to `rates.1` Hz.

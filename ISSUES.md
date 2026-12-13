@@ -8,10 +8,6 @@ when it is fixed; add new ones as they are found.
 ### Medium
 
 - **file_format export & versioning bugs:**
-  - Broken CueRefs in rules, bridges, and state groups are silently dropped/altered without
-    diagnostics (file_format/src/export/build.rs:144-158,
-    file_format/src/export/build.rs:207-226): Missing state.cue silently turns a Bed state
-    into stop the bed.
   - load_project_from_reader accepts incompatible future major versions and keeps old
     version stamps after migration (file_format/src/project/load.rs:11-21).
 

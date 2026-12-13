@@ -461,3 +461,27 @@ fn diagnostics_written_out_read_back() {
     assert_eq!(read[0].code, "CLIP_TRIMMED");
     assert_eq!(read[0].message, "trimmed");
 }
+
+#[test]
+fn elements_and_clips_of_same_named_cues_in_two_banks_get_their_own_keys() {
+    let mut project = demo_project();
+    let mut second = project.session.banks[0].clone();
+    second.name = "BankB".into();
+    project.session.banks.push(second);
+    let session = build_export(&project, &ExportOptions::default())
+        .unwrap()
+        .session;
+    let elements: Vec<_> = session
+        .cues
+        .iter()
+        .flat_map(|c| c.layers.iter())
+        .flat_map(|l| l.elements.iter())
+        .collect();
+    assert_eq!(elements.len(), 2);
+    assert_ne!(elements[0].key, elements[1].key);
+    let clips: std::collections::HashSet<_> = elements
+        .iter()
+        .flat_map(|e| e.clips.iter().map(|c| c.key))
+        .collect();
+    assert_eq!(clips.len(), 4, "every clip its own key");
+}

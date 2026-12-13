@@ -8,9 +8,6 @@ when it is fixed; add new ones as they are found.
 ### Medium
 
 - **file_format export & versioning bugs:**
-  - ElementKey/ClipKey collide across banks sharing a cue name
-    (file_format/src/export/build.rs:256-267): Unlike cue_key, build_layers_for_cue omits
-    bank_index/cue_index and uses unescaped : separators.
   - Broken CueRefs in rules, bridges, and state groups are silently dropped/altered without
     diagnostics (file_format/src/export/build.rs:144-158,
     file_format/src/export/build.rs:207-226): Missing state.cue silently turns a Bed state

@@ -92,8 +92,12 @@ pub fn build_export(project: &Project, opts: &ExportOptions) -> Result<ExportArt
         let mut cue_keys: Vec<CueKey> = Vec::new();
         for (cue_index, cue) in bank.cues.iter().enumerate() {
             let cue_key = cue_key(bank_index, cue_index, &cue.name);
-            let (layers, max_len, mut cue_diags) =
-                build_layers_for_cue(cue, project.session.sample_rate, opts);
+            let (layers, max_len, mut cue_diags) = build_layers_for_cue(
+                cue,
+                (bank_index, cue_index),
+                project.session.sample_rate,
+                opts,
+            );
             diagnostics.append(&mut cue_diags);
             if layers.is_empty() {
                 diagnostics.push(ExportDiagnostic::warning(
@@ -245,8 +249,12 @@ fn rescale(samples: u64, rates: (u32, u32)) -> u64 {
     }
 }
 
+/// The cue's layers; `place` is the cue's (bank index, cue index), which with the layer's,
+/// element's and clip's own indices keys each element and clip apart from those of any
+/// other cue (a cue of the same name in another bank too).
 fn build_layers_for_cue(
     cue: &crate::project::model::ProjectCue,
+    place: (usize, usize),
     project_sample_rate: u32,
     opts: &ExportOptions,
 ) -> (Vec<RuntimeLayer>, u64, Vec<ExportDiagnostic>) {
@@ -257,17 +265,19 @@ fn build_layers_for_cue(
     for (layer_index, layer) in cue.layers.iter().enumerate() {
         let mut elements_out = Vec::new();
         for (el_index, element) in layer.elements.iter().enumerate() {
+            // The name last: free text, it cannot be taken for the indices before it.
+            let (bank_index, cue_index) = place;
             let el_key = ElementKey(hash_str(&format!(
-                "el:{}:{}:{}:{}",
-                cue.name, layer_index, el_index, element.name
+                "el:{bank_index}:{cue_index}:{layer_index}:{el_index}:{}",
+                element.name
             )));
             let element_start = rescale(element.start_time_samples, rates);
             let element_duration = rescale(element.duration_samples, rates);
             let mut clips_out = Vec::new();
             for (clip_index, clip) in element.clips.iter().enumerate() {
                 let clip_key = ClipKey(hash_str(&format!(
-                    "clip:{}:{}:{}:{}:{}",
-                    cue.name, layer_index, el_index, clip_index, clip.name
+                    "clip:{bank_index}:{cue_index}:{layer_index}:{el_index}:{clip_index}:{}",
+                    clip.name
                 )));
                 let offset = rescale(clip.element_offset_samples, rates);
                 let length = rescale(clip.length_samples, rates);

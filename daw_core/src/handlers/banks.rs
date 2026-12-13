@@ -35,7 +35,8 @@ pub fn create_cue(engine: &mut AudioEngineHandle, bank: &BankInfo) {
 }
 
 /// Show the cue `cue_id` of bank `bank_id` (no cue, for an empty bank), and have the engine
-/// play and edit it. What was selected in the cue shown before is let go.
+/// play and edit it. What was selected in the cue shown before is let go, and any menu or
+/// drag under way in it ends.
 pub fn show_cue(
     state: &mut DawState,
     engine: &mut AudioEngineHandle,
@@ -49,6 +50,7 @@ pub fn show_cue(
         None => EngineMessage::ClearActiveCue,
     });
     state.clear_selection();
+    state.cancel_interactions();
     state.sync_loop_from_current_cue();
 }
 

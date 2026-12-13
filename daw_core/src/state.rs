@@ -431,12 +431,22 @@ impl DawState {
         // follow the engine (startup, project load, deleted bank/cue).
         let selection_valid = match (self.current_bank(), self.current_cue_id) {
             (Some(bank), Some(cue_id)) => bank.cue_infos.iter().any(|c| c.id == cue_id),
-            (Some(_), None) => true, // an empty bank is selected
+            // An empty bank is shown; once it has cues again (an undone deletion), the one
+            // the engine plays, if any.
+            (Some(bank), None) => bank.cue_infos.is_empty() || active_cue.is_none(),
             (None, _) => false,
         };
         if !selection_valid {
+            let shown = (self.current_bank_id, self.current_cue_id);
             self.current_bank_id = active_cue.map(|(b, _)| b);
             self.current_cue_id = active_cue.map(|(_, c)| c);
+            // IDs start from 0 in every cue: what was selected or under way in the cue
+            // shown before would name things of this one. (Nothing was shown before the
+            // first session.)
+            if shown != (None, None) && (self.current_bank_id, self.current_cue_id) != shown {
+                self.clear_selection();
+                self.cancel_interactions();
+            }
         }
         self.sync_loop_from_current_cue();
     }

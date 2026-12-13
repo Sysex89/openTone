@@ -7,19 +7,6 @@ when it is fixed; add new ones as they are found.
 
 ### High
 
-- **DawState::update_session desyncs from active_cue after undoing deletion of a bank's last
-  cue**
-  - daw_core/src/state.rs:425-442
-  - (Some(_), None) => true treats (bank, None) as valid even after Undo restores the cue
-    and sets active_cue = Some((0, 0)), leaving the UI showing No cue selected while
-    playback runs Cue 0.
-- **Cue switches and session updates leave dangling selections / uncancelled context menus
-  that collide across cues**
-  - daw_core/src/handlers/banks.rs:39-53, daw_core/src/state.rs:425-442
-  - banks::show_cue never calls state.cancel_interactions(), and update_session never clears
-    selection/interactions when falling back to active_cue or pruning deleted IDs. Because
-    element/layer/clip/mark IDs start at 0 in every cue, an open context menu or stale
-    selection from Cue A mutates/deletes ID 0 in Cue B.
 - **Inclusive <= in find_element_at_position steals clips into adjacent neighbor elements**
   - daw_core/src/utils/coordinates.rs:126, daw_core/src/handlers/drag_drop.rs:561-574
   - With adjacent elements A [0, 48000] and B [48000, 96000], dragging a clip in B to B's

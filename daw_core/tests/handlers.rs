@@ -817,6 +817,52 @@ fn showing_an_empty_bank_lets_go_of_the_cue_and_the_selection() {
 }
 
 #[test]
+fn undoing_the_deletion_of_a_bank_s_last_cue_shows_it_again() {
+    let mut ed = editor();
+    daw_core::handlers::banks::delete_cue(&mut ed.engine, 0, 0);
+    ed.sync();
+    assert_eq!(
+        (ed.state.current_bank_id, ed.state.current_cue_id),
+        (Some(0), None)
+    );
+    ed.undo();
+    assert_eq!(ed.engine.active_cue(), Some((0, 0)));
+    assert_eq!(
+        (ed.state.current_bank_id, ed.state.current_cue_id),
+        (Some(0), Some(0)),
+        "the cue the engine plays"
+    );
+}
+
+/// Element and clip IDs start from 0 in every cue, so a selection or an open menu kept
+/// across a change of the cue shown would act on another cue's things.
+#[test]
+fn the_cue_shown_changing_lets_go_of_the_selection_and_menus() {
+    use daw_core::state::{ContextMenuState, MenuTarget};
+    let menu = || ContextMenuState {
+        position: pos(0.0, 0.0),
+        target: MenuTarget::Element { element_id: 0 },
+    };
+    let mut ed = editor();
+    ed.send(EngineMessage::CreateCue {
+        bank_id: 0,
+        name: "Second".into(),
+    });
+    ed.state.interaction.context_menu = Some(menu());
+    daw_core::handlers::banks::show_cue(&mut ed.state, &mut ed.engine, 0, Some(1));
+    ed.sync();
+    assert!(ed.state.interaction.context_menu.is_none(), "showing a cue");
+
+    // The cue shown goes, and the engine goes back to the first.
+    ed.state.select_element(0);
+    ed.state.interaction.context_menu = Some(menu());
+    ed.undo();
+    assert_eq!(ed.state.current_cue_id, Some(0));
+    assert!(ed.state.selection.selected_element_id.is_none());
+    assert!(ed.state.interaction.context_menu.is_none(), "undone away");
+}
+
+#[test]
 fn new_banks_cues_and_state_groups_take_no_name_already_there() {
     use daw_core::handlers::{banks, session};
     let mut ed = editor();

@@ -519,9 +519,10 @@ impl CueGraph {
             let node = &self.elements[i];
             if node.kind == ElementType::Random && node.random.remember {
                 let state = &mut self.element_states[i];
+                // Only the history: what it plays comes from its first pass's choice (and an
+                // edit changing its type before then carries its state, so its first clip).
                 state.history = history;
                 state.restored = true;
-                state.current_index = history.current_index;
             }
         }
     }

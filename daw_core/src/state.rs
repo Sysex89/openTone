@@ -1,6 +1,6 @@
 use crate::config::DawConfig;
 use crate::utils::geometry::{Pos, Rect, Vec2};
-use runtime::{BankId, BankInfo, CueId, CueInfo, SessionInfo};
+use opentone_runtime::{BankId, BankInfo, CueId, CueInfo, SessionInfo};
 use std::collections::HashSet;
 
 /// Main application state
@@ -59,7 +59,7 @@ pub struct DawState {
     /// Asset drops waiting for the engine to create the layer/element they go into.
     pub pending_drops: Vec<PendingDrop>,
     /// Last user-facing message (saved, imported, an error), shown in the status bar for
-    /// `daw_ui::ui::status_panel::STATUS_SECONDS`.
+    /// `opentone_ui::ui::status_panel::STATUS_SECONDS`.
     pub status_message: Option<String>,
     /// Elements copied or cut, to paste into any cue (of any project opened since).
     pub clipboard: Vec<crate::handlers::commands::CopiedElement>,
@@ -73,7 +73,7 @@ pub struct DawState {
     pub waveforms: crate::waveform::Waveforms,
     /// What the current cue's elements are doing in playback, by element (idle ones left
     /// out). Copied from the engine every frame.
-    pub element_activity: std::collections::HashMap<u64, runtime::ElementActivity>,
+    pub element_activity: std::collections::HashMap<u64, opentone_runtime::ElementActivity>,
     /// The shortcut list (`?`) is open.
     pub shortcuts_open: bool,
     /// An action waiting for an answer to "save changes?".
@@ -190,7 +190,7 @@ pub struct Snapper {
 /// A cue's tempo map, to snap to its beats or bar lines.
 #[derive(Debug, Clone)]
 pub struct BeatGrid {
-    pub tempo: Vec<runtime::TempoMarker>,
+    pub tempo: Vec<opentone_runtime::TempoMarker>,
     pub sample_rate: u32,
     pub bars: bool,
 }
@@ -198,7 +198,7 @@ pub struct BeatGrid {
 impl BeatGrid {
     /// The beats (or bar lines) from `start` to `end`, sorted.
     pub fn points_in(&self, start: u64, end: u64) -> Vec<u64> {
-        runtime::beats(&self.tempo, self.sample_rate, end)
+        opentone_runtime::beats(&self.tempo, self.sample_rate, end)
             .into_iter()
             .filter(|b| b.position >= start && (!self.bars || b.beat == 1))
             .map(|b| b.position)
@@ -222,7 +222,8 @@ impl Snapper {
             return crate::utils::coordinates::snap_samples(pos, self.interval, true);
         };
         let at = pos.max(0) as u64;
-        runtime::nearest_beat(&grid.tempo, grid.sample_rate, at, grid.bars).unwrap_or(at) as i64
+        opentone_runtime::nearest_beat(&grid.tempo, grid.sample_rate, at, grid.bars).unwrap_or(at)
+            as i64
     }
 }
 
@@ -519,7 +520,7 @@ impl DawState {
     /// Get the current cue from the current bank
     /// The beats of the current cue's tempo map, up to a little past its last element, its
     /// loop and `at_least`.
-    pub fn current_beats(&self, at_least: u64) -> Vec<runtime::Beat> {
+    pub fn current_beats(&self, at_least: u64) -> Vec<opentone_runtime::Beat> {
         let Some(cue) = self.current_cue() else {
             return Vec::new();
         };
@@ -534,7 +535,7 @@ impl DawState {
             .max()
             .unwrap_or(0);
         let end = last.max(cue.loop_end).max(at_least) + 60 * self.sample_rate as u64;
-        runtime::beats(&cue.tempo, self.sample_rate, end)
+        opentone_runtime::beats(&cue.tempo, self.sample_rate, end)
     }
 
     /// How positions snap now (see [`Snapper`]).
@@ -697,7 +698,7 @@ impl DawState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use runtime::{Bank, Cue, LoadPriority, Session};
+    use opentone_runtime::{Bank, Cue, LoadPriority, Session};
 
     fn info(banks: &[(u64, &[u64])], active: Option<(u64, u64)>) -> SessionInfo {
         let mut session = Session::new("s".into());

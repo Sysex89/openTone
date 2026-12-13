@@ -8,11 +8,11 @@ use crate::project_util::{
 };
 use crate::state::{DawState, PendingProjectLoad};
 use anyhow::Result;
-use file_format::export::build::{ExportOptions, build_export};
-use file_format::export::bundle::bundle_assets;
-use file_format::export::serialize::serialize_runtime;
-use file_format::project::{load::load_project_from_reader, save::save_project_to_writer};
-use runtime::{AudioEngineHandle, EngineMessage};
+use opentone_format::export::build::{ExportOptions, build_export};
+use opentone_format::export::bundle::bundle_assets;
+use opentone_format::export::serialize::serialize_runtime;
+use opentone_format::project::{load::load_project_from_reader, save::save_project_to_writer};
+use opentone_runtime::{AudioEngineHandle, EngineMessage};
 use std::fs;
 use std::path::PathBuf;
 
@@ -48,13 +48,13 @@ pub fn mark_saved(state: &mut DawState, engine: &mut AudioEngineHandle) {
     state.saved_parameter_values = engine.parameters_set();
 }
 
-/// Build an in-memory [`file_format::project::model::Project`] snapshot from `state`. If
+/// Build an in-memory [`opentone_format::project::model::Project`] snapshot from `state`. If
 /// `asset_root` is given, asset and clip paths inside it are stored as portable relative
 /// paths.
 pub fn snapshot_project(
     state: &DawState,
     asset_root: Option<&std::path::Path>,
-) -> Option<file_format::project::model::Project> {
+) -> Option<opentone_format::project::model::Project> {
     let mut project = build_project_from_state(state)?;
     if let Some(root) = asset_root {
         crate::project_util::rebase_project_paths_relative(&mut project, root);
@@ -62,14 +62,14 @@ pub fn snapshot_project(
     Some(project)
 }
 
-/// Load an in-memory [`file_format::project::model::Project`] directly into `state` and
+/// Load an in-memory [`opentone_format::project::model::Project`] directly into `state` and
 /// `engine`, for an embedded host that reads project data itself. If `asset_root` is given,
 /// relative asset and clip paths are resolved against it first. Returns any non-fatal load
 /// warnings.
 pub fn load_project_from_model(
     state: &mut DawState,
     engine: &mut AudioEngineHandle,
-    mut project: file_format::project::model::Project,
+    mut project: opentone_format::project::model::Project,
     asset_root: Option<&std::path::Path>,
     project_path: Option<PathBuf>,
 ) -> Vec<String> {
@@ -88,12 +88,12 @@ pub fn load_project_from_model(
     warnings
 }
 
-/// Start loading an in-memory [`file_format::project::model::Project`] on a background
+/// Start loading an in-memory [`opentone_format::project::model::Project`] on a background
 /// thread; [`finish_project_load`] installs it once audio decoding finishes.
 pub fn start_project_load_from_model(
     state: &mut DawState,
     engine_handle: &AudioEngineHandle,
-    mut project: file_format::project::model::Project,
+    mut project: opentone_format::project::model::Project,
     asset_root: Option<&std::path::Path>,
     label: impl Into<String>,
 ) -> Result<()> {
@@ -125,8 +125,8 @@ pub fn start_project_load_from_model(
 }
 
 /// Replace the session with an empty one. Unsaved edits are lost: ask first, as the
-/// desktop app's `daw_ui::ui::unsaved_prompt::request` does.
-pub fn new_project(state: &mut DawState, engine_handle: &mut runtime::AudioEngineHandle) {
+/// desktop app's `opentone_ui::ui::unsaved_prompt::request` does.
+pub fn new_project(state: &mut DawState, engine_handle: &mut opentone_runtime::AudioEngineHandle) {
     state.imported_assets.clear();
     state.saved_assets.clear();
     state.removed_assets.clear();
@@ -143,10 +143,10 @@ pub fn new_project(state: &mut DawState, engine_handle: &mut runtime::AudioEngin
 }
 
 /// Ask for a project file and start loading it in place of the session. Unsaved edits are
-/// lost: ask first, as the desktop app's `daw_ui::ui::unsaved_prompt::request` does.
+/// lost: ask first, as the desktop app's `opentone_ui::ui::unsaved_prompt::request` does.
 pub fn pick_and_load_project(
     state: &mut DawState,
-    engine_handle: &mut runtime::AudioEngineHandle,
+    engine_handle: &mut opentone_runtime::AudioEngineHandle,
     dialogs: &dyn FileDialogs,
 ) {
     if let Some(path) = dialogs.pick_file(&project_files())
@@ -183,7 +183,7 @@ pub fn export_runtime_to_path(state: &DawState, path: &std::path::Path) -> Resul
     let warnings = artifact
         .diagnostics
         .iter()
-        .filter(|d| !matches!(d.level, file_format::ExportDiagnosticLevel::Info))
+        .filter(|d| !matches!(d.level, opentone_format::ExportDiagnosticLevel::Info))
         .count();
     Ok(Some(format!(
         "Exported {} ({warnings} warning(s), see {})",
@@ -209,7 +209,7 @@ pub fn attempt_export(state: &DawState, dialogs: &dyn FileDialogs) -> Result<Opt
 /// project was last saved to or loaded from; asks for one if there is none or `save_as`.
 pub fn save_project(
     state: &mut DawState,
-    engine_handle: &mut runtime::AudioEngineHandle,
+    engine_handle: &mut opentone_runtime::AudioEngineHandle,
     dialogs: &dyn FileDialogs,
     save_as: bool,
 ) {
@@ -229,7 +229,7 @@ pub fn save_project(
 
 fn save_project_logic(
     state: &DawState,
-    engine_handle: &mut runtime::AudioEngineHandle,
+    engine_handle: &mut opentone_runtime::AudioEngineHandle,
     dialogs: &dyn FileDialogs,
     save_as: bool,
 ) -> Result<Option<PathBuf>> {
@@ -269,7 +269,7 @@ fn save_project_logic(
 /// over it, so a failed save never leaves a half-written project behind.
 pub fn write_project(
     path: &std::path::Path,
-    project: &file_format::project::model::Project,
+    project: &opentone_format::project::model::Project,
 ) -> Result<()> {
     let mut temp_name = path.file_name().unwrap_or_default().to_os_string();
     temp_name.push(".saving");
@@ -290,7 +290,11 @@ pub fn write_project(
 }
 
 /// Ask where to and write bank `bank_id` as a bank file (`.rgxbank`).
-pub fn export_bank(state: &mut DawState, bank_id: runtime::BankId, dialogs: &dyn FileDialogs) {
+pub fn export_bank(
+    state: &mut DawState,
+    bank_id: opentone_runtime::BankId,
+    dialogs: &dyn FileDialogs,
+) {
     let Some(project) = build_bank_project(state, bank_id) else {
         return;
     };
@@ -310,7 +314,7 @@ pub fn export_bank(state: &mut DawState, bank_id: runtime::BankId, dialogs: &dyn
 /// of its banks are added.
 pub fn import_bank(
     state: &mut DawState,
-    engine_handle: &runtime::AudioEngineHandle,
+    engine_handle: &opentone_runtime::AudioEngineHandle,
     dialogs: &dyn FileDialogs,
 ) {
     let request = FileRequest::new("Regxis Bank or Project", &["rgxbank", "rgxproj"]);
@@ -326,7 +330,7 @@ pub fn import_bank(
 /// as the new session, or with `import_banks` as extra banks of the current one.
 pub fn start_project_load(
     state: &mut DawState,
-    engine_handle: &runtime::AudioEngineHandle,
+    engine_handle: &opentone_runtime::AudioEngineHandle,
     path: PathBuf,
     import_banks: bool,
 ) -> Result<()> {
@@ -358,7 +362,10 @@ pub fn start_project_load(
 
 /// If a project started by "Load Project" has finished loading, switch to it and restore the
 /// editor state saved alongside it (or, for a bank import, add its banks).
-pub fn finish_project_load(state: &mut DawState, engine_handle: &mut runtime::AudioEngineHandle) {
+pub fn finish_project_load(
+    state: &mut DawState,
+    engine_handle: &mut opentone_runtime::AudioEngineHandle,
+) {
     let Some(pending) = &state.pending_project else {
         return;
     };
@@ -404,7 +411,7 @@ pub fn finish_project_load(state: &mut DawState, engine_handle: &mut runtime::Au
 /// of the parameters they read where the session has none. Returns how many banks.
 fn import_loaded_banks(
     state: &mut DawState,
-    engine: &mut runtime::AudioEngineHandle,
+    engine: &mut opentone_runtime::AudioEngineHandle,
     ProjectLoad { project, loaded }: ProjectLoad,
 ) -> usize {
     for asset in &project.assets {
@@ -425,7 +432,7 @@ fn import_loaded_banks(
             engine.send(EngineMessage::SetParameterLabels { name, labels });
         }
     }
-    let mut banks: Vec<runtime::Bank> = loaded.session.banks.into_values().collect();
+    let mut banks: Vec<opentone_runtime::Bank> = loaded.session.banks.into_values().collect();
     banks.sort_by_key(|b| b.id);
     let count = banks.len();
     // Together, so the rules, bridges and links between them are kept.
@@ -437,7 +444,7 @@ fn import_loaded_banks(
 /// its asset list, zoom and snapping, and the parameter values set to try out rules.
 fn switch_to_loaded(
     state: &mut DawState,
-    engine: &mut runtime::AudioEngineHandle,
+    engine: &mut opentone_runtime::AudioEngineHandle,
     ProjectLoad { project, loaded }: ProjectLoad,
 ) {
     state.reset_for_new_session();
@@ -466,7 +473,7 @@ fn switch_to_loaded(
 /// `project_rate` (0: none, taken to be the engine's), rescaled to the editor's.
 fn restore_view(
     state: &mut DawState,
-    ui: &file_format::project::model::UiState,
+    ui: &opentone_format::project::model::UiState,
     project_rate: u32,
 ) {
     if let Some(zoom) = ui.zoom {
@@ -495,7 +502,7 @@ fn remember_project(state: &mut DawState, path: &std::path::Path) {
 }
 
 /// At startup: load the last project, if the recent projects say to and its file is there.
-pub fn reopen_last_project(state: &mut DawState, engine: &runtime::AudioEngineHandle) {
+pub fn reopen_last_project(state: &mut DawState, engine: &opentone_runtime::AudioEngineHandle) {
     let Some(path) = state
         .recent
         .as_ref()

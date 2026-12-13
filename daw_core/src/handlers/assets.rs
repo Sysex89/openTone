@@ -22,7 +22,7 @@ impl ImportReport {
         let mut parts = Vec::new();
         if self.added > 0 || (self.already_listed == 0 && self.refused.is_empty()) {
             parts.push(match self.added {
-                0 => "No WAV files to import".to_string(),
+                0 => "No audio files to import".to_string(),
                 n => format!("Imported {n} file(s)"),
             });
         }
@@ -41,7 +41,7 @@ impl ImportReport {
                 names.push_str(", …");
             }
             parts.push(format!(
-                "{} not WAV audio this can play: {names}",
+                "{} not supported audio this can play: {names}",
                 self.refused.len()
             ));
         }
@@ -49,19 +49,22 @@ impl ImportReport {
     }
 }
 
-/// Ask the host for WAV files and add them to the asset list, reporting what was added or
-/// refused in the status bar.
+/// Ask the host for WAV/OGG audio files and add them to the asset list, reporting what was
+/// added or refused in the status bar.
 pub fn pick_and_import(state: &mut DawState, dialogs: &dyn FileDialogs) {
-    let request = FileRequest::new("WAV audio", &["wav", "WAV"]);
+    let request = FileRequest::new(
+        "Audio files (WAV, Ogg)",
+        opentone_runtime::assets::SUPPORTED_AUDIO_EXTENSIONS,
+    );
     if let Some(paths) = dialogs.pick_files(&request) {
         let report = import_paths(state, paths);
         state.status_message = Some(report.message());
     }
 }
 
-/// Add files to the asset list. A folder adds the `.wav` files inside it, in subfolders
-/// too, in name order; other files in it are passed over. A file named directly is tried
-/// whatever its extension.
+/// Add files to the asset list. A folder adds the `.wav` and `.ogg` files inside it, in
+/// subfolders too, in name order; other files in it are passed over. A file named directly is
+/// tried whatever its extension.
 pub fn import_paths(
     state: &mut DawState,
     paths: impl IntoIterator<Item = PathBuf>,
@@ -69,7 +72,7 @@ pub fn import_paths(
     let mut report = ImportReport::default();
     for path in paths {
         let files = if path.is_dir() {
-            wav_files_in(&path)
+            audio_files_in(&path)
         } else {
             vec![path]
         };
@@ -89,9 +92,9 @@ pub fn import_paths(
     report
 }
 
-/// The `.wav` files in a folder and its subfolders, sorted by path. A folder reached again
-/// through a link (one linking back to a folder above it, say) is searched once.
-fn wav_files_in(dir: &Path) -> Vec<PathBuf> {
+/// The `.wav` and `.ogg` files in a folder and its subfolders, sorted by path. A folder
+/// reached again through a link (one linking back to a folder above it, say) is searched once.
+fn audio_files_in(dir: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();
     let mut searched = std::collections::HashSet::new();
     let mut pending = vec![dir.to_path_buf()];
@@ -111,7 +114,7 @@ fn wav_files_in(dir: &Path) -> Vec<PathBuf> {
                 pending.push(path);
             } else if path
                 .extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case("wav"))
+                .is_some_and(opentone_runtime::assets::is_supported_audio_extension)
             {
                 found.push(path);
             }
@@ -130,7 +133,7 @@ pub struct AssetUsage {
 
 /// How every bank and cue of `session` uses each audio file, by path. Files no clip uses
 /// are left out.
-pub fn asset_usage(session: &runtime::Session) -> HashMap<&str, AssetUsage> {
+pub fn asset_usage(session: &opentone_runtime::Session) -> HashMap<&str, AssetUsage> {
     let mut usage: HashMap<&str, AssetUsage> = HashMap::new();
     for bank in session.banks.values() {
         for cue in bank.cues.values() {
@@ -155,7 +158,7 @@ pub fn asset_usage(session: &runtime::Session) -> HashMap<&str, AssetUsage> {
 /// Take `paths` out of the asset list, and out of the selection and the audition.
 pub fn remove_assets(
     state: &mut DawState,
-    engine: &mut runtime::AudioEngineHandle,
+    engine: &mut opentone_runtime::AudioEngineHandle,
     paths: &[String],
 ) {
     state.imported_assets.retain(|a| !paths.contains(a));
@@ -188,7 +191,7 @@ pub fn remove_assets(
 /// plays once more (as after undoing the deletion of a file's last clip, then removing the
 /// file), and put back in its place a relinked file the clips play again. Returns whether a
 /// removed file was listed again.
-pub fn relist_used_assets(state: &mut DawState, session: &runtime::Session) -> bool {
+pub fn relist_used_assets(state: &mut DawState, session: &opentone_runtime::Session) -> bool {
     let usage = asset_usage(session);
     // A relink undone (or redone): the file the clips play again takes back its place in
     // the list from the one they no longer play. Latest first, for relinks of relinks.
@@ -230,7 +233,7 @@ pub fn file_name(path: &str) -> &str {
 /// Asset browser panel for importing and selecting audio files
 /// Add a file to the asset list if the engine can play it. Returns a user-facing error otherwise.
 pub fn import(state: &mut DawState, path: &std::path::Path) -> Result<(), String> {
-    runtime::assets::probe_wav(path).map_err(|e| format!("Cannot import: {e}"))?;
+    opentone_runtime::assets::probe_audio(path).map_err(|e| format!("Cannot import: {e}"))?;
     let asset_id = path.display().to_string();
     if !state.imported_assets.contains(&asset_id) {
         state.imported_assets.push(asset_id);
@@ -254,21 +257,32 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("sub")).unwrap();
         std::fs::write(dir.join("sub").join("a.wav"), b"").unwrap();
+        std::fs::write(dir.join("sub").join("b.ogg"), b"").unwrap();
         std::os::unix::fs::symlink(&dir, dir.join("sub").join("back")).unwrap();
-        assert_eq!(wav_files_in(&dir), [dir.join("sub").join("a.wav")]);
+        assert_eq!(
+            audio_files_in(&dir),
+            [dir.join("sub").join("a.wav"), dir.join("sub").join("b.ogg")]
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn an_asset_relisted_while_listed_is_listed_once() {
         let mut state = DawState::new(48_000);
-        let mut session = runtime::Session::new("s".into());
-        let mut bank = runtime::Bank::new(0, "b".into(), runtime::LoadPriority::Essential);
-        let mut cue = runtime::Cue::new(0, "c".into(), 48_000);
-        let mut layer = runtime::Layer::new(0, "l".into());
-        let mut element =
-            runtime::Element::new(0, 0, runtime::ElementType::Sequential, "e".into(), 0, 10);
-        element.add_clip(runtime::Clip::missing("/a.wav", "a.wav", 0, 10));
+        let mut session = opentone_runtime::Session::new("s".into());
+        let mut bank =
+            opentone_runtime::Bank::new(0, "b".into(), opentone_runtime::LoadPriority::Essential);
+        let mut cue = opentone_runtime::Cue::new(0, "c".into(), 48_000);
+        let mut layer = opentone_runtime::Layer::new(0, "l".into());
+        let mut element = opentone_runtime::Element::new(
+            0,
+            0,
+            opentone_runtime::ElementType::Sequential,
+            "e".into(),
+            0,
+            10,
+        );
+        element.add_clip(opentone_runtime::Clip::missing("/a.wav", "a.wav", 0, 10));
         layer.add_element(element);
         cue.add_layer(layer);
         bank.add_cue(cue);
@@ -317,15 +331,18 @@ mod tests {
         let report = ImportReport {
             added: 0,
             already_listed: 0,
-            refused: ["a.txt", "b.mp3", "c.ogg", "d.flac"]
+            refused: ["a.txt", "b.mp3", "c.aac", "d.flac"]
                 .map(String::from)
                 .to_vec(),
             files: Vec::new(),
         };
         assert_eq!(
             report.message(),
-            "4 not WAV audio this can play: a.txt, b.mp3, c.ogg, …"
+            "4 not supported audio this can play: a.txt, b.mp3, c.aac, …"
         );
-        assert_eq!(ImportReport::default().message(), "No WAV files to import");
+        assert_eq!(
+            ImportReport::default().message(),
+            "No audio files to import"
+        );
     }
 }

@@ -7,7 +7,7 @@ use std::sync::Arc;
 /// Unique identifier for a bank
 pub type BankId = u64;
 
-pub use file_format::LoadPriority;
+pub use opentone_format::LoadPriority;
 
 /// A bank is a collection of related cues
 #[derive(Clone, Debug)]

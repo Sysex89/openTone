@@ -1,7 +1,7 @@
-use file_format::behavior::{behavior_from_params, behavior_params};
-use file_format::project::load::load_project_from_reader;
-use file_format::project::model::*;
-use file_format::project::save::save_project_to_writer;
+use opentone_format::behavior::{behavior_from_params, behavior_params};
+use opentone_format::project::load::load_project_from_reader;
+use opentone_format::project::model::*;
+use opentone_format::project::save::save_project_to_writer;
 
 fn kind_name(mode: &ElementPlaybackMode) -> &'static str {
     match mode {
@@ -64,10 +64,10 @@ fn all_behaviors() -> Vec<ElementPlaybackMode> {
                     priority: None,
                 },
             ],
-            switch: file_format::project::model::SwitchSpec {
+            switch: opentone_format::project::model::SwitchSpec {
                 fade_ms: Some(50),
                 curve: Some("Linear".into()),
-                on: Some(file_format::project::model::SwitchOn::NextPass),
+                on: Some(opentone_format::project::model::SwitchOn::NextPass),
             },
         }),
     ]
@@ -89,7 +89,7 @@ fn sample_project() -> Project {
         .enumerate()
         .map(|(i, behavior)| ProjectElement {
             random: matches!(behavior, ElementPlaybackMode::Random).then(|| {
-                file_format::project::model::RandomSpec {
+                opentone_format::project::model::RandomSpec {
                     shuffle: true,
                     avoid_last: Some(3),
                     weights: vec![2.0, 0.5],
@@ -111,43 +111,46 @@ fn sample_project() -> Project {
                 source_offset_samples: 300,
                 fade_in_samples: 10,
                 fade_out_samples: 20,
-                fade_curve: Some(file_format::project::model::FadeCurve::EqualPower),
+                fade_curve: Some(opentone_format::project::model::FadeCurve::EqualPower),
             }],
         })
         .collect();
     Project {
-        version: file_format::CURRENT_PROJECT_VERSION,
+        version: opentone_format::CURRENT_PROJECT_VERSION,
         session: ProjectSession {
             sample_rate: 44_100,
             master_volume: 1.0,
             fade_ms: 100,
+            buses: default_project_buses(),
             banks: vec![ProjectBank {
                 name: "B".into(),
-                load_priority: file_format::LoadPriority::Essential,
+                load_priority: opentone_format::LoadPriority::Essential,
                 cues: vec![ProjectCue {
-                    tempo: vec![file_format::project::model::CueTempo {
+                    tempo: vec![opentone_format::project::model::CueTempo {
                         position: 441,
                         bpm: 97.25,
                         beats_per_bar: 7,
                         beat_unit: 8,
                     }],
+                    bus: default_bus_name(),
+                    sfx: Default::default(),
                     name: "C".into(),
                     layers: vec![ProjectLayer {
                         effects: vec![
-                            file_format::project::model::TrackEffect {
-                                kind: file_format::project::model::EffectSpec::LowPass {
+                            opentone_format::project::model::TrackEffect {
+                                kind: opentone_format::project::model::EffectSpec::LowPass {
                                     cutoff_hz: 800.0,
                                     q: 0.707,
                                 },
                                 enabled: true,
-                                follow: vec![file_format::project::model::EffectFollow {
+                                follow: vec![opentone_format::project::model::EffectFollow {
                                     setting: "cutoff_hz".into(),
                                     parameter: "tension".into(),
                                     points: vec![(0.0, 800.0), (2.0, 12_000.0)],
                                 }],
                             },
-                            file_format::project::model::TrackEffect {
-                                kind: file_format::project::model::EffectSpec::Reverb {
+                            opentone_format::project::model::TrackEffect {
+                                kind: opentone_format::project::model::EffectSpec::Reverb {
                                     size: 0.7,
                                     damping: 0.4,
                                     mix: 0.25,
@@ -162,59 +165,61 @@ fn sample_project() -> Project {
                         pan: Some(-0.25),
                         mute: Some(true),
                         solo: Some(false),
-                        volume_curve: Some(file_format::project::model::ProjectVolumeCurve::new(
-                            "tension",
-                            [(0.0, f32::NEG_INFINITY), (1.0, -3.0)],
-                        )),
+                        volume_curve: Some(
+                            opentone_format::project::model::ProjectVolumeCurve::new(
+                                "tension",
+                                [(0.0, f32::NEG_INFINITY), (1.0, -3.0)],
+                            ),
+                        ),
                     }],
                     loop_enabled: Some(true),
                     loop_start: Some(100),
                     loop_end: Some(900),
-                    markers: vec![file_format::project::model::CueMarker {
+                    markers: vec![opentone_format::project::model::CueMarker {
                         name: "exit".into(),
                         position: 600,
                     }],
-                    jumps: vec![file_format::project::model::CueJump {
+                    jumps: vec![opentone_format::project::model::CueJump {
                         start: 200,
                         end: 800,
-                        condition: Some(file_format::project::model::JumpCondition {
+                        condition: Some(opentone_format::project::model::JumpCondition {
                             key: "tension".into(),
-                            op: file_format::project::model::CmpOp::Lt,
+                            op: opentone_format::project::model::CmpOp::Lt,
                             value: 0.5,
                         }),
-                        at: file_format::project::model::JumpAt::NextMarker {
+                        at: opentone_format::project::model::JumpAt::NextMarker {
                             named: Some("exit".into()),
                         },
-                        to: file_format::project::model::JumpTo::Start,
+                        to: opentone_format::project::model::JumpTo::Start,
                     }],
                     exit: Default::default(),
                     entry: Default::default(),
-                    leave: file_format::project::model::CueLeave {
-                        exit: file_format::project::model::ExitAt::LoopEnd,
+                    leave: opentone_format::project::model::CueLeave {
+                        exit: opentone_format::project::model::ExitAt::LoopEnd,
                         fade_out_ms: Some(300),
-                        fade_out_curve: file_format::project::model::FadeCurve::EqualPower,
+                        fade_out_curve: opentone_format::project::model::FadeCurve::EqualPower,
                         tail_ms: 800,
                     },
-                    enter: file_format::project::model::CueEnter {
-                        entry: file_format::project::model::EnterAt::SamePosition,
+                    enter: opentone_format::project::model::CueEnter {
+                        entry: opentone_format::project::model::EnterAt::SamePosition,
                         pickup_from: Some("exit".into()),
                         fade_in_ms: 40,
-                        fade_in_curve: file_format::project::model::FadeCurve::Linear,
+                        fade_in_curve: opentone_format::project::model::FadeCurve::Linear,
                     },
-                    stinger: file_format::project::model::CueStinger {
-                        at: file_format::project::model::StingerAt::NextMarker {
+                    stinger: opentone_format::project::model::CueStinger {
+                        at: opentone_format::project::model::StingerAt::NextMarker {
                             named: Some("exit".into()),
                         },
                         not_within_ms: 250,
                     },
-                    rules: vec![file_format::project::model::ProjectCueRule {
-                        to: file_format::project::model::CueRef {
+                    rules: vec![opentone_format::project::model::ProjectCueRule {
+                        to: opentone_format::project::model::CueRef {
                             bank: "B".into(),
                             cue: "C".into(),
                         },
                         leave: Some(Default::default()),
                         enter: None,
-                        bridge: Some(file_format::project::model::CueRef {
+                        bridge: Some(opentone_format::project::model::CueRef {
                             bank: "B".into(),
                             cue: "C".into(),
                         }),
@@ -229,21 +234,21 @@ fn sample_project() -> Project {
                 rise: 0.5,
                 fall: 0.25,
             }],
-            duck: file_format::project::model::DuckingSettings {
+            duck: opentone_format::project::model::DuckingSettings {
                 depth_db: -9.0,
                 attack_ms: 80,
                 release_ms: 900,
             },
-            parameter_labels: vec![file_format::project::model::ParameterLabels {
+            parameter_labels: vec![opentone_format::project::model::ParameterLabels {
                 name: "tension".into(),
                 labels: vec![("calm".into(), 0.0), ("tense".into(), 2.0)],
             }],
-            state_groups: vec![file_format::project::model::ProjectStateGroup {
+            state_groups: vec![opentone_format::project::model::ProjectStateGroup {
                 name: "Music".into(),
-                voice: file_format::project::model::StateVoiceFile::Bed("rain".into()),
-                states: vec![file_format::project::model::ProjectNamedState {
+                voice: opentone_format::project::model::StateVoiceFile::Bed("rain".into()),
+                states: vec![opentone_format::project::model::ProjectNamedState {
                     name: "explore".into(),
-                    cue: Some(file_format::project::model::CueRef {
+                    cue: Some(opentone_format::project::model::CueRef {
                         bank: "B".into(),
                         cue: "C".into(),
                     }),
@@ -296,14 +301,14 @@ fn legacy_string_behaviors_are_migrated() {
     assert_eq!(
         (&cue.exit, &cue.entry),
         (
-            &file_format::project::model::ExitAt::Now,
-            &file_format::project::model::EnterAt::Start
+            &opentone_format::project::model::ExitAt::Now,
+            &opentone_format::project::model::EnterAt::Start
         ),
         "cues of older files change at once and enter at the start"
     );
     assert_eq!(
         project.session.banks[0].load_priority,
-        file_format::LoadPriority::Essential
+        opentone_format::LoadPriority::Essential
     );
     assert!(matches!(
         layer.elements[0].behavior,
@@ -328,11 +333,11 @@ fn a_project_from_format_1_10_keeps_its_exit_and_entry() {
     let cue = &project.session.banks[0].cues[0];
     assert_eq!(
         cue.effective_leave().exit,
-        file_format::project::model::ExitAt::LoopEnd
+        opentone_format::project::model::ExitAt::LoopEnd
     );
     assert_eq!(
         cue.effective_enter().entry,
-        file_format::project::model::EnterAt::SamePosition
+        opentone_format::project::model::EnterAt::SamePosition
     );
     assert_eq!(cue.effective_leave().tail_ms, 0, "no tail, as before");
 
@@ -352,8 +357,8 @@ fn a_project_from_format_1_10_keeps_its_exit_and_entry() {
 
 #[test]
 fn random_settings_go_to_parameters_and_back() {
-    use file_format::behavior::{random_params, random_spec};
-    use file_format::project::model::RandomSpec;
+    use opentone_format::behavior::{random_params, random_spec};
+    use opentone_format::project::model::RandomSpec;
     assert_eq!(
         random_params(&RandomSpec::default()),
         None,
@@ -412,5 +417,67 @@ fn a_project_upgraded_from_an_older_format_carries_the_current_version() {
         "ui_state": null, "metadata": null, "assets": [], "extras": null
     }"#;
     let project = load_project_from_reader(json.as_bytes()).unwrap();
-    assert_eq!(project.version, file_format::CURRENT_PROJECT_VERSION);
+    assert_eq!(project.version, opentone_format::CURRENT_PROJECT_VERSION);
+}
+
+#[test]
+fn a_project_from_format_1_14_upgrades_to_1_15_with_default_buses_and_sfx() {
+    let json = r#"{
+        "version": {"major": 1, "minor": 14},
+        "session": {
+            "sample_rate": 48000,
+            "banks": [{
+                "name": "Music",
+                "cues": [{
+                    "name": "Surface",
+                    "layers": [],
+                    "loop_enabled": true,
+                    "loop_start": 0,
+                    "loop_end": 48000
+                }]
+            }]
+        },
+        "ui_state": null,
+        "metadata": null,
+        "assets": [],
+        "extras": null
+    }"#;
+    let mut project = load_project_from_reader(json.as_bytes()).unwrap();
+    assert_eq!(
+        project.version,
+        opentone_format::ProjectFileVersion {
+            major: 1,
+            minor: 15
+        }
+    );
+    assert_eq!(project.session.buses.len(), 2);
+    assert_eq!(project.session.buses[0].name, "Music");
+    assert!(project.session.buses[0].ducks);
+    assert_eq!(project.session.buses[1].name, "SFX");
+    assert!(!project.session.buses[1].ducks);
+
+    let cue = &mut project.session.banks[0].cues[0];
+    assert_eq!(cue.bus, "Music");
+    assert_eq!(cue.sfx, CueSfx::default());
+
+    // Roundtrip new 1.15 fields (bus, sfx, ResumePosition) through JSON save/load.
+    cue.bus = "SFX".into();
+    cue.enter.entry = EnterAt::ResumePosition;
+    let expected_sfx = CueSfx {
+        max_instances: 4,
+        steal: VoiceSteal::Quietest,
+        cooldown_ms: 80,
+        pitch_range_semitones: (-1.5, 1.5),
+        gain_range_db: (-3.0, 0.5),
+    };
+    cue.sfx = expected_sfx.clone();
+    let mut buf = Vec::new();
+    save_project_to_writer(&mut buf, &project).unwrap();
+    let reloaded = load_project_from_reader(buf.as_slice()).unwrap();
+    let reloaded_cue = &reloaded.session.banks[0].cues[0];
+    assert_eq!(reloaded_cue.bus, "SFX");
+    assert_eq!(reloaded_cue.enter.entry, EnterAt::ResumePosition);
+    assert_eq!(reloaded_cue.sfx, expected_sfx);
+    assert!(reloaded.catalog().has_bus("Music"));
+    assert!(reloaded.catalog().has_bus("SFX"));
 }

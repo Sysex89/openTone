@@ -13,7 +13,8 @@ use ringbuf::{HeapCons, HeapProd};
 
 use crate::assets::{AssetLoader, AudioData, LoadQueue};
 use crate::cue::{
-    CueRule, Enter, EnterAt, ExitAt, Jump, Leave, StingerAt, StingerSettings, TempoMarker,
+    CueRule, Enter, EnterAt, ExitAt, Jump, Leave, SfxSettings, StingerAt, StingerSettings,
+    TempoMarker,
 };
 use crate::element::{Clip, CrossfadeCurve, Element, ElementType};
 use crate::engine::{Command, EngineEvent, Garbage};
@@ -47,6 +48,34 @@ const UNDO_COALESCE: Duration = Duration::from_secs(1);
 
 /// Highest clip gain, in decibels.
 pub const MAX_CLIP_GAIN_DB: f32 = 24.0;
+
+/// Per-trigger options for [`AudioEngineHandle::play_sfx`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlayOptions<'a> {
+    /// Linear gain multiplier applied on top of cue gain and random scatter (default `1.0`).
+    pub gain: f32,
+    /// Stereo balance pan offset in `-1.0..=1.0` (`0.0` = center).
+    pub pan: f32,
+    /// Pitch shift in semitones added to the cue's random pitch scatter (`0.0` = unchanged).
+    pub pitch_semitones: f32,
+    /// Optional mixer bus name override (`None` = use the cue's own bus).
+    pub bus: Option<&'a str>,
+    /// Optional looping override (`None` = use the cue's loop setting; `Some(true)` loops
+    /// the cue's loop range or whole duration; `Some(false)` plays once).
+    pub looping: Option<bool>,
+}
+
+impl Default for PlayOptions<'_> {
+    fn default() -> Self {
+        Self {
+            gain: 1.0,
+            pan: 0.0,
+            pitch_semitones: 0.0,
+            bus: None,
+            looping: None,
+        }
+    }
+}
 
 /// Requests to the engine. Edits take effect immediately in the handle's session; the audio
 /// thread picks them up at its next block without interrupting playback.
@@ -169,6 +198,12 @@ pub enum EngineMessage {
         cue_id: CueId,
         stinger: StingerSettings,
     },
+    /// Set how this cue plays when triggered via [`AudioEngineHandle::play_sfx`].
+    SetCueSfx {
+        bank_id: BankId,
+        cue_id: CueId,
+        sfx: SfxSettings,
+    },
     /// Add a rule for changes from this cue to cue `to` (using the cues' own settings until
     /// set otherwise).
     AddCueRule {
@@ -218,6 +253,15 @@ pub enum EngineMessage {
     /// [`EngineMessage::Pause`].
     StopVoice {
         voice: VoiceId,
+    },
+    /// Stop a voice immediately (0 ms fade) and end it. Not an edit. Ignored for [`MAIN_VOICE`].
+    StopVoiceImmediate {
+        voice: VoiceId,
+    },
+    /// Clear remembered exit playhead(s) used by [`EnterAt::ResumePosition`] (`None` clears
+    /// all cues). Not an edit.
+    ClearResumePosition {
+        cue: Option<(BankId, CueId)>,
     },
     /// Make a layer's volume follow an engine parameter along a curve, or with `None` stop
     /// following one. The curve's gain applies on top of the layer's volume.
@@ -455,6 +499,41 @@ pub enum EngineMessage {
         name: String,
         labels: Vec<(String, f32)>,
     },
+    /// Add a mixer bus to the session (up to [`crate::MAX_BUSES`]).
+    AddBus {
+        name: String,
+    },
+    /// Delete mixer bus `bus_id` (ignored if it is the last remaining bus). Any cues routed
+    /// to it are reassigned to the first remaining bus.
+    DeleteBus {
+        bus_id: crate::BusId,
+    },
+    /// Rename mixer bus `bus_id`, updating cues routed to it.
+    RenameBus {
+        bus_id: crate::BusId,
+        name: String,
+    },
+    /// Set mixer bus `bus_id`'s authoring linear gain (at least 0).
+    SetBusVolume {
+        bus_id: crate::BusId,
+        volume: f32,
+    },
+    /// Mute or unmute mixer bus `bus_id` in the session.
+    SetBusMute {
+        bus_id: crate::BusId,
+        mute: bool,
+    },
+    /// Set whether mixer bus `bus_id` ducks when [`AudioEngineHandle::duck`] is active.
+    SetBusDucks {
+        bus_id: crate::BusId,
+        ducks: bool,
+    },
+    /// Assign a cue to mixer bus `bus` (by name).
+    SetCueBus {
+        bank_id: BankId,
+        cue_id: CueId,
+        bus: String,
+    },
     /// Add a state group (on the music, with no states yet).
     AddStateGroup {
         name: String,
@@ -658,6 +737,7 @@ enum UndoKey {
     CueLeave(BankId, CueId),
     CueEnter(BankId, CueId),
     CueStinger(BankId, CueId),
+    CueSfx(BankId, CueId),
     CueRule(BankId, CueId, usize),
     LayerCurve(BankId, CueId, u64),
     LayerEffects(BankId, CueId, u64),
@@ -675,6 +755,7 @@ enum UndoKey {
     MasterVolume,
     FadeTime,
     Ducking,
+    BusVolume(crate::BusId),
     ParameterLabels(u64),
     StateGroup(usize),
 }
@@ -758,6 +839,12 @@ pub struct AudioEngineHandle {
     seed: u64,
     /// The master volume and fade length last sent to the audio thread.
     output_sent: Option<(f32, u32, Ducking)>,
+    /// `(effective_gain, ducks)` last sent for each bus slot (`0..MAX_BUSES`).
+    buses_sent: [Option<(f32, bool)>; crate::MAX_BUSES],
+    /// Runtime per-bus gain multipliers set by the host/game (default 1.0, not undoable edits).
+    bus_volume_overrides: HashMap<String, f32>,
+    /// Runtime per-bus mute flags set by the host/game (default false, not undoable edits).
+    bus_mute_overrides: HashMap<String, bool>,
     undo: Vec<Snapshot>,
     redo: Vec<Snapshot>,
     /// Identifies the session's contents: every edit gives it a new number, undo and redo
@@ -818,6 +905,9 @@ impl AudioEngineHandle {
             params_gliding: HashMap::new(),
             seed: rand::random(),
             output_sent: None,
+            buses_sent: [None; crate::MAX_BUSES],
+            bus_volume_overrides: HashMap::new(),
+            bus_mute_overrides: HashMap::new(),
             undo: Vec::new(),
             redo: Vec::new(),
             version: 0,
@@ -828,6 +918,7 @@ impl AudioEngineHandle {
             join_next_edit: false,
         };
         // Publish the default session so the UI shows the default bank immediately.
+        handle.sync_buses(true);
         handle.publish(true);
         handle.session_updated();
         handle
@@ -917,6 +1008,17 @@ impl AudioEngineHandle {
                 let fade = self.frames(ms.unwrap_or(self.session.global_settings.fade_ms));
                 self.outbox
                     .push_back(Command::StopVoice { voice, fade, curve });
+            }
+            EngineMessage::StopVoiceImmediate { voice } if voice == MAIN_VOICE => {}
+            EngineMessage::StopVoiceImmediate { voice } => {
+                self.outbox.push_back(Command::StopVoice {
+                    voice,
+                    fade: 0,
+                    curve: CrossfadeCurve::Linear,
+                });
+            }
+            EngineMessage::ClearResumePosition { cue } => {
+                self.outbox.push_back(Command::ClearResumePosition(cue));
             }
             EngineMessage::Seek(position) => self.outbox.push_back(Command::Seek(position)),
             EngineMessage::NextPass => self.outbox.push_back(Command::NextPass),
@@ -1866,10 +1968,10 @@ impl AudioEngineHandle {
         }
         self.beds.clear();
         self.states_now.clear();
-        // Beds and stingers of the old session end with it, those set off but not yet
+        // Beds, stingers, and SFX of the old session end with it, those set off but not yet
         // reported started too.
         if !self.voices.is_empty() || !self.voice_changes.is_empty() {
-            self.outbox.push_back(Command::Stop);
+            self.outbox.push_back(Command::StopAll);
         }
         self.missing_files.clear();
         self.pending_loads
@@ -2044,6 +2146,80 @@ impl AudioEngineHandle {
                 duck: output.2,
             });
         }
+        self.sync_buses(false);
+    }
+
+    /// Push any changed bus gains/ducking flags to the audio thread.
+    pub(crate) fn sync_buses(&mut self, immediate: bool) {
+        for slot in 0..crate::MAX_BUSES {
+            let state = match self.session.buses.get(slot) {
+                Some(bus) => {
+                    let runtime_vol = self
+                        .bus_volume_overrides
+                        .get(&bus.name)
+                        .copied()
+                        .unwrap_or(1.0);
+                    let runtime_mute = self
+                        .bus_mute_overrides
+                        .get(&bus.name)
+                        .copied()
+                        .unwrap_or(false);
+                    let gain = if bus.mute || runtime_mute {
+                        0.0
+                    } else {
+                        bus.effective_volume() * runtime_vol
+                    };
+                    (gain, bus.ducks)
+                }
+                None => (1.0, false),
+            };
+            if immediate || self.buses_sent[slot] != Some(state) {
+                self.buses_sent[slot] = Some(state);
+                self.outbox.push_back(Command::SetBus {
+                    slot: slot as u8,
+                    gain: state.0,
+                    ducks: state.1,
+                    immediate,
+                });
+            }
+        }
+    }
+
+    /// Set a runtime linear gain multiplier (`>= 0.0`, default `1.0`) for mixer bus `name`
+    /// (for game options sliders). Scales the bus's authored volume without marking the
+    /// session modified, and persists across session replacements. Use
+    /// [`crate::perceptual_to_linear`] to convert a `0.0..=1.0` slider position.
+    pub fn set_bus_volume(&mut self, name: &str, gain: f32) {
+        let gain = if gain.is_finite() { gain.max(0.0) } else { 0.0 };
+        self.bus_volume_overrides.insert(name.to_string(), gain);
+        self.sync_buses(false);
+        self.flush();
+    }
+
+    /// Mute or unmute mixer bus `name` at runtime (for game options / debug controls).
+    /// Does not mark the session modified, and persists across session replacements.
+    pub fn set_bus_mute(&mut self, name: &str, mute: bool) {
+        self.bus_mute_overrides.insert(name.to_string(), mute);
+        self.sync_buses(false);
+        self.flush();
+    }
+
+    /// Runtime linear gain multiplier set via [`Self::set_bus_volume`] for `name` (default `1.0`).
+    pub fn bus_volume(&self, name: &str) -> f32 {
+        self.bus_volume_overrides.get(name).copied().unwrap_or(1.0)
+    }
+
+    /// Runtime mute override set via [`Self::set_bus_mute`] for `name` (default `false`).
+    pub fn bus_muted(&self, name: &str) -> bool {
+        self.bus_mute_overrides.get(name).copied().unwrap_or(false)
+    }
+
+    /// Clear all runtime bus volume/mute overrides and restore authored bus levels.
+    pub fn clear_bus_overrides(&mut self) {
+        self.bus_volume_overrides.clear();
+        self.bus_mute_overrides.clear();
+        self.sync_buses(false);
+        self.flush();
     }
 
     /// Compile cue `key` for the audio thread, if it exists. Each graph gets its own seed (an
@@ -2054,9 +2230,10 @@ impl AudioEngineHandle {
             .wrapping_mul(6_364_136_223_846_793_005)
             .wrapping_add(1_442_695_040_888_963_407);
         let cue = self.session.get_bank(key.0)?.get_cue(key.1)?;
+        let bus = self.session.bus_slot(&cue.bus);
         let params = &mut self.params;
         let definitions = &self.session.parameters;
-        Some(CueGraph::build(key, cue, self.seed, &mut |name| {
+        let mut graph = CueGraph::build(key, cue, self.seed, &mut |name| {
             let next_id = params.len() as u32;
             let (id, set) = *params.entry(name.to_string()).or_insert((next_id, None));
             let definition = definitions.get(name);
@@ -2065,7 +2242,9 @@ impl AudioEngineHandle {
                 Some(def) => slot.with_speed(def.rise, def.fall),
                 None => slot,
             }
-        }))
+        });
+        graph.bus = bus;
+        Some(graph)
     }
 
     /// Change the music's cue as a game does; see [`EngineMessage::TransitionTo`].
@@ -2094,6 +2273,116 @@ impl AudioEngineHandle {
             cue_id,
         });
         voice
+    }
+
+    /// Stop a voice immediately (no fade out) and end it. Ignored for [`MAIN_VOICE`].
+    pub fn stop_voice_immediate(&mut self, voice: VoiceId) {
+        self.send(EngineMessage::StopVoiceImmediate { voice });
+    }
+
+    /// Forget the remembered exit playhead of cue `(bank_id, cue_id)` so the next
+    /// [`EnterAt::ResumePosition`] entry into it starts from frame 0.
+    pub fn clear_resume_position(&mut self, bank_id: BankId, cue_id: CueId) {
+        self.send(EngineMessage::ClearResumePosition {
+            cue: Some((bank_id, cue_id)),
+        });
+    }
+
+    /// Forget all remembered cue exit playheads.
+    pub fn clear_all_resume_positions(&mut self) {
+        self.send(EngineMessage::ClearResumePosition { cue: None });
+    }
+
+    /// Trigger a sound effect cue immediately, decoupled from the music transport (fires even
+    /// while music is paused or stopped, never beat-quantized). Applies the cue's
+    /// [`SfxSettings`] (random pitch/gain scatter, per-cue `max_instances`, stealing, and
+    /// cooldown) together with per-trigger `options`.
+    ///
+    /// Returns `None` if the cue does not exist; otherwise returns its [`VoiceId`], which can
+    /// be tracked or stopped via [`Self::stop_voice`] / [`Self::stop_voice_immediate`] (for
+    /// looping SFX such as footsteps). If rejected by cooldown or voice limits on the audio
+    /// thread, [`UIEvent::VoiceEnded`] is reported for the returned ID.
+    pub fn play_sfx(
+        &mut self,
+        bank_id: BankId,
+        cue_id: CueId,
+        options: PlayOptions<'_>,
+    ) -> Option<VoiceId> {
+        let key = (bank_id, cue_id);
+        self.ensure_loaded(key);
+        let (sfx, bus_slot) = {
+            let cue = self.session.get_bank(bank_id)?.get_cue(cue_id)?;
+            let bus_name = options.bus.unwrap_or(&cue.bus);
+            let slot = self.session.bus_slot(bus_name);
+            (cue.sfx.clone(), slot)
+        };
+        let voice = self.new_voice_id();
+        let rolled_pitch = self.roll_range(sfx.pitch_range_semitones);
+        let rolled_gain_db = self.roll_range(sfx.gain_range_db);
+        let trigger_semitones = if options.pitch_semitones.is_finite() {
+            options.pitch_semitones
+        } else {
+            0.0
+        };
+        let total_semitones = (trigger_semitones + rolled_pitch).clamp(-36.0, 36.0);
+        let pitch_ratio = if total_semitones.abs() < 1e-6 {
+            1.0
+        } else {
+            2.0_f64
+                .powf(total_semitones as f64 / 12.0)
+                .clamp(0.125, 8.0)
+        };
+        let trigger_gain = if options.gain.is_finite() {
+            options.gain.max(0.0)
+        } else {
+            1.0
+        };
+        let scatter_gain = if rolled_gain_db.abs() < 1e-6 {
+            1.0
+        } else {
+            10.0_f32.powf(rolled_gain_db / 20.0)
+        };
+        let gain_scale = (trigger_gain * scatter_gain).max(0.0);
+        let pan_offset = if options.pan.is_finite() {
+            options.pan.clamp(-1.0, 1.0)
+        } else {
+            0.0
+        };
+        let cooldown_frames = self.frames(sfx.cooldown_ms);
+        let mut graph = self.build_graph(key)?;
+        graph.bus = bus_slot;
+        self.sync_buses(false);
+        self.outbox.push_back(Command::PlaySfx {
+            voice,
+            graph,
+            bus: bus_slot,
+            pitch_ratio,
+            gain_scale,
+            pan_offset,
+            looping: options.looping,
+            max_instances: sfx.max_instances,
+            steal: sfx.steal,
+            cooldown_frames,
+        });
+        self.voice_changes.insert(voice, key);
+        self.flush();
+        Some(voice)
+    }
+
+    /// Roll a uniform value in `[lo, hi]` using the handle's deterministic seed LCG.
+    fn roll_range(&mut self, range: (f32, f32)) -> f32 {
+        let a = if range.0.is_finite() { range.0 } else { 0.0 };
+        let b = if range.1.is_finite() { range.1 } else { 0.0 };
+        let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+        if (hi - lo).abs() < 1e-6 {
+            return lo;
+        }
+        self.seed = self
+            .seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        let u = ((self.seed >> 40) as f32) / ((1u32 << 24) as f32);
+        lo + (hi - lo) * u
     }
 
     /// Play a cue once as a stinger over the music; see [`EngineMessage::PlayStinger`].
@@ -2173,7 +2462,7 @@ impl AudioEngineHandle {
 
     /// What the live link reports: the voices, parameters, states and the music's choices.
     pub fn live_snapshot(&self) -> crate::live::LiveSnapshot {
-        use file_format::live::{LiveElement, LiveParameter, LiveVoice};
+        use opentone_format::live::{LiveElement, LiveParameter, LiveVoice};
         let names = |key: (BankId, CueId)| {
             let bank = self.session.get_bank(key.0);
             let cue = bank.and_then(|b| b.get_cue(key.1));
@@ -2658,9 +2947,9 @@ impl AudioEngineHandle {
             }
             enter
         };
-        let entry = target_cue.entry_position(&enter.entry);
+        let entry_pos = target_cue.entry_position(&enter.entry);
         // The pickup: from its marker up to the entry (none if the marker is not before it).
-        let pickup = match (entry, &enter.pickup_from) {
+        let pickup = match (entry_pos, &enter.pickup_from) {
             (Some(at), Some(name)) => target_cue
                 .marker_position(name)
                 .map_or(0, |from| at.saturating_sub(from)),
@@ -2687,9 +2976,11 @@ impl AudioEngineHandle {
             ExitAt::LoopEnd => ExitPlan::LoopEnd,
             ExitAt::CueEnd => ExitPlan::CueEnd,
         };
-        let entry = match entry {
-            Some(position) => EntryPlan::Position(position),
-            None => EntryPlan::SamePosition,
+        let entry = match &enter.entry {
+            EnterAt::Start => EntryPlan::Position(0),
+            EnterAt::Marker(_) => EntryPlan::Position(entry_pos.unwrap_or(0)),
+            EnterAt::SamePosition => EntryPlan::SamePosition,
+            EnterAt::ResumePosition => EntryPlan::ResumePosition,
         };
         let (fade_in, fade_out, tail) = (
             self.frames(enter.fade_in_ms),
@@ -2730,6 +3021,7 @@ impl AudioEngineHandle {
         let Some(cue) = self.session.get_bank(key.0).and_then(|b| b.get_cue(key.1)) else {
             return;
         };
+        let resume = matches!(cue.enter.entry, EnterAt::ResumePosition);
         let position = cue.entry_position(&cue.enter.entry).unwrap_or(0);
         let (fade_in, curve) = (self.frames(cue.enter.fade_in_ms), cue.enter.fade_in_curve);
         let Some(graph) = self.build_graph(key) else {
@@ -2739,6 +3031,7 @@ impl AudioEngineHandle {
             voice,
             graph,
             position,
+            resume,
             fade_in,
             curve,
         });
@@ -2796,6 +3089,7 @@ impl AudioEngineHandle {
             let comes_back = match command {
                 Command::SetGraph { .. }
                 | Command::StartVoice { .. }
+                | Command::PlaySfx { .. }
                 | Command::StartPreview { .. } => 1,
                 Command::Transition { .. } | Command::PlayStinger(_) => 2,
                 _ => 0,
@@ -2878,6 +3172,8 @@ fn undo_scope(message: &EngineMessage) -> UndoScope {
         | M::PlayAlongside { .. }
         | M::PlayStinger { .. }
         | M::StopVoice { .. }
+        | M::StopVoiceImmediate { .. }
+        | M::ClearResumePosition { .. }
         | M::SetState { .. }
         | M::SetParameterLabel { .. }
         | M::Duck(_) => {
@@ -2927,6 +3223,9 @@ fn undo_scope(message: &EngineMessage) -> UndoScope {
         M::SetCueStinger {
             bank_id, cue_id, ..
         } => Some(UndoKey::CueStinger(*bank_id, *cue_id)),
+        M::SetCueSfx {
+            bank_id, cue_id, ..
+        } => Some(UndoKey::CueSfx(*bank_id, *cue_id)),
         M::SetCueRule {
             bank_id,
             cue_id,
@@ -2943,6 +3242,7 @@ fn undo_scope(message: &EngineMessage) -> UndoScope {
         M::SetMasterVolume { .. } => Some(UndoKey::MasterVolume),
         M::SetFadeTime { .. } => Some(UndoKey::FadeTime),
         M::SetDucking { .. } => Some(UndoKey::Ducking),
+        M::SetBusVolume { bus_id, .. } => Some(UndoKey::BusVolume(*bus_id)),
         M::SetParameterLabels { name, .. } => {
             use std::hash::{Hash, Hasher};
             let mut hasher = std::collections::hash_map::DefaultHasher::new();

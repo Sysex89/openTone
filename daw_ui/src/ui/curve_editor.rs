@@ -1,6 +1,6 @@
 //! A small graph for editing a volume curve: parameter value across, gain in decibels up.
 
-use runtime::VolumeCurve;
+use opentone_runtime::VolumeCurve;
 
 /// Highest gain the graph shows, in decibels.
 const TOP_DB: f32 = 6.0;

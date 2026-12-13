@@ -1,10 +1,10 @@
 //! What a game connected over its live link plays: its voices, parameters, states and
 //! ducking, in a panel along the bottom; and the "Connect to Game" dialog.
 
-use file_format::live::LiveSnapshot;
+use opentone_format::live::LiveSnapshot;
 
-use daw_core::live_client::LiveClient;
-use daw_core::state::DawState;
+use opentone_core::live_client::LiveClient;
+use opentone_core::state::DawState;
 
 /// The panel, while a game is connected; the connect dialog, while it is open.
 pub fn show(state: &mut DawState, ui: &mut egui::Ui) {

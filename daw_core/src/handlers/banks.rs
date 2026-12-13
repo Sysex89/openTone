@@ -1,7 +1,7 @@
 //! Edits to the session's banks and cues, and which cue the editor shows, as the bank list
 //! makes them.
 
-use runtime::{AudioEngineHandle, BankId, BankInfo, CueId, EngineMessage, LoadPriority};
+use opentone_runtime::{AudioEngineHandle, BankId, BankInfo, CueId, EngineMessage, LoadPriority};
 
 use crate::state::DawState;
 
@@ -87,7 +87,7 @@ pub fn set_load_priority(
 }
 
 /// Rename a bank to `name`, trimmed. Returns the name it got: numbered if another bank has
-/// it (see [`runtime::unique_name`]), and none for a blank name, which is refused.
+/// it (see [`opentone_runtime::unique_name`]), and none for a blank name, which is refused.
 pub fn rename_bank(engine: &mut AudioEngineHandle, bank_id: BankId, name: &str) -> Option<String> {
     let name = name.trim();
     if name.is_empty() {

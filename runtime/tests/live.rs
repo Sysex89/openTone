@@ -5,7 +5,7 @@ use std::net::TcpStream;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use runtime::{AudioData, Clip, ElementType, EngineMessage, create_engine};
+use opentone_runtime::{AudioData, Clip, ElementType, EngineMessage, create_engine};
 
 const SR: u32 = 48_000;
 
@@ -53,7 +53,7 @@ fn a_connected_client_reads_what_the_engine_plays() {
         handle.poll_events().for_each(drop);
         let mut line = String::new();
         lines.read_line(&mut line).unwrap();
-        let snapshot: file_format::live::LiveSnapshot = serde_json::from_str(&line).unwrap();
+        let snapshot: opentone_format::live::LiveSnapshot = serde_json::from_str(&line).unwrap();
         if snapshot.voices.first().is_some_and(|v| v.playhead > 0) {
             break snapshot;
         }

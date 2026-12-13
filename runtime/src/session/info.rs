@@ -30,6 +30,8 @@ pub struct SessionInfo {
     pub missing_files: Vec<String>,
     /// Named states a game sets.
     pub state_groups: Vec<crate::session::StateGroup>,
+    /// Named mixer buses on the session.
+    pub buses: Vec<crate::session::Bus>,
 }
 
 impl From<&Session> for SessionInfo {
@@ -52,6 +54,7 @@ impl From<&Session> for SessionInfo {
             modified: false,
             missing_files: Vec::new(),
             state_groups: session.state_groups.clone(),
+            buses: session.buses.clone(),
         }
     }
 }

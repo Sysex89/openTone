@@ -1,10 +1,10 @@
-//! The desktop `eframe` application hosting [`daw_ui`].
+//! The desktop `eframe` application hosting [`opentone_ui`].
 
 use crate::dialogs::SystemDialogs;
 use crate::platform;
-use daw_core::state::DawState;
-use daw_ui::app::{HostHints, draw_ui_with};
-use runtime::AudioEngineHandle;
+use opentone_core::state::DawState;
+use opentone_runtime::AudioEngineHandle;
+use opentone_ui::app::{HostHints, draw_ui_with};
 
 /// Main DAW desktop application.
 pub struct DawApp {
@@ -16,13 +16,13 @@ impl DawApp {
     pub fn new(cc: &eframe::CreationContext<'_>, engine_handle: AudioEngineHandle) -> Self {
         let sample_rate = engine_handle.sample_rate;
         let mut state = DawState::new(sample_rate);
-        state.recent = daw_core::recent::RecentProjects::default_file()
-            .map(daw_core::recent::RecentProjects::load);
-        daw_core::handlers::project::reopen_last_project(&mut state, &engine_handle);
+        state.recent = opentone_core::recent::RecentProjects::default_file()
+            .map(opentone_core::recent::RecentProjects::load);
+        opentone_core::handlers::project::reopen_last_project(&mut state, &engine_handle);
 
         // Apply Windows 95 style visuals and editor palette once at startup
-        let theme = daw_ui::ui::theme::Theme::windows95();
-        daw_ui::ui::theme::set(&cc.egui_ctx, theme.clone());
+        let theme = opentone_ui::ui::theme::Theme::windows95();
+        opentone_ui::ui::theme::set(&cc.egui_ctx, theme.clone());
         apply_windows95_style(&cc.egui_ctx, &theme);
 
         Self {
@@ -70,7 +70,7 @@ fn pointer_for_drops(
 }
 
 /// Apply a Windows95 inspired egui style (three-tone greys, inset/outset look)
-pub fn apply_windows95_style(ctx: &egui::Context, theme: &daw_ui::ui::theme::Theme) {
+pub fn apply_windows95_style(ctx: &egui::Context, theme: &opentone_ui::ui::theme::Theme) {
     use egui::{Stroke, Visuals, style::Selection};
     let mut style = (*ctx.global_style()).clone();
 
@@ -129,8 +129,8 @@ pub fn apply_windows95_style(ctx: &egui::Context, theme: &daw_ui::ui::theme::The
 #[cfg(test)]
 mod tests {
     use super::*;
-    use daw_ui::ui::curve_editor::curve_editor;
-    use daw_ui::ui::theme::{self, Theme};
+    use opentone_ui::ui::curve_editor::curve_editor;
+    use opentone_ui::ui::theme::{self, Theme};
 
     /// WCAG contrast ratio of two opaque colours: 1 (the same) to 21 (black on white).
     fn contrast(a: egui::Color32, b: egui::Color32) -> f32 {

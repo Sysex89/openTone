@@ -1,7 +1,7 @@
 //! Trimming a clip by dragging its edges, and setting its fades by dragging the handles at
 //! its top corners. Edits are sent while the drag goes on, as one undo step.
 
-use runtime::{AudioEngineHandle, ClipInfo, EngineMessage};
+use opentone_runtime::{AudioEngineHandle, ClipInfo, EngineMessage};
 
 use crate::state::DawState;
 use crate::utils::geometry::{Pos, Rect};
@@ -34,7 +34,7 @@ pub struct ClipEditDrag {
     /// The edit last sent, if any yet.
     pub sent: Option<ClipEdit>,
     /// The clip's fade shape, sent along with fade edits.
-    pub curve: runtime::CrossfadeCurve,
+    pub curve: opentone_runtime::CrossfadeCurve,
 }
 
 /// Where a clip sits and what it plays: what a trim or fade drag changes.
@@ -296,7 +296,7 @@ pub fn set_fades_seconds(
     engine: &mut AudioEngineHandle,
     clip_id: u64,
     (fade_in, fade_out): (f64, f64),
-    curve: runtime::CrossfadeCurve,
+    curve: opentone_runtime::CrossfadeCurve,
     rate: u32,
     continues: bool,
 ) {

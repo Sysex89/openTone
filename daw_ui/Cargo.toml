@@ -1,16 +1,18 @@
 [package]
-name = "daw_ui"
-version = "0.1.0"
-edition = "2024"
-description = "The editor's embeddable egui panels over daw_core, without a window or desktop host."
+name = "opentone_ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "The editor's embeddable egui panels over opentone_core, without a window or desktop host."
 
 [dependencies]
-daw_core = { path = "../daw_core" }
+opentone_core = { path = "../daw_core" }
 egui = "0.37.0"
 # SVG icons (resources/icons).
 egui_extras = { version = "0.37.0", default-features = false, features = ["svg"] }
-runtime = { path = "../runtime" }
-file_format = { path = "../file_format" }
+opentone_runtime = { path = "../runtime" }
+opentone_format = { path = "../file_format" }
 
 [dev-dependencies]
 egui = { version = "0.37.0", features = ["default_fonts"] }

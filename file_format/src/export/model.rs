@@ -6,8 +6,8 @@
 use crate::LoadPriority;
 use crate::keys::{AssetKey, ClipKey, CueKey, ElementKey};
 use crate::project::model::{
-    CueEnter, CueJump, CueLeave, CueMarker, CueStinger, CueTempo, DuckingSettings, EffectFollow,
-    EffectSpec, ParameterLabels, StateVoiceFile, TrackEffect,
+    CueEnter, CueJump, CueLeave, CueMarker, CueSfx, CueStinger, CueTempo, DuckingSettings,
+    EffectFollow, EffectSpec, ParameterLabels, StateVoiceFile, TrackEffect,
 };
 use crate::version::ExportFileVersion;
 use serde::{Deserialize, Serialize};
@@ -29,6 +29,16 @@ pub struct RuntimeSession {
     pub duck: DuckingSettings,
     pub parameter_labels: Vec<ParameterLabels>,
     pub state_groups: Vec<RuntimeStateGroup>,
+    pub buses: Vec<RuntimeBus>,
+}
+
+/// A named mixer bus in a runtime export.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RuntimeBus {
+    pub name: String,
+    pub volume: f32,
+    pub mute: bool,
+    pub ducks: bool,
 }
 
 /// A set of states of which one holds at a time; cues named by key.
@@ -78,6 +88,10 @@ pub struct RuntimeCue {
     pub stinger: CueStinger,
     pub rules: Vec<RuntimeCueRule>,
     pub tempo: Vec<CueTempo>,
+    /// Mixer bus name this cue routes through.
+    pub bus: String,
+    /// Per-cue SFX playback settings.
+    pub sfx: CueSfx,
 }
 
 /// How a change from a cue to a particular other cue goes; cues named by key.

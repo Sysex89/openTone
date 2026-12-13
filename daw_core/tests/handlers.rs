@@ -2,16 +2,16 @@
 //! for, made on a real engine, and what the session holds afterwards. `tests/ui.rs` checks
 //! that the panels' controls reach these.
 
-use daw_core::dialogs::NoDialogs;
+use opentone_core::dialogs::NoDialogs;
 use std::sync::Arc;
 
-use daw_core::handlers::commands;
-use daw_core::handlers::drag_drop::{DragDropHandler, plan_clip_drop};
-use daw_core::handlers::engine_events::handle_engine_events;
-use daw_core::state::{ClipDragState, DawState, ElementDragState, ElementResizeState};
-use daw_core::utils::coordinates::ElementEdge;
-use daw_core::utils::geometry::{Pos, Rect, Vec2, pos, vec2};
-use runtime::{
+use opentone_core::handlers::commands;
+use opentone_core::handlers::drag_drop::{DragDropHandler, plan_clip_drop};
+use opentone_core::handlers::engine_events::handle_engine_events;
+use opentone_core::state::{ClipDragState, DawState, ElementDragState, ElementResizeState};
+use opentone_core::utils::coordinates::ElementEdge;
+use opentone_core::utils::geometry::{Pos, Rect, Vec2, pos, vec2};
+use opentone_runtime::{
     AudioData, AudioEngineHandle, Clip, Element, ElementType, EngineMessage, create_engine,
 };
 
@@ -24,7 +24,7 @@ const S: u64 = SR as u64;
 struct Editor {
     state: DawState,
     engine: AudioEngineHandle,
-    _audio: runtime::AudioEngine,
+    _audio: opentone_runtime::AudioEngine,
 }
 
 fn clip(name: &str) -> Clip {
@@ -279,7 +279,8 @@ fn a_left_edge_dragged_past_the_right_clamps_at_the_shortest_element() {
     let to = ed.at(4.0, 0, 4.0);
     DragDropHandler::complete_element_resize(&mut ed.state, &mut ed.engine, to, lanes());
     ed.sync();
-    let shortest = (daw_core::handlers::cue_edits::MIN_ELEMENT_SECONDS * SR as f64).round() as u64;
+    let shortest =
+        (opentone_core::handlers::cue_edits::MIN_ELEMENT_SECONDS * SR as f64).round() as u64;
     let (start, duration, _) = ed.layout(1);
     assert_eq!(
         (start + duration, duration),
@@ -299,7 +300,7 @@ fn drags_let_go_where_they_began_change_nothing() {
         new_name: "Renamed".into(),
     });
     ed.undo();
-    daw_core::handlers::project::mark_saved(&mut ed.state, &mut ed.engine);
+    opentone_core::handlers::project::mark_saved(&mut ed.state, &mut ed.engine);
     ed.sync();
     ed.state.select_element(1);
     ed.state.interaction.dragging_element = Some(ElementDragState {
@@ -327,7 +328,7 @@ fn drags_let_go_where_they_began_change_nothing() {
 #[test]
 fn a_drag_of_an_element_gone_meanwhile_moves_nothing() {
     let mut ed = editor();
-    daw_core::handlers::project::mark_saved(&mut ed.state, &mut ed.engine);
+    opentone_core::handlers::project::mark_saved(&mut ed.state, &mut ed.engine);
     ed.sync();
     select_both(&mut ed);
     // Element 7 is not there (deleted while dragged, say).
@@ -375,7 +376,7 @@ fn deleting_what_a_drag_holds_ends_the_drag() {
     let clip_id = ed.element(0).clips[0].id;
     // Alt-dragging a clip's gain, then Delete.
     ed.state.selection.selected_clip_id = Some(clip_id);
-    ed.state.interaction.gain_drag = Some(daw_core::state::GainDragState {
+    ed.state.interaction.gain_drag = Some(opentone_core::state::GainDragState {
         clip_id,
         start_db: 0.0,
         db: -6.0,
@@ -395,7 +396,7 @@ fn deleting_what_a_drag_holds_ends_the_drag() {
 }
 
 fn select_both(ed: &mut Editor) {
-    use daw_core::handlers::selection::SelectionHandler;
+    use opentone_core::handlers::selection::SelectionHandler;
     SelectionHandler::select_element_with_modifiers(&mut ed.state, 0, false);
     SelectionHandler::select_element_with_modifiers(&mut ed.state, 1, true);
 }
@@ -624,7 +625,7 @@ fn a_paste_into_an_empty_cue_adds_its_track_in_one_undo_step() {
         bank_id: 0,
         name: "Empty".into(),
     });
-    daw_core::handlers::banks::show_cue(&mut ed.state, &mut ed.engine, 0, Some(1));
+    opentone_core::handlers::banks::show_cue(&mut ed.state, &mut ed.engine, 0, Some(1));
     ed.sync();
     commands::paste(&mut ed.state, &mut ed.engine, None, 2 * S, false);
     ed.sync();
@@ -681,7 +682,7 @@ fn a_linked_paste_shares_contents_until_unlinked() {
         "a clip added to one is in both"
     );
 
-    daw_core::handlers::cue_edits::CueEdits::new(&mut ed.engine, 0, 0).unlink_element(2);
+    opentone_core::handlers::cue_edits::CueEdits::new(&mut ed.engine, 0, 0).unlink_element(2);
     ed.sync();
     assert_eq!((ed.element(2).link, ed.element(0).link), (None, None));
 }
@@ -691,7 +692,7 @@ fn what_was_copied_from_a_closed_project_pastes_unlinked() {
     let mut ed = editor();
     ed.state.select_element(0);
     commands::copy_selection(&mut ed.state, &ed.engine);
-    daw_core::handlers::project::new_project(&mut ed.state, &mut ed.engine);
+    opentone_core::handlers::project::new_project(&mut ed.state, &mut ed.engine);
     ed.sync();
     // An unrelated element with the copied one's ID.
     ed.send(EngineMessage::AddLayerToCue {
@@ -758,7 +759,7 @@ fn files_dropped_on_a_track_are_placed_one_after_another_in_one_undo_step() {
     ];
     let mut ed = editor();
     let at = ed.at(3.0, 0, 40.0);
-    let placed = daw_core::handlers::drag_drop::place_dropped_files(
+    let placed = opentone_core::handlers::drag_drop::place_dropped_files(
         &mut ed.state,
         &mut ed.engine,
         at,
@@ -873,7 +874,12 @@ fn files_dropped_on_an_element_become_its_clips_where_dropped() {
     ];
     let mut ed = editor();
     let at = ed.at(0.5, 0, 40.0);
-    daw_core::handlers::drag_drop::place_dropped_files(&mut ed.state, &mut ed.engine, at, &files);
+    opentone_core::handlers::drag_drop::place_dropped_files(
+        &mut ed.state,
+        &mut ed.engine,
+        at,
+        &files,
+    );
     ed.sync();
     let clips: Vec<(String, u64)> = ed
         .element(0)
@@ -894,7 +900,7 @@ fn files_dropped_on_an_element_become_its_clips_where_dropped() {
     assert_eq!(ed.element(0).clips.len(), 2, "one undo step");
     // On the ruler, not a track: nothing is placed.
     let ruler = pos(100.0, 5.0);
-    let placed = daw_core::handlers::drag_drop::place_dropped_files(
+    let placed = opentone_core::handlers::drag_drop::place_dropped_files(
         &mut ed.state,
         &mut ed.engine,
         ruler,
@@ -908,7 +914,7 @@ fn files_dropped_on_an_element_become_its_clips_where_dropped() {
 
 #[test]
 fn a_marker_dragged_along_the_ruler_is_one_undo_step() {
-    use daw_core::handlers::mark_drag::{self, MarkDrag};
+    use opentone_core::handlers::mark_drag::{self, MarkDrag};
     let mut ed = editor();
     ed.send(EngineMessage::AddMarker {
         bank_id: 0,
@@ -945,7 +951,7 @@ fn a_marker_dragged_along_the_ruler_is_one_undo_step() {
 
 #[test]
 fn a_jump_region_of_no_length_at_zero_can_be_dragged() {
-    use daw_core::handlers::mark_drag::{self, JumpPart, MarkDrag};
+    use opentone_core::handlers::mark_drag::{self, JumpPart, MarkDrag};
     let mut ed = editor();
     ed.send(EngineMessage::AddJump {
         bank_id: 0,
@@ -976,7 +982,7 @@ fn a_jump_region_of_no_length_at_zero_can_be_dragged() {
 #[test]
 fn an_alt_drag_on_a_clip_sets_its_gain_in_one_undo_step() {
     let mut ed = editor();
-    ed.state.interaction.gain_drag = Some(daw_core::state::GainDragState {
+    ed.state.interaction.gain_drag = Some(opentone_core::state::GainDragState {
         clip_id: 0,
         start_db: 0.0,
         db: 0.0,
@@ -987,7 +993,7 @@ fn an_alt_drag_on_a_clip_sets_its_gain_in_one_undo_step() {
             past_undo_merge();
         }
         ed.state.interaction.gain_drag.as_mut().unwrap().db = db;
-        daw_core::handlers::clip_edit::send_gain_drag(&mut ed.state, &mut ed.engine);
+        opentone_core::handlers::clip_edit::send_gain_drag(&mut ed.state, &mut ed.engine);
         ed.sync();
     }
     let gain = |ed: &Editor| ed.element(0).clips[0].gain_db();
@@ -1004,9 +1010,9 @@ fn showing_an_empty_bank_lets_go_of_the_cue_and_the_selection() {
     ed.state.select_clip(0);
     ed.send(EngineMessage::CreateBank {
         name: "Empty Bank".into(),
-        load_priority: runtime::LoadPriority::Essential,
+        load_priority: opentone_runtime::LoadPriority::Essential,
     });
-    daw_core::handlers::banks::show_cue(&mut ed.state, &mut ed.engine, 1, None);
+    opentone_core::handlers::banks::show_cue(&mut ed.state, &mut ed.engine, 1, None);
     ed.sync();
     assert_eq!(
         (ed.state.current_bank_id, ed.state.current_cue_id),
@@ -1023,7 +1029,7 @@ fn showing_an_empty_bank_lets_go_of_the_cue_and_the_selection() {
 #[test]
 fn undoing_the_deletion_of_a_bank_s_last_cue_shows_it_again() {
     let mut ed = editor();
-    daw_core::handlers::banks::delete_cue(&mut ed.engine, 0, 0);
+    opentone_core::handlers::banks::delete_cue(&mut ed.engine, 0, 0);
     ed.sync();
     assert_eq!(
         (ed.state.current_bank_id, ed.state.current_cue_id),
@@ -1042,7 +1048,7 @@ fn undoing_the_deletion_of_a_bank_s_last_cue_shows_it_again() {
 /// across a change of the cue shown would act on another cue's things.
 #[test]
 fn the_cue_shown_changing_lets_go_of_the_selection_and_menus() {
-    use daw_core::state::{ContextMenuState, MenuTarget};
+    use opentone_core::state::{ContextMenuState, MenuTarget};
     let menu = || ContextMenuState {
         position: pos(0.0, 0.0),
         target: MenuTarget::Element { element_id: 0 },
@@ -1053,7 +1059,7 @@ fn the_cue_shown_changing_lets_go_of_the_selection_and_menus() {
         name: "Second".into(),
     });
     ed.state.interaction.context_menu = Some(menu());
-    daw_core::handlers::banks::show_cue(&mut ed.state, &mut ed.engine, 0, Some(1));
+    opentone_core::handlers::banks::show_cue(&mut ed.state, &mut ed.engine, 0, Some(1));
     ed.sync();
     assert!(ed.state.interaction.context_menu.is_none(), "showing a cue");
 
@@ -1068,7 +1074,7 @@ fn the_cue_shown_changing_lets_go_of_the_selection_and_menus() {
 
 #[test]
 fn new_banks_cues_and_state_groups_take_no_name_already_there() {
-    use daw_core::handlers::{banks, session};
+    use opentone_core::handlers::{banks, session};
     let mut ed = editor();
     let names =
         |ed: &Editor| -> Vec<String> { ed.state.banks.iter().map(|b| b.name.clone()).collect() };
@@ -1116,7 +1122,7 @@ fn new_banks_cues_and_state_groups_take_no_name_already_there() {
 
 #[test]
 fn a_blank_rename_is_refused() {
-    use daw_core::handlers::banks;
+    use opentone_core::handlers::banks;
     let mut ed = editor();
     assert_eq!(banks::rename_bank(&mut ed.engine, 0, "   "), None);
     assert_eq!(banks::rename_cue(&mut ed.engine, 0, 0, ""), None);
@@ -1134,7 +1140,7 @@ impl Editor {
     /// Load `path` (into the session, with `import_banks`, as a bank import) and wait for
     /// its audio, as the editor's frames do.
     fn load(&mut self, path: &std::path::Path, import_banks: bool) {
-        daw_core::handlers::project::start_project_load(
+        opentone_core::handlers::project::start_project_load(
             &mut self.state,
             &self.engine,
             path.into(),
@@ -1190,7 +1196,7 @@ impl Editor {
     }
 
     fn is_modified(&self) -> bool {
-        daw_core::handlers::project::is_modified(&self.state, &self.engine)
+        opentone_core::handlers::project::is_modified(&self.state, &self.engine)
     }
 }
 
@@ -1202,10 +1208,15 @@ fn save_writes_the_known_project_file_and_leaves_no_temporary_one() {
     let path = dir.join("song.rgxproj");
     // As after a first "Save As" or a load: the session knows its file.
     ed.send(EngineMessage::SaveProject { path: path.clone() });
-    daw_core::handlers::project::save_project(&mut ed.state, &mut ed.engine, &NoDialogs, false);
+    opentone_core::handlers::project::save_project(
+        &mut ed.state,
+        &mut ed.engine,
+        &NoDialogs,
+        false,
+    );
     ed.sync();
     let saved = std::fs::File::open(&path).expect("Save wrote the project file");
-    let project = file_format::project::load::load_project_from_reader(saved).unwrap();
+    let project = opentone_format::project::load::load_project_from_reader(saved).unwrap();
     assert_eq!(project.session.banks[0].cues[0].layers[0].elements.len(), 2);
     let message = ed.state.status_message.clone().unwrap();
     assert!(message.starts_with("Saved "), "{message}");
@@ -1220,35 +1231,49 @@ fn parameter_definitions_and_test_values_are_saved_and_load_back_unmodified() {
     let path = dir.join("song.rgxproj");
     let mut ed = editor();
     ed.send(EngineMessage::SaveProject { path: path.clone() });
-    daw_core::handlers::parameters::define(
+    opentone_core::handlers::parameters::define(
         &mut ed.engine,
         "tension",
-        Some(runtime::ParameterDef::new(0.0, 0.0, 1.0)),
+        Some(opentone_runtime::ParameterDef::new(0.0, 0.0, 1.0)),
         false,
     );
     ed.sync();
     assert!(ed.is_modified(), "a definition is an unsaved change");
-    daw_core::handlers::project::save_project(&mut ed.state, &mut ed.engine, &NoDialogs, false);
+    opentone_core::handlers::project::save_project(
+        &mut ed.state,
+        &mut ed.engine,
+        &NoDialogs,
+        false,
+    );
     ed.sync();
     ed.engine.set_parameter("tension", 0.7);
     ed.sync();
     assert!(ed.is_modified(), "a test value is an unsaved change too");
-    daw_core::handlers::project::save_project(&mut ed.state, &mut ed.engine, &NoDialogs, false);
+    opentone_core::handlers::project::save_project(
+        &mut ed.state,
+        &mut ed.engine,
+        &NoDialogs,
+        false,
+    );
     ed.sync();
     assert!(!ed.is_modified());
-    let project =
-        file_format::project::load::load_project_from_reader(std::fs::File::open(&path).unwrap())
-            .unwrap();
+    let project = opentone_format::project::load::load_project_from_reader(
+        std::fs::File::open(&path).unwrap(),
+    )
+    .unwrap();
     assert_eq!(
         project.ui_state.unwrap().parameter_values,
         [("tension".to_string(), 0.7)].into()
     );
 
-    daw_core::handlers::project::new_project(&mut ed.state, &mut ed.engine);
+    opentone_core::handlers::project::new_project(&mut ed.state, &mut ed.engine);
     ed.sync();
     ed.load(&path, false);
     let defined = ed.engine.session().parameters.get("tension").copied();
-    assert_eq!(defined, Some(runtime::ParameterDef::new(0.0, 0.0, 1.0)));
+    assert_eq!(
+        defined,
+        Some(opentone_runtime::ParameterDef::new(0.0, 0.0, 1.0))
+    );
     assert_eq!(ed.engine.parameter("tension"), 0.7);
     assert!(
         !ed.is_modified(),
@@ -1256,7 +1281,7 @@ fn parameter_definitions_and_test_values_are_saved_and_load_back_unmodified() {
     );
 
     // Removing the definition is undoable.
-    daw_core::handlers::parameters::define(&mut ed.engine, "tension", None, false);
+    opentone_core::handlers::parameters::define(&mut ed.engine, "tension", None, false);
     ed.sync();
     assert_eq!(ed.engine.session().parameters.get("tension"), None);
     ed.undo();
@@ -1276,7 +1301,7 @@ fn saving_clears_modified_after_shrinking_a_parameter_range_or_adding_label_only
     let define = |ed: &mut Editor, max| {
         ed.engine.send(EngineMessage::DefineParameter {
             name: "tension".into(),
-            definition: Some(runtime::ParameterDef::new(0.2, 0.0, max)),
+            definition: Some(opentone_runtime::ParameterDef::new(0.2, 0.0, max)),
         })
     };
     define(&mut ed, 1.0);
@@ -1290,7 +1315,12 @@ fn saving_clears_modified_after_shrinking_a_parameter_range_or_adding_label_only
     ed.engine.set_parameter("mood", 0.0);
     ed.sync();
     ed.send(EngineMessage::SaveProject { path: path.clone() });
-    daw_core::handlers::project::save_project(&mut ed.state, &mut ed.engine, &NoDialogs, false);
+    opentone_core::handlers::project::save_project(
+        &mut ed.state,
+        &mut ed.engine,
+        &NoDialogs,
+        false,
+    );
     ed.sync();
     assert!(!ed.is_modified(), "project is clean after Save");
     let _ = std::fs::remove_dir_all(&dir);
@@ -1309,13 +1339,13 @@ fn a_bank_file_is_imported_as_a_new_bank_with_its_parameter_definitions() {
         params: Some(serde_json::json!({"default_clip": 0, "rules": [{"target_clip": 0,
             "predicate": {"kind": "ExternalParamCmp", "key": "tension", "op": "Gt", "value": 0.5}}]})),
     });
-    let definition = runtime::ParameterDef::new(0.5, 0.0, 2.0);
-    daw_core::handlers::parameters::define(&mut ed.engine, "tension", Some(definition), false);
+    let definition = opentone_runtime::ParameterDef::new(0.5, 0.0, 2.0);
+    opentone_core::handlers::parameters::define(&mut ed.engine, "tension", Some(definition), false);
     ed.sync();
     let path = dir.join("Default Bank.rgxbank");
-    let bank_file = daw_core::project_util::build_bank_project(&ed.state, 0).unwrap();
-    daw_core::handlers::project::write_project(&path, &bank_file).unwrap();
-    daw_core::handlers::parameters::define(&mut ed.engine, "tension", None, false);
+    let bank_file = opentone_core::project_util::build_bank_project(&ed.state, 0).unwrap();
+    opentone_core::handlers::project::write_project(&path, &bank_file).unwrap();
+    opentone_core::handlers::parameters::define(&mut ed.engine, "tension", None, false);
     ed.sync();
 
     ed.load(&path, true);
@@ -1435,7 +1465,7 @@ fn a_loop_drawn_backwards_on_the_ruler_is_one_undo_step_with_its_switch() {
 
 #[test]
 fn a_project_reopens_on_the_cue_it_was_saved_on_even_where_names_repeat() {
-    use daw_core::handlers::banks;
+    use opentone_core::handlers::banks;
     let dir = temp_dir("reopen_cue");
     let path = dir.join("song.rgxproj");
     let mut ed = editor();
@@ -1450,10 +1480,15 @@ fn a_project_reopens_on_the_cue_it_was_saved_on_even_where_names_repeat() {
     banks::show_cue(&mut ed.state, &mut ed.engine, second.id, Some(0));
     ed.sync();
     ed.send(EngineMessage::SaveProject { path: path.clone() });
-    daw_core::handlers::project::save_project(&mut ed.state, &mut ed.engine, &NoDialogs, false);
+    opentone_core::handlers::project::save_project(
+        &mut ed.state,
+        &mut ed.engine,
+        &NoDialogs,
+        false,
+    );
     ed.sync();
 
-    daw_core::handlers::project::new_project(&mut ed.state, &mut ed.engine);
+    opentone_core::handlers::project::new_project(&mut ed.state, &mut ed.engine);
     ed.sync();
     ed.load(&path, false);
     assert_eq!(
@@ -1468,11 +1503,11 @@ fn a_project_reopens_on_the_cue_it_was_saved_on_even_where_names_repeat() {
 fn undo_in_the_middle_of_a_drag_ends_the_drag() {
     let mut ed = editor();
     // An edit of something else first: a step of its own.
-    daw_core::handlers::cue_edits::CueEdits::new(&mut ed.engine, 0, 0)
+    opentone_core::handlers::cue_edits::CueEdits::new(&mut ed.engine, 0, 0)
         .rename_element(1, "Renamed".into());
     ed.sync();
     // An Alt+drag on the kick's gain, two steps in, then Ctrl+Z.
-    ed.state.interaction.gain_drag = Some(daw_core::state::GainDragState {
+    ed.state.interaction.gain_drag = Some(opentone_core::state::GainDragState {
         clip_id: 0,
         start_db: 0.0,
         db: 0.0,
@@ -1480,7 +1515,7 @@ fn undo_in_the_middle_of_a_drag_ends_the_drag() {
     });
     for db in [-3.0, -6.0] {
         ed.state.interaction.gain_drag.as_mut().unwrap().db = db;
-        daw_core::handlers::clip_edit::send_gain_drag(&mut ed.state, &mut ed.engine);
+        opentone_core::handlers::clip_edit::send_gain_drag(&mut ed.state, &mut ed.engine);
         ed.sync();
     }
     commands::step_history(&mut ed.state, &mut ed.engine, true);
@@ -1489,7 +1524,7 @@ fn undo_in_the_middle_of_a_drag_ends_the_drag() {
     // Were it still on, its next step would join the rename's undo step.
     if let Some(drag) = ed.state.interaction.gain_drag.as_mut() {
         drag.db = -9.0;
-        daw_core::handlers::clip_edit::send_gain_drag(&mut ed.state, &mut ed.engine);
+        opentone_core::handlers::clip_edit::send_gain_drag(&mut ed.state, &mut ed.engine);
         ed.sync();
         ed.undo();
     }
@@ -1498,7 +1533,7 @@ fn undo_in_the_middle_of_a_drag_ends_the_drag() {
 
 #[test]
 fn deleting_the_cue_on_show_stays_in_its_bank() {
-    use daw_core::handlers::banks;
+    use opentone_core::handlers::banks;
     let mut ed = editor();
     let bank = ed.state.banks[0].clone();
     banks::create_cue(&mut ed.engine, &bank);
@@ -1524,7 +1559,7 @@ fn deleting_the_cue_on_show_stays_in_its_bank() {
 
 #[test]
 fn a_field_dragged_with_pauses_is_one_undo_step() {
-    use daw_core::handlers::cue_edits::CueEdits;
+    use opentone_core::handlers::cue_edits::CueEdits;
     let mut ed = editor();
     // An edit of something else first, so the drag starts a step of its own.
     CueEdits::new(&mut ed.engine, 0, 0).rename_element(0, "Renamed".into());
@@ -1536,7 +1571,7 @@ fn a_field_dragged_with_pauses_is_one_undo_step() {
         if step == 2 {
             past_undo_merge();
         }
-        let info = runtime::ElementInfo::from(&element);
+        let info = opentone_runtime::ElementInfo::from(&element);
         CueEdits::new(&mut ed.engine, 0, 0)
             .during_drag(step > 0)
             .set_element_timing(&info, start, 1.0, SR);
@@ -1560,24 +1595,30 @@ struct MockDialogs {
     pick_file: Option<std::path::PathBuf>,
     pick_files: Option<Vec<std::path::PathBuf>>,
     save_file: Option<std::path::PathBuf>,
-    requests: std::cell::RefCell<Vec<daw_core::dialogs::FileRequest>>,
+    requests: std::cell::RefCell<Vec<opentone_core::dialogs::FileRequest>>,
 }
 
-impl daw_core::dialogs::FileDialogs for MockDialogs {
-    fn pick_file(&self, request: &daw_core::dialogs::FileRequest) -> Option<std::path::PathBuf> {
+impl opentone_core::dialogs::FileDialogs for MockDialogs {
+    fn pick_file(
+        &self,
+        request: &opentone_core::dialogs::FileRequest,
+    ) -> Option<std::path::PathBuf> {
         self.requests.borrow_mut().push(request.clone());
         self.pick_file.clone()
     }
 
     fn pick_files(
         &self,
-        request: &daw_core::dialogs::FileRequest,
+        request: &opentone_core::dialogs::FileRequest,
     ) -> Option<Vec<std::path::PathBuf>> {
         self.requests.borrow_mut().push(request.clone());
         self.pick_files.clone()
     }
 
-    fn save_file(&self, request: &daw_core::dialogs::FileRequest) -> Option<std::path::PathBuf> {
+    fn save_file(
+        &self,
+        request: &opentone_core::dialogs::FileRequest,
+    ) -> Option<std::path::PathBuf> {
         self.requests.borrow_mut().push(request.clone());
         self.save_file.clone()
     }
@@ -1588,7 +1629,7 @@ impl daw_core::dialogs::FileDialogs for MockDialogs {
 /// must write what it marks as saved.
 #[test]
 fn the_session_is_current_straight_after_loading_starting_afresh_or_saving() {
-    use daw_core::handlers::project;
+    use opentone_core::handlers::project;
     let dir = temp_dir("current_session");
     let path = dir.join("song.rgxproj");
     let mut ed = editor();
@@ -1620,9 +1661,10 @@ fn the_session_is_current_straight_after_loading_starting_afresh_or_saving() {
     project::save_project(&mut ed.state, &mut ed.engine, &dialogs, false);
     ed.sync();
     assert!(!ed.is_modified());
-    let saved =
-        file_format::project::load::load_project_from_reader(std::fs::File::open(&path).unwrap())
-            .unwrap();
+    let saved = opentone_format::project::load::load_project_from_reader(
+        std::fs::File::open(&path).unwrap(),
+    )
+    .unwrap();
     let element = &saved.session.banks[0].cues[0].layers[0].elements[0];
     assert_eq!(element.name, "Renamed", "what is marked saved");
     let _ = std::fs::remove_dir_all(&dir);
@@ -1630,7 +1672,7 @@ fn the_session_is_current_straight_after_loading_starting_afresh_or_saving() {
 
 #[test]
 fn save_as_and_load_project_ask_the_host_dialogs() {
-    use daw_core::handlers::project;
+    use opentone_core::handlers::project;
     let dir = temp_dir("dialogs_project");
     let first = dir.join("first.rgxproj");
     let second = dir.join("second.rgxproj");
@@ -1683,7 +1725,7 @@ fn save_as_and_load_project_ask_the_host_dialogs() {
 
 #[test]
 fn bank_and_runtime_exports_ask_the_host_dialogs() {
-    use daw_core::handlers::project;
+    use opentone_core::handlers::project;
     let dir = temp_dir("dialogs_export");
     let bank_path = dir.join("Default Bank.rgxbank");
     let export_path = dir.join("game.otex");
@@ -1740,8 +1782,11 @@ fn asset_import_and_locate_missing_ask_the_host_dialogs() {
         pick_files: Some(vec![a.clone(), b.clone()]),
         ..Default::default()
     };
-    daw_core::handlers::assets::pick_and_import(&mut ed.state, &pick_assets);
-    assert_eq!(pick_assets.requests.borrow()[0].extensions, &["wav", "WAV"]);
+    opentone_core::handlers::assets::pick_and_import(&mut ed.state, &pick_assets);
+    assert_eq!(
+        pick_assets.requests.borrow()[0].extensions,
+        &["wav", "WAV", "ogg", "OGG"]
+    );
     assert_eq!(ed.state.imported_assets.len(), 2);
 
     // Locate missing asks for the missing file by name and relinks the clip to it.
@@ -1752,7 +1797,7 @@ fn asset_import_and_locate_missing_ask_the_host_dialogs() {
     commands::locate_missing(&mut ed.state, &mut ed.engine, &locate, "/audio/kick.wav");
     ed.sync();
     let req = &locate.requests.borrow()[0];
-    assert_eq!(req.extensions, &["wav", "WAV"]);
+    assert_eq!(req.extensions, &["wav", "WAV", "ogg", "OGG"]);
     assert_eq!(req.file_name.as_deref(), Some("kick.wav"));
     assert!(
         req.title
@@ -1772,7 +1817,7 @@ fn undoing_a_relink_lists_the_old_file_again_in_its_place() {
     let mut ed = editor();
     let listed = ["/audio/kick.wav", "/audio/snare.wav"].map(String::from);
     ed.state.imported_assets = listed.to_vec();
-    daw_core::handlers::project::mark_saved(&mut ed.state, &mut ed.engine);
+    opentone_core::handlers::project::mark_saved(&mut ed.state, &mut ed.engine);
     ed.sync();
     assert!(!ed.is_modified());
 
@@ -1797,7 +1842,7 @@ fn undoing_a_relink_lists_the_old_file_again_in_its_place() {
 
 #[test]
 fn in_memory_project_round_trips_with_relative_asset_root_and_mark_saved() {
-    use daw_core::handlers::project;
+    use opentone_core::handlers::project;
     let dir = temp_dir("in_memory_project");
     let root = dir.join("assets");
     let sub = root.join("sfx");
@@ -1806,7 +1851,7 @@ fn in_memory_project_round_trips_with_relative_asset_root_and_mark_saved() {
     write_wav(&wav, 0.1);
 
     let mut ed = editor();
-    daw_core::handlers::assets::import_paths(&mut ed.state, [wav.clone()]);
+    opentone_core::handlers::assets::import_paths(&mut ed.state, [wav.clone()]);
     let clip = ed.engine.loader().clip(&wav.to_string_lossy(), 0).unwrap();
     ed.send(EngineMessage::AddClip {
         bank_id: 0,
@@ -1856,7 +1901,7 @@ fn in_memory_project_round_trips_with_relative_asset_root_and_mark_saved() {
     // is no recent project.
     project::new_project(&mut ed.state, &mut ed.engine);
     ed.sync();
-    ed.state.recent = Some(daw_core::recent::RecentProjects::load(
+    ed.state.recent = Some(opentone_core::recent::RecentProjects::load(
         dir.join("recent.json"),
     ));
     project::start_project_load_from_model(
@@ -1911,7 +1956,7 @@ fn a_marker_added_after_another_edit_in_the_same_frame_is_the_one_selected() {
 fn a_new_project_opens_at_its_start() {
     let mut ed = editor();
     ed.state.viewport.view_offset_samples = 90 * S as i64;
-    daw_core::handlers::project::new_project(&mut ed.state, &mut ed.engine);
+    opentone_core::handlers::project::new_project(&mut ed.state, &mut ed.engine);
     assert_eq!(ed.state.viewport.view_offset_samples, 0);
 }
 

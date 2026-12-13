@@ -1,10 +1,10 @@
 //! The editable model: sessions, banks, cues, layers, elements.
 
-use runtime::bank::bank::{Bank, LoadPriority};
-use runtime::cue::cue::Cue;
-use runtime::element::element::{Element, ElementType};
-use runtime::layer::layer::Layer;
-use runtime::session::session::Session;
+use opentone_runtime::bank::bank::{Bank, LoadPriority};
+use opentone_runtime::cue::cue::Cue;
+use opentone_runtime::element::element::{Element, ElementType};
+use opentone_runtime::layer::layer::Layer;
+use opentone_runtime::session::session::Session;
 
 // ---------- Session & Bank ----------
 
@@ -82,7 +82,7 @@ fn the_beat_horizon_covers_jump_regions_and_never_overflows() {
         1000,
     ));
     cue.add_layer(layer);
-    cue.jumps.push(runtime::Jump::new(0, 5000, 9000));
+    cue.jumps.push(opentone_runtime::Jump::new(0, 5000, 9000));
     assert_eq!(cue.beat_horizon(), 9001, "past the jump region");
 
     let mut layer = Layer::new(1, "far".into());

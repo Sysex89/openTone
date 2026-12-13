@@ -1,7 +1,7 @@
 //! Dragging a marker, tempo marker or jump region along the ruler: the edits sent as the
 //! drag goes on, as one undo step.
 
-use runtime::{AudioEngineHandle, EngineMessage, Jump, TempoMarker};
+use opentone_runtime::{AudioEngineHandle, EngineMessage, Jump, TempoMarker};
 
 use crate::state::DawState;
 

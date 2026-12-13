@@ -1,6 +1,6 @@
 use crate::{AudioEngineHandle, ui::timeline_navigation};
-use daw_core::handlers::commands::{self, LoopEnd};
-use daw_core::state::DawState;
+use opentone_core::handlers::commands::{self, LoopEnd};
+use opentone_core::state::DawState;
 
 /// Transport controls (play, pause, stop, etc.)
 pub struct TransportControls;

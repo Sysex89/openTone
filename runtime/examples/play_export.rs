@@ -10,15 +10,15 @@
 use std::io::BufRead;
 use std::path::Path;
 
-use runtime::{EngineMessage, UIEvent};
+use opentone_runtime::{EngineMessage, UIEvent};
 
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(path) = args.first() else {
         anyhow::bail!("usage: play_export <file.otex> [<bank name> <cue name>]");
     };
-    let mut engine = runtime::start_audio_engine();
-    let export = runtime::load_export(Path::new(path), &engine.loader())?;
+    let mut engine = opentone_runtime::start_audio_engine();
+    let export = opentone_runtime::load_export(Path::new(path), &engine.loader())?;
     for warning in &export.warnings {
         eprintln!("warning: {warning}");
     }

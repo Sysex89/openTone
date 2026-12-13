@@ -3,11 +3,11 @@
 
 use std::path::{Path, PathBuf};
 
-use file_format::export::build::{ExportOptions, build_export};
-use file_format::export::bundle::bundle_assets;
-use file_format::export::serialize::{deserialize_runtime, serialize_runtime};
-use file_format::project::model::*;
-use runtime::{EngineMessage, create_engine, load_export};
+use opentone_format::export::build::{ExportOptions, build_export};
+use opentone_format::export::bundle::bundle_assets;
+use opentone_format::export::serialize::{deserialize_runtime, serialize_runtime};
+use opentone_format::project::model::*;
+use opentone_runtime::{EngineMessage, create_engine, load_export};
 
 fn temp_dir(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("opentone_export_{tag}_{}", std::process::id()));
@@ -57,16 +57,19 @@ fn project(dir: &Path, rate: u32) -> Project {
     write_wav(&b, rate, len, 0.25);
     let second = rate as u64;
     Project {
-        version: file_format::CURRENT_PROJECT_VERSION,
+        version: opentone_format::CURRENT_PROJECT_VERSION,
         session: ProjectSession {
             sample_rate: rate,
             master_volume: 1.0,
             fade_ms: 100,
+            buses: default_project_buses(),
             banks: vec![ProjectBank {
                 name: "Music".into(),
-                load_priority: file_format::LoadPriority::Essential,
+                load_priority: opentone_format::LoadPriority::Essential,
                 cues: vec![ProjectCue {
                     tempo: Vec::new(),
+                    bus: default_bus_name(),
+                    sfx: Default::default(),
                     name: "Theme".into(),
                     layers: vec![
                         ProjectLayer {
@@ -118,24 +121,24 @@ fn project(dir: &Path, rate: u32) -> Project {
                     loop_enabled: Some(true),
                     loop_start: Some(0),
                     loop_end: Some(2 * second),
-                    markers: vec![file_format::project::model::CueMarker {
+                    markers: vec![opentone_format::project::model::CueMarker {
                         name: "exit".into(),
                         position: second,
                     }],
-                    jumps: vec![file_format::project::model::CueJump {
+                    jumps: vec![opentone_format::project::model::CueJump {
                         start: second / 2,
                         end: second,
                         // Never holds (the parameter's range is 0 to 1).
-                        condition: Some(file_format::project::model::JumpCondition {
+                        condition: Some(opentone_format::project::model::JumpCondition {
                             key: "tension".into(),
-                            op: file_format::project::model::CmpOp::Gt,
+                            op: opentone_format::project::model::CmpOp::Gt,
                             value: 2.0,
                         }),
-                        at: file_format::project::model::JumpAt::End,
-                        to: file_format::project::model::JumpTo::Start,
+                        at: opentone_format::project::model::JumpAt::End,
+                        to: opentone_format::project::model::JumpTo::Start,
                     }],
-                    exit: file_format::project::model::ExitAt::NextMarker { named: None },
-                    entry: file_format::project::model::EnterAt::Marker("exit".into()),
+                    exit: opentone_format::project::model::ExitAt::NextMarker { named: None },
+                    entry: opentone_format::project::model::EnterAt::Marker("exit".into()),
                     leave: Default::default(),
                     enter: Default::default(),
                     stinger: Default::default(),
@@ -227,23 +230,27 @@ fn an_export_loads_and_plays_after_being_moved() {
     );
     assert_eq!(
         theme.leave.exit,
-        runtime::ExitAt::NextMarker { named: None }
+        opentone_runtime::ExitAt::NextMarker { named: None }
     );
-    assert_eq!(theme.enter.entry, runtime::EnterAt::Marker("exit".into()));
+    assert_eq!(
+        theme.enter.entry,
+        opentone_runtime::EnterAt::Marker("exit".into())
+    );
     assert_eq!(
         loaded.session.parameters.get("tension"),
-        Some(&runtime::ParameterDef::new(0.2, 0.0, 1.0)),
+        Some(&opentone_runtime::ParameterDef::new(0.2, 0.0, 1.0)),
         "parameter definitions come through"
     );
     handle.replace_session(loaded.session, cue);
     handle.send(EngineMessage::Play);
 
-    let mut render = |handle: &mut runtime::AudioEngineHandle, frames: usize| -> Vec<f32> {
-        let mut buf = vec![0.0f32; frames * 2];
-        handle.poll_events().for_each(drop);
-        engine.process_block(&mut buf);
-        buf.iter().step_by(2).copied().collect()
-    };
+    let mut render =
+        |handle: &mut opentone_runtime::AudioEngineHandle, frames: usize| -> Vec<f32> {
+            let mut buf = vec![0.0f32; frames * 2];
+            handle.poll_events().for_each(drop);
+            engine.process_block(&mut buf);
+            buf.iter().step_by(2).copied().collect()
+        };
     let near = |a: f32, b: f32| (a - b).abs() < 1e-3;
 
     assert_eq!(
@@ -326,7 +333,7 @@ fn missing_audio_and_bad_files_are_reported() {
 
 #[test]
 fn banks_load_when_their_priority_says() {
-    use file_format::LoadPriority;
+    use opentone_format::LoadPriority;
     const SR: u32 = 48_000;
     let dir = temp_dir("priority");
     let mut project = project(&dir, SR);
@@ -360,12 +367,12 @@ fn banks_load_when_their_priority_says() {
         assert_eq!(clip.len_samples(), SR as u64 / 2, "bank {bank_id}");
     }
 
-    let wait_for_bank = |handle: &mut runtime::AudioEngineHandle, bank_id: u64| {
+    let wait_for_bank = |handle: &mut opentone_runtime::AudioEngineHandle, bank_id: u64| {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         loop {
             let arrived = handle
                 .poll_events()
-                .any(|e| matches!(e, runtime::UIEvent::BankLoaded(b) if b == bank_id));
+                .any(|e| matches!(e, opentone_runtime::UIEvent::BankLoaded(b) if b == bank_id));
             if arrived {
                 return;
             }
@@ -399,7 +406,7 @@ fn banks_load_when_their_priority_says() {
 
 #[test]
 fn the_cue_handed_over_gets_its_bank_loaded() {
-    use file_format::LoadPriority;
+    use opentone_format::LoadPriority;
     let dir = temp_dir("active_on_demand");
     let mut project = project(&dir, 48_000);
     project.session.banks[0].load_priority = LoadPriority::OnDemand;
@@ -429,7 +436,8 @@ fn missing_first_clip_in_essential_bank_keeps_conditional_indices_aligned() {
     proj.session.fade_ms = 0;
     let path = export(&proj, &dir);
     // Remove only `a.wav` (clip 0 in the Conditional element); `b.wav` (clip 1) stays.
-    let asset_key = file_format::keys::AssetKey::from_path(&dir.join("a.wav").to_string_lossy());
+    let asset_key =
+        opentone_format::keys::AssetKey::from_path(&dir.join("a.wav").to_string_lossy());
     std::fs::remove_file(
         dir.join("out")
             .join("music_assets")
@@ -493,7 +501,7 @@ fn bundling_again_in_place_keeps_the_audio() {
     )
     .unwrap();
     assert!(bundle_assets(&mut artifact.session, &path).is_empty());
-    let sizes = |session: &file_format::export::model::RuntimeSession| -> Vec<u64> {
+    let sizes = |session: &opentone_format::export::model::RuntimeSession| -> Vec<u64> {
         session
             .assets
             .iter()
@@ -524,5 +532,102 @@ fn bundling_again_in_place_keeps_the_audio() {
     let problems = bundle_assets(&mut artifact.session, &path);
     assert!(problems.is_empty(), "{problems:?}");
     assert_eq!(sizes(&artifact.session), before);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn ogg_vorbis_assets_bundle_compressed_and_roundtrip_through_export_and_playback() {
+    let dir = temp_dir("ogg_export");
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tone.ogg");
+    let ogg_copy = dir.join("tone.ogg");
+    std::fs::copy(&fixture, &ogg_copy).unwrap();
+    let ogg_len = std::fs::metadata(&ogg_copy).unwrap().len();
+    let info = opentone_runtime::assets::probe_audio(&ogg_copy).unwrap();
+    let ogg_str = ogg_copy.to_string_lossy().into_owned();
+
+    let proj = Project {
+        version: opentone_format::CURRENT_PROJECT_VERSION,
+        session: ProjectSession {
+            sample_rate: 48_000,
+            buses: default_project_buses(),
+            banks: vec![ProjectBank {
+                name: "Music".into(),
+                load_priority: opentone_format::LoadPriority::Essential,
+                cues: vec![ProjectCue {
+                    name: "OggCue".into(),
+                    bus: default_bus_name(),
+                    sfx: Default::default(),
+                    loop_enabled: Some(false),
+                    loop_start: Some(0),
+                    loop_end: Some(4800),
+                    markers: Vec::new(),
+                    jumps: Vec::new(),
+                    leave: Default::default(),
+                    enter: Default::default(),
+                    exit: Default::default(),
+                    entry: Default::default(),
+                    stinger: Default::default(),
+                    rules: Vec::new(),
+                    tempo: Vec::new(),
+                    layers: vec![ProjectLayer {
+                        name: Some("Main".into()),
+                        volume: Some(1.0),
+                        elements: vec![ProjectElement {
+                            name: "Tone".into(),
+                            behavior: ElementPlaybackMode::Sequential,
+                            start_time_samples: 0,
+                            duration_samples: 4800,
+                            clips: vec![clip(&ogg_copy, 0, info.frames, None)],
+                            random: None,
+                            link: None,
+                        }],
+                        ..Default::default()
+                    }],
+                }],
+            }],
+            parameters: Vec::new(),
+            master_volume: 1.0,
+            fade_ms: 0,
+            duck: Default::default(),
+            parameter_labels: Vec::new(),
+            state_groups: Vec::new(),
+        },
+        ui_state: None,
+        metadata: None,
+        assets: vec![ProjectAsset { path: ogg_str }],
+        extras: None,
+    };
+
+    let export_path = export(&proj, &dir);
+    let bundled_dir = dir.join("out").join("music_assets");
+    let bundled_files: Vec<_> = std::fs::read_dir(&bundled_dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    assert_eq!(bundled_files.len(), 1);
+    assert_eq!(
+        bundled_files[0].extension().and_then(|e| e.to_str()),
+        Some("ogg"),
+        "bundled asset preserves .ogg extension"
+    );
+    assert_eq!(
+        std::fs::metadata(&bundled_files[0]).unwrap().len(),
+        ogg_len,
+        "bundled .ogg stays compressed byte-for-byte"
+    );
+
+    // Load and render from the exported bundle.
+    let (mut handle, mut engine) = create_engine(48_000, 2);
+    let loaded = load_export(&export_path, &handle.loader()).unwrap();
+    assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+    let cue = loaded.cue("Music", "OggCue");
+    handle.replace_session(loaded.session, cue);
+    handle.send(EngineMessage::Play);
+    handle.poll_events().for_each(drop);
+
+    let mut buf = vec![0.0f32; 1024 * 2];
+    engine.process_block(&mut buf);
+    let peak = buf.iter().fold(0.0f32, |m, &v| m.max(v.abs()));
+    assert!(peak > 0.3, "expected audible Ogg playback, peak={peak}");
     let _ = std::fs::remove_dir_all(&dir);
 }

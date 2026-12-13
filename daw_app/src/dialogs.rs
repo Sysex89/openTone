@@ -1,6 +1,6 @@
 //! The system's file dialogs, answering `daw_core`'s [`FileDialogs`].
 
-use daw_core::dialogs::{FileDialogs, FileRequest};
+use opentone_core::dialogs::{FileDialogs, FileRequest};
 use std::path::PathBuf;
 
 /// The system's file dialogs (through rfd), as the desktop app asks for files.

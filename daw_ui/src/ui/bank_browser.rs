@@ -1,9 +1,9 @@
 use crate::AudioEngineHandle;
 use crate::ui::icons::Icon;
-use daw_core::dialogs::FileDialogs;
-use daw_core::handlers::{banks, project, session};
-use daw_core::state::DawState;
-use runtime::{BankId, BankInfo, CueId, CueInfo, LoadPriority};
+use opentone_core::dialogs::FileDialogs;
+use opentone_core::handlers::{banks, project, session};
+use opentone_core::state::DawState;
+use opentone_runtime::{BankId, BankInfo, CueId, CueInfo, LoadPriority};
 
 pub struct BankBrowser;
 
@@ -126,6 +126,7 @@ fn session_settings(ui: &mut egui::Ui, state: &DawState, engine: &mut AudioEngin
             session::set_fade_time(engine, fade_ms, crate::ui::drag::drag_under_way(ui));
         }
     });
+    crate::ui::states_panel::buses_section(ui, engine, &info.buses);
     crate::ui::states_panel::ducking_section(ui, engine, info.global_settings.duck);
     crate::ui::states_panel::states_section(ui, engine, state);
 }

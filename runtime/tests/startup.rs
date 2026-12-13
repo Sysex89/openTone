@@ -3,11 +3,11 @@
 
 use std::time::{Duration, Instant};
 
-use runtime::{EngineMessage, LoadPriority, UIEvent, start_audio_engine};
+use opentone_runtime::{EngineMessage, LoadPriority, UIEvent, start_audio_engine};
 
 /// Pop events until `pred` matches one or `timeout` passes. Returns every event seen.
 fn wait_for(
-    handle: &mut runtime::AudioEngineHandle,
+    handle: &mut opentone_runtime::AudioEngineHandle,
     timeout: Duration,
     mut pred: impl FnMut(&UIEvent) -> bool,
 ) -> (bool, Vec<UIEvent>) {

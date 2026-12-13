@@ -38,6 +38,57 @@ pub struct ProjectSession {
     /// Named states a game sets, each playing a cue.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub state_groups: Vec<ProjectStateGroup>,
+    /// Named mixer buses (added in project format 1.15; older files default to Music and SFX).
+    #[serde(default = "default_project_buses")]
+    pub buses: Vec<ProjectBus>,
+}
+
+/// Default mixer bus name for cues (also used when upgrading older projects).
+pub const DEFAULT_BUS_NAME: &str = "Music";
+
+/// Default name for the SFX mixer bus seeded on new sessions.
+pub const DEFAULT_SFX_BUS_NAME: &str = "SFX";
+
+pub fn default_bus_name() -> String {
+    DEFAULT_BUS_NAME.to_string()
+}
+
+fn is_default_bus(name: &str) -> bool {
+    name.is_empty() || name == DEFAULT_BUS_NAME
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// A named mixer bus in a project file.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectBus {
+    pub name: String,
+    #[serde(default = "default_master_volume")]
+    pub volume: f32,
+    #[serde(default)]
+    pub mute: bool,
+    #[serde(default = "default_true")]
+    pub ducks: bool,
+}
+
+/// The default buses seeded on new sessions and projects predating bus support.
+pub fn default_project_buses() -> Vec<ProjectBus> {
+    vec![
+        ProjectBus {
+            name: DEFAULT_BUS_NAME.to_string(),
+            volume: 1.0,
+            mute: false,
+            ducks: true,
+        },
+        ProjectBus {
+            name: DEFAULT_SFX_BUS_NAME.to_string(),
+            volume: 1.0,
+            mute: false,
+            ducks: false,
+        },
+    ]
 }
 
 /// How the music and beds dip while the game asks. Shared with the export.
@@ -169,6 +220,12 @@ pub struct ProjectCue {
     /// The tempo map (added in project format 1.13).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tempo: Vec<CueTempo>,
+    /// Name of the mixer bus this cue routes to (added in project format 1.15; default `"Music"`).
+    #[serde(default = "default_bus_name", skip_serializing_if = "is_default_bus")]
+    pub bus: String,
+    /// Per-cue SFX playback settings (added in project format 1.15).
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub sfx: CueSfx,
 }
 
 impl ProjectCue {
@@ -236,6 +293,52 @@ pub struct CueEnter {
 pub struct CueStinger {
     pub at: StingerAt,
     pub not_within_ms: u32,
+}
+
+/// Policy when triggering an SFX cue would exceed its instance cap or the SFX voice pool.
+/// Shared with the export.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum VoiceSteal {
+    /// Stop the oldest active instance to make room.
+    #[default]
+    Oldest,
+    /// Stop the quietest active instance to make room.
+    Quietest,
+    /// Refuse the new trigger.
+    Reject,
+}
+
+/// Per-cue SFX playback settings (polyphony cap, stealing, cooldown, and random pitch/gain
+/// scatter). Shared with the export.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CueSfx {
+    /// Maximum concurrent instances of this cue (`0` = unlimited).
+    #[serde(default)]
+    pub max_instances: u8,
+    /// What happens when `max_instances` (or the SFX voice pool) is reached.
+    #[serde(default)]
+    pub steal: VoiceSteal,
+    /// Minimum re-trigger interval in milliseconds (`0` = no cooldown).
+    #[serde(default)]
+    pub cooldown_ms: u32,
+    /// Random pitch scatter range in semitones `(min, max)` rolled per trigger.
+    #[serde(default)]
+    pub pitch_range_semitones: (f32, f32),
+    /// Random gain scatter range in decibels `(min, max)` rolled per trigger.
+    #[serde(default)]
+    pub gain_range_db: (f32, f32),
+}
+
+impl Default for CueSfx {
+    fn default() -> Self {
+        Self {
+            max_instances: 0,
+            steal: VoiceSteal::Oldest,
+            cooldown_ms: 0,
+            pitch_range_semitones: (0.0, 0.0),
+            gain_range_db: (0.0, 0.0),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -339,6 +442,7 @@ pub enum EnterAt {
     Start,
     Marker(String),
     SamePosition,
+    ResumePosition,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

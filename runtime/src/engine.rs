@@ -19,6 +19,7 @@ use std::sync::Arc;
 use crate::assets::AudioData;
 use crate::element::CrossfadeCurve;
 use crate::graph::{CueGraph, ElementActivity, RandomHistory, gain_smoothing};
+use crate::session::MAX_BUSES;
 use crate::voice::{MAIN_VOICE, Plan, Role, Step, StingerPlan, Voice, VoiceCtx, VoiceId, reaches};
 use crate::{BankId, CueId};
 
@@ -26,15 +27,76 @@ use crate::{BankId, CueId};
 /// so the mix buffers never need to grow.
 pub const MAX_BLOCK_FRAMES: usize = 4096;
 
-/// Most voices sounding at once (the music, beds, stingers, and cues ringing out or coming
-/// in). With all taken, a new stinger is dropped and a change of cue cuts its tail.
-pub const MAX_VOICES: usize = 16;
+/// Most voices sounding at once (the music, beds, stingers, SFX, and cues ringing out or
+/// coming in). Slots `0..MUSIC_VOICE_SLOTS` are protected from SFX so rapid SFX triggers
+/// never drop music tails, pickups, beds, or stingers.
+pub const MAX_VOICES: usize = 64;
+
+/// Slots reserved from SFX (`0..MUSIC_VOICE_SLOTS`). SFX allocate only in
+/// `MUSIC_VOICE_SLOTS..MAX_VOICES`.
+pub const MUSIC_VOICE_SLOTS: usize = 16;
 
 /// Stingers remembered, to refuse one of the same cue too soon after another.
 const RECENT_STINGERS: usize = 8;
 
+/// SFX cues remembered for per-cue cooldown enforcement (fixed-capacity, zero allocations).
+const RECENT_SFX: usize = 32;
+
 /// Remembered Random histories kept at most.
 const HISTORIES: usize = 64;
+
+/// Remembered cue exit playheads kept at most (for `EnterAt::ResumePosition`).
+const RESUME_POSITIONS: usize = 64;
+
+/// Fixed-capacity table remembering each cue's last exit playhead (zero audio-thread
+/// allocations). Cleared on `Stop`, `StopAll`, or explicit `ClearResumePosition`.
+struct ResumePositions {
+    entries: [Option<((BankId, CueId), u64)>; RESUME_POSITIONS],
+    next: usize,
+}
+
+impl ResumePositions {
+    const fn new() -> Self {
+        Self {
+            entries: [None; RESUME_POSITIONS],
+            next: 0,
+        }
+    }
+
+    fn get(&self, key: (BankId, CueId)) -> Option<u64> {
+        self.entries
+            .iter()
+            .flatten()
+            .find(|&&(k, _)| k == key)
+            .map(|&(_, pos)| pos)
+    }
+
+    fn save(&mut self, key: (BankId, CueId), position: u64) {
+        if let Some(slot) = self
+            .entries
+            .iter_mut()
+            .find(|e| e.is_some_and(|(k, _)| k == key))
+        {
+            *slot = Some((key, position));
+        } else {
+            self.entries[self.next] = Some((key, position));
+            self.next = (self.next + 1) % RESUME_POSITIONS;
+        }
+    }
+
+    fn clear_cue(&mut self, key: (BankId, CueId)) {
+        for entry in &mut self.entries {
+            if entry.is_some_and(|(k, _)| k == key) {
+                *entry = None;
+            }
+        }
+    }
+
+    fn clear_all(&mut self) {
+        self.entries = [None; RESUME_POSITIONS];
+        self.next = 0;
+    }
+}
 
 /// A remembered history's element: its cue and its ID.
 type HistoryKey = ((BankId, CueId), u64);
@@ -98,6 +160,7 @@ pub(crate) enum Command {
         voice: VoiceId,
         graph: Box<CueGraph>,
         position: u64,
+        resume: bool,
         fade_in: u64,
         curve: CrossfadeCurve,
     },
@@ -109,12 +172,27 @@ pub(crate) enum Command {
     },
     /// Play a stinger at the music's next moment for it (at once if there is none).
     PlayStinger(Box<StingerPlan>),
+    /// Play a sound effect immediately, completely decoupled from the music transport.
+    PlaySfx {
+        voice: VoiceId,
+        graph: Box<CueGraph>,
+        bus: u8,
+        pitch_ratio: f64,
+        gain_scale: f32,
+        pan_offset: f32,
+        looping: Option<bool>,
+        max_instances: u8,
+        steal: crate::VoiceSteal,
+        cooldown_frames: u64,
+    },
     /// No cue is active.
     ClearGraph,
     Play,
     Pause,
-    /// Pause and rewind to the start; every voice but the music ends.
+    /// Pause and rewind the music to the start; beds and stingers end (SFX keep playing).
     Stop,
+    /// Stop and end every voice including SFX (used on session replacement / new project).
+    StopAll,
     Seek(u64),
     /// An engine parameter changed (see `CueGraph::set_param`).
     SetParam {
@@ -140,8 +218,19 @@ pub(crate) enum Command {
         fade_ms: u32,
         duck: crate::session::Ducking,
     },
-    /// Duck the music and beds (not stingers), or let them come back up.
+    /// Duck buses whose `ducks` flag is set, or let them come back up.
     Duck(bool),
+    /// Update a mixer bus slot's gain and ducking flag.
+    SetBus {
+        slot: u8,
+        /// Effective linear gain (`0.0` when muted).
+        gain: f32,
+        ducks: bool,
+        /// Jump to `gain` immediately instead of smoothing (e.g. on session load).
+        immediate: bool,
+    },
+    /// Clear remembered exit playhead(s) for `EnterAt::ResumePosition` (`None` clears all).
+    ClearResumePosition(Option<(BankId, CueId)>),
 }
 
 impl Command {
@@ -153,9 +242,12 @@ impl Command {
             Command::SetParam { .. }
                 | Command::SetOutput { .. }
                 | Command::Duck(_)
+                | Command::SetBus { .. }
+                | Command::ClearResumePosition(_)
                 | Command::StartPreview { .. }
                 | Command::StopPreview
                 | Command::StopVoice { .. }
+                | Command::PlaySfx { .. }
         )
     }
 }
@@ -257,6 +349,24 @@ pub(crate) enum EngineEvent {
     },
 }
 
+/// Per-bus audio-thread mix state (fixed-capacity, zero allocations).
+#[derive(Clone, Copy, Debug)]
+struct BusState {
+    target: f32,
+    gain: f32,
+    ducks: bool,
+}
+
+impl BusState {
+    const fn unity(ducks: bool) -> Self {
+        Self {
+            target: 1.0,
+            gain: 1.0,
+            ducks,
+        }
+    }
+}
+
 /// The engine as it runs on the audio thread.
 pub struct AudioEngine {
     commands: HeapCons<Command>,
@@ -268,14 +378,21 @@ pub struct AudioEngine {
     /// `(cue, frame)` of recent stingers, oldest replaced first.
     recent_stingers: [Option<((BankId, CueId), u64)>; RECENT_STINGERS],
     recent_next: usize,
+    /// `(cue, frame)` of recent SFX triggers for cooldown checks.
+    recent_sfx: [Option<((BankId, CueId), u64)>; RECENT_SFX],
+    recent_sfx_next: usize,
     /// Frames rendered since the engine started.
     clock: u64,
     preview: Option<PreviewVoice>,
     sample_rate: u32,
     /// Number of interleaved channels in the device buffer.
     output_channels: usize,
-    /// Stereo interleaved mix, `MAX_BLOCK_FRAMES` long.
+    /// Stereo interleaved mix for music/beds/stingers, `MAX_BLOCK_FRAMES` long.
     mix: Box<[f32]>,
+    /// Stereo interleaved mix for independent SFX voices (unaffected by transport fades).
+    sfx_mix: Box<[f32]>,
+    /// Whether any SFX voice wrote to `sfx_mix` during the current block.
+    has_sfx: bool,
     /// One voice's mix, same size.
     voice_mix: Box<[f32]>,
     /// Per-layer scratch, same size as `mix`.
@@ -294,6 +411,8 @@ pub struct AudioEngine {
     after_fade: Option<Command>,
     /// Histories of Random elements that remember across plays.
     histories: Histories,
+    /// Remembered exit playheads per cue (for `EnterAt::ResumePosition`).
+    resume_positions: ResumePositions,
     /// Gain of the music and beds for ducking: where it is now, where it is heading, how far
     /// it moves per frame going down and coming up, how far down it goes, and whether ducking
     /// is currently held on.
@@ -305,8 +424,14 @@ pub struct AudioEngine {
     ducked: bool,
     /// The ducking gain for each frame of the current block.
     duck_frames: Box<[f32]>,
-    /// Whether the music and beds are ducked this block.
+    /// Whether ducking is active during this block.
     ducking_block: bool,
+    /// Fixed-capacity mixer bus states (slot 0 = Music by default, slot 1 = SFX by default).
+    buses: [BusState; MAX_BUSES],
+    /// Pre-allocated per-block smoothed gain ramps for each bus (`MAX_BUSES * MAX_BLOCK_FRAMES`).
+    bus_frames: Box<[f32]>,
+    /// Whether each bus is smoothing its gain across frames during the current block.
+    bus_smoothing: [bool; MAX_BUSES],
 }
 
 impl AudioEngine {
@@ -325,11 +450,15 @@ impl AudioEngine {
             stinger: None,
             recent_stingers: [None; RECENT_STINGERS],
             recent_next: 0,
+            recent_sfx: [None; RECENT_SFX],
+            recent_sfx_next: 0,
             clock: 0,
             preview: None,
             sample_rate,
             output_channels: output_channels.max(1),
             mix: vec![0.0; MAX_BLOCK_FRAMES * 2].into(),
+            sfx_mix: vec![0.0; MAX_BLOCK_FRAMES * 2].into(),
+            has_sfx: false,
             voice_mix: vec![0.0; MAX_BLOCK_FRAMES * 2].into(),
             bus: vec![0.0; MAX_BLOCK_FRAMES * 2].into(),
             master_target: 1.0,
@@ -341,6 +470,7 @@ impl AudioEngine {
                 entries: [None; HISTORIES],
                 next: 0,
             },
+            resume_positions: ResumePositions::new(),
             duck_gain: 1.0,
             duck_target: 1.0,
             duck_down_step: 1.0,
@@ -349,6 +479,9 @@ impl AudioEngine {
             ducked: false,
             duck_frames: vec![1.0; MAX_BLOCK_FRAMES].into(),
             ducking_block: false,
+            buses: std::array::from_fn(|i| BusState::unity(i != 1)),
+            bus_frames: vec![1.0; MAX_BUSES * MAX_BLOCK_FRAMES].into(),
+            bus_smoothing: [false; MAX_BUSES],
         }
     }
 
@@ -498,6 +631,15 @@ impl AudioEngine {
         self.voices.iter().position(Option::is_none)
     }
 
+    /// Free voice slot within the dedicated SFX pool (`MUSIC_VOICE_SLOTS..MAX_VOICES`),
+    /// leaving slots `0..MUSIC_VOICE_SLOTS` strictly reserved for music/beds/pickups/tails.
+    fn free_sfx_slot(&self) -> Option<usize> {
+        self.voices[MUSIC_VOICE_SLOTS..]
+            .iter()
+            .position(Option::is_none)
+            .map(|i| i + MUSIC_VOICE_SLOTS)
+    }
+
     /// Whether the music is playing.
     fn music_playing(&self) -> bool {
         self.main().is_some_and(|v| v.playing)
@@ -544,10 +686,16 @@ impl AudioEngine {
                 voice,
                 graph,
                 position,
+                resume,
                 fade_in,
                 curve,
             } => {
-                self.start_voice(voice, graph, position, fade_in, curve);
+                let pos = if resume {
+                    self.resume_positions.get(graph.key).unwrap_or(0)
+                } else {
+                    position
+                };
+                self.start_voice(voice, graph, pos, fade_in, curve);
                 false
             }
             Command::StopVoice { voice, fade, curve } => {
@@ -556,6 +704,32 @@ impl AudioEngine {
             }
             Command::PlayStinger(plan) => {
                 self.queue_stinger(plan);
+                false
+            }
+            Command::PlaySfx {
+                voice,
+                graph,
+                bus,
+                pitch_ratio,
+                gain_scale,
+                pan_offset,
+                looping,
+                max_instances,
+                steal,
+                cooldown_frames,
+            } => {
+                self.start_sfx(
+                    voice,
+                    graph,
+                    bus,
+                    pitch_ratio,
+                    gain_scale,
+                    pan_offset,
+                    looping,
+                    max_instances,
+                    steal,
+                    cooldown_frames,
+                );
                 false
             }
             Command::ClearGraph => {
@@ -572,6 +746,10 @@ impl AudioEngine {
             }
             Command::Stop => {
                 self.stop();
+                true
+            }
+            Command::StopAll => {
+                self.stop_all();
                 true
             }
             Command::Seek(position) => {
@@ -610,6 +788,28 @@ impl AudioEngine {
             Command::Duck(on) => {
                 self.ducked = on;
                 self.duck_target = if on { self.duck_depth } else { 1.0 };
+                false
+            }
+            Command::SetBus {
+                slot,
+                gain,
+                ducks,
+                immediate,
+            } => {
+                let idx = (slot as usize).min(MAX_BUSES - 1);
+                let target = if gain.is_finite() { gain.max(0.0) } else { 0.0 };
+                self.buses[idx].target = target;
+                self.buses[idx].ducks = ducks;
+                if immediate {
+                    self.buses[idx].gain = target;
+                }
+                false
+            }
+            Command::ClearResumePosition(cue) => {
+                match cue {
+                    Some(key) => self.resume_positions.clear_cue(key),
+                    None => self.resume_positions.clear_all(),
+                }
                 false
             }
             Command::NextPass => {
@@ -658,6 +858,7 @@ impl AudioEngine {
             }
         }
         let voice = self.voices[slot].as_mut().expect("main voice");
+        voice.bus = graph.bus;
         let old = std::mem::replace(&mut voice.graph, graph);
         self.retire(old);
         moved
@@ -827,15 +1028,40 @@ impl AudioEngine {
     }
 
     fn pause(&mut self) {
-        for voice in self.voices.iter_mut().flatten().filter(|v| v.playing) {
+        for voice in self
+            .voices
+            .iter_mut()
+            .flatten()
+            .filter(|v| v.playing && v.role != Role::Sfx)
+        {
             voice.playing = false;
             voice.paused = voice.id != Some(MAIN_VOICE);
         }
     }
 
-    /// Pause and rewind the music to the start; every other voice ends.
+    /// Pause and rewind the music to the start; beds and stingers end, while independent SFX
+    /// keep playing.
     fn stop(&mut self) {
         self.refuse_stinger();
+        self.resume_positions.clear_all();
+        for slot in 0..MAX_VOICES {
+            let Some(voice) = &self.voices[slot] else {
+                continue;
+            };
+            if voice.id == Some(MAIN_VOICE) {
+                self.rewind_music(slot);
+            } else if voice.role != Role::Sfx {
+                self.end_voice(slot);
+            }
+        }
+    }
+
+    /// Stop every voice including SFX and reset cooldown history (session replacement).
+    fn stop_all(&mut self) {
+        self.refuse_stinger();
+        self.resume_positions.clear_all();
+        self.recent_stingers = [None; RECENT_STINGERS];
+        self.recent_sfx = [None; RECENT_SFX];
         for slot in 0..MAX_VOICES {
             let Some(voice) = &self.voices[slot] else {
                 continue;
@@ -950,12 +1176,21 @@ impl AudioEngine {
             return false;
         };
         let old = self.slot_of(id);
-        let left_at = old
+        let old_cue = old
             .and_then(|i| self.voices[i].as_ref())
-            .map_or(0, |v| v.playhead);
+            .map(|v| (v.graph.key, v.playhead));
+        let left_at = old_cue.map_or(0, |(_, pos)| pos);
+        if let Some((old_key, old_pos)) = old_cue
+            && old_key != graph.key
+        {
+            self.resume_positions.save(old_key, old_pos);
+        }
         let position = match plan.entry {
             crate::voice::EntryPlan::Position(p) => p,
             crate::voice::EntryPlan::SamePosition => left_at,
+            crate::voice::EntryPlan::ResumePosition => {
+                self.resume_positions.get(graph.key).unwrap_or(0)
+            }
         };
         if let Some(slot) = old {
             self.cancel_pending(slot);
@@ -1056,6 +1291,141 @@ impl AudioEngine {
         let _ = self.garbage.try_push(Garbage::Stinger(plan));
     }
 
+    /// Trigger an independent SFX voice, enforcing per-cue cooldown, per-cue `max_instances`,
+    /// voice stealing (`Oldest` / `Quietest` / `Reject`), and dedicated SFX pool bounds.
+    #[allow(clippy::too_many_arguments)]
+    fn start_sfx(
+        &mut self,
+        id: VoiceId,
+        graph: Box<CueGraph>,
+        bus: u8,
+        pitch_ratio: f64,
+        gain_scale: f32,
+        pan_offset: f32,
+        looping: Option<bool>,
+        max_instances: u8,
+        steal: crate::VoiceSteal,
+        cooldown_frames: u64,
+    ) {
+        let key = graph.key;
+        let now = self.clock;
+        if cooldown_frames > 0
+            && self
+                .recent_sfx
+                .iter()
+                .flatten()
+                .any(|&(cue, frame)| cue == key && now.saturating_sub(frame) < cooldown_frames)
+        {
+            self.retire(graph);
+            report(&mut self.events, EngineEvent::VoiceEnded { voice: id });
+            return;
+        }
+
+        // Enforce per-cue max_instances first.
+        let mut slot_to_use: Option<usize> = None;
+        if max_instances > 0 {
+            let count = self.voices[MUSIC_VOICE_SLOTS..]
+                .iter()
+                .flatten()
+                .filter(|v| v.role == Role::Sfx && v.graph.key == key)
+                .count();
+            if count >= max_instances as usize {
+                let Some(victim) = self.pick_sfx_victim(Some(key), steal) else {
+                    self.retire(graph);
+                    report(&mut self.events, EngineEvent::VoiceEnded { voice: id });
+                    return;
+                };
+                self.end_voice(victim);
+                slot_to_use = Some(victim);
+            }
+        }
+
+        // Allocate within the dedicated SFX pool (or steal an SFX slot if full).
+        let slot = match slot_to_use.or_else(|| self.free_sfx_slot()) {
+            Some(slot) => slot,
+            None => match self.pick_sfx_victim(None, steal) {
+                Some(victim) => {
+                    self.end_voice(victim);
+                    victim
+                }
+                None => {
+                    self.retire(graph);
+                    report(&mut self.events, EngineEvent::VoiceEnded { voice: id });
+                    return;
+                }
+            },
+        };
+
+        let mut voice = Voice::new(Some(id), Role::Sfx, graph, 0, 0, CrossfadeCurve::Linear);
+        voice.bus = bus.min((MAX_BUSES - 1) as u8);
+        voice.pitch_ratio = pitch_ratio;
+        voice.gain_scale = gain_scale;
+        voice.pan_offset = pan_offset;
+        voice.looping_override = looping;
+        voice.started_at = now;
+        self.copy_params(&mut voice);
+        self.install(slot, voice);
+
+        // Update cooldown table (in-place if cue already tracked, else ring-buffer).
+        if let Some(entry) = self
+            .recent_sfx
+            .iter_mut()
+            .find(|e| e.is_some_and(|(cue, _)| cue == key))
+        {
+            *entry = Some((key, now));
+        } else {
+            self.recent_sfx[self.recent_sfx_next] = Some((key, now));
+            self.recent_sfx_next = (self.recent_sfx_next + 1) % RECENT_SFX;
+        }
+
+        report(
+            &mut self.events,
+            EngineEvent::VoiceStarted {
+                voice: id,
+                cue: key,
+            },
+        );
+    }
+
+    /// Pick an SFX slot in `MUSIC_VOICE_SLOTS..MAX_VOICES` to steal according to `steal`,
+    /// optionally restricted to instances of `only_cue`.
+    fn pick_sfx_victim(
+        &self,
+        only_cue: Option<(BankId, CueId)>,
+        steal: crate::VoiceSteal,
+    ) -> Option<usize> {
+        if steal == crate::VoiceSteal::Reject {
+            return None;
+        }
+        let candidates = self.voices[MUSIC_VOICE_SLOTS..]
+            .iter()
+            .enumerate()
+            .filter_map(|(offset, v)| {
+                let voice = v.as_ref()?;
+                if voice.role != Role::Sfx {
+                    return None;
+                }
+                if only_cue.is_some_and(|k| voice.graph.key != k) {
+                    return None;
+                }
+                Some((offset + MUSIC_VOICE_SLOTS, voice))
+            });
+        match steal {
+            crate::VoiceSteal::Reject => None,
+            crate::VoiceSteal::Oldest => candidates
+                .min_by_key(|&(_, v)| (v.started_at, v.id.unwrap_or(u32::MAX)))
+                .map(|(slot, _)| slot),
+            crate::VoiceSteal::Quietest => candidates
+                .min_by(|&(_, a), &(_, b)| {
+                    let la = a.gain_scale * self.buses[a.bus as usize].gain;
+                    let lb = b.gain_scale * self.buses[b.bus as usize].gain;
+                    la.total_cmp(&lb)
+                        .then_with(|| a.started_at.cmp(&b.started_at))
+                })
+                .map(|(slot, _)| slot),
+        }
+    }
+
     /// Give a new voice the parameters' values as the music reads them now.
     fn copy_params(&self, voice: &mut Voice) {
         if let Some(music) = self.main() {
@@ -1149,8 +1519,17 @@ impl AudioEngine {
     /// then any preview on top. Returns whether the playhead moved.
     fn render(&mut self, frames: usize) -> bool {
         self.mix[..frames * 2].fill(0.0);
+        self.has_sfx = false;
         let mut moved = self.render_voices(frames);
         self.apply_fade(frames);
+        if self.has_sfx {
+            for (dst, &src) in self.mix[..frames * 2]
+                .iter_mut()
+                .zip(&self.sfx_mix[..frames * 2])
+            {
+                *dst += src;
+            }
+        }
         self.render_preview(frames);
         self.apply_master(frames);
         self.clock += frames as u64;
@@ -1159,9 +1538,14 @@ impl AudioEngine {
         {
             // Faded out: carry out what was waiting, then whatever queued up behind it.
             moved |= self.execute(command);
-            // Nothing left sounding to bring back up: ready at full for what starts next
-            // (music played from the top keeps its attack).
-            if !self.voices.iter().flatten().any(|v| v.playing) {
+            // Nothing left sounding on the transport to bring back up: ready at full for what
+            // starts next (music played from the top keeps its attack).
+            if !self
+                .voices
+                .iter()
+                .flatten()
+                .any(|v| v.playing && v.role != Role::Sfx)
+            {
                 self.fade_gain = 1.0;
             }
             moved |= self.handle_commands();
@@ -1187,10 +1571,36 @@ impl AudioEngine {
         self.duck_gain = gain;
     }
 
+    /// Advance per-bus gain smoothing once for the block.
+    fn plan_buses(&mut self, frames: usize) {
+        let alpha = gain_smoothing(self.sample_rate);
+        for b in 0..MAX_BUSES {
+            let state = &mut self.buses[b];
+            if (state.gain - state.target).abs() < 1e-6 {
+                state.gain = state.target;
+                self.bus_smoothing[b] = false;
+                continue;
+            }
+            self.bus_smoothing[b] = true;
+            let mut gain = state.gain;
+            let target = state.target;
+            let ramp = &mut self.bus_frames[b * MAX_BLOCK_FRAMES..b * MAX_BLOCK_FRAMES + frames];
+            for slot in ramp.iter_mut() {
+                gain += (target - gain) * alpha;
+                *slot = gain;
+            }
+            if (gain - target).abs() < 1e-6 {
+                gain = target;
+            }
+            state.gain = gain;
+        }
+    }
+
     /// Render every playing voice into the mix. Returns whether the music played.
     fn render_voices(&mut self, frames: usize) -> bool {
         let music_played = self.music_playing();
         self.plan_ducking(frames);
+        self.plan_buses(frames);
         // Parameters move once a block, before anything reads them.
         for slot in 0..MAX_VOICES {
             if let Some(voice) = self.voices[slot].as_mut().filter(|v| v.playing) {
@@ -1203,6 +1613,7 @@ impl AudioEngine {
                     is_main,
                     free_slot: None,
                     stinger_points: None,
+                    resume_position: 0,
                 };
                 voice.glide(frames, &mut ctx);
             }
@@ -1250,10 +1661,9 @@ impl AudioEngine {
     /// stops it partway.
     fn render_voice(&mut self, slot: usize, frames: usize, rendered: &mut [bool; MAX_VOICES]) {
         self.voice_mix[..frames * 2].fill(0.0);
-        // Stingers stand out over the ducked music.
-        let ducks = self.voices[slot]
+        let (bus, is_sfx) = self.voices[slot]
             .as_ref()
-            .is_some_and(|v| v.role != Role::Stinger);
+            .map_or((0, false), |v| (v.bus, v.role == Role::Sfx));
         let mut from = 0;
         // An entering voice plays its pickup up to the exit point, then takes over.
         let mut end = self.voices[slot]
@@ -1262,6 +1672,12 @@ impl AudioEngine {
             .map_or(frames, |(_, at)| at.min(frames));
         loop {
             let free_slot = self.free_slot();
+            let resume_position = self.voices[slot]
+                .as_ref()
+                .and_then(|v| v.pending.as_ref())
+                .and_then(|p| p.graph.as_ref())
+                .and_then(|g| self.resume_positions.get(g.key))
+                .unwrap_or(0);
             let stinger = self.stinger.take();
             let Some(voice) = self.voices[slot].as_mut() else {
                 self.stinger = stinger;
@@ -1277,6 +1693,7 @@ impl AudioEngine {
                 is_main,
                 free_slot,
                 stinger_points: points,
+                resume_position,
             };
             let step = voice.render(&mut ctx, &mut self.voice_mix[..frames * 2], from, end);
             self.stinger = stinger;
@@ -1335,7 +1752,7 @@ impl AudioEngine {
                     }
                     from = at;
                     if self.voices[slot].as_ref().is_some_and(|v| v.finished()) {
-                        self.mix_voice(frames, ducks);
+                        self.mix_voice(frames, bus, is_sfx);
                         self.remove_voice(slot);
                         return;
                     }
@@ -1350,28 +1767,77 @@ impl AudioEngine {
                     from = at;
                 }
                 Step::Ended => {
-                    self.mix_voice(frames, ducks);
+                    self.mix_voice(frames, bus, is_sfx);
                     self.end_voice(slot);
                     return;
                 }
             }
         }
-        self.mix_voice(frames, ducks);
+        self.mix_voice(frames, bus, is_sfx);
     }
 
-    /// Add the voice just rendered to the mix, ducked if it `ducks` and ducking is on.
-    fn mix_voice(&mut self, frames: usize, ducks: bool) {
-        let mix = self.mix[..frames * 2].as_chunks_mut::<2>().0;
-        let voice = self.voice_mix[..frames * 2].as_chunks::<2>().0;
-        if ducks && self.ducking_block {
-            for ((out, v), g) in mix.iter_mut().zip(voice).zip(&self.duck_frames[..frames]) {
-                out[0] += v[0] * g;
-                out[1] += v[1] * g;
+    /// Add the voice just rendered to the mix (or `sfx_mix` for SFX voices), applying its bus
+    /// gain (and ducking if its bus has `ducks` enabled and ducking is active).
+    fn mix_voice(&mut self, frames: usize, bus_slot: u8, is_sfx: bool) {
+        let idx = (bus_slot as usize).min(MAX_BUSES - 1);
+        let bus = self.buses[idx];
+        let smoothing = self.bus_smoothing[idx];
+        if !smoothing && bus.gain == 0.0 {
+            return;
+        }
+        let target_buf = if is_sfx {
+            if !self.has_sfx {
+                self.sfx_mix[..frames * 2].fill(0.0);
+                self.has_sfx = true;
             }
+            &mut self.sfx_mix[..frames * 2]
         } else {
-            for (out, v) in mix.iter_mut().zip(voice) {
-                out[0] += v[0];
-                out[1] += v[1];
+            &mut self.mix[..frames * 2]
+        };
+        let apply_duck = bus.ducks && self.ducking_block;
+        let mix = target_buf.as_chunks_mut::<2>().0;
+        let voice = self.voice_mix[..frames * 2].as_chunks::<2>().0;
+        let ramp = &self.bus_frames[idx * MAX_BLOCK_FRAMES..idx * MAX_BLOCK_FRAMES + frames];
+        match (smoothing, apply_duck) {
+            (true, true) => {
+                for (((out, v), &bg), &dg) in mix
+                    .iter_mut()
+                    .zip(voice)
+                    .zip(ramp)
+                    .zip(&self.duck_frames[..frames])
+                {
+                    let g = bg * dg;
+                    out[0] += v[0] * g;
+                    out[1] += v[1] * g;
+                }
+            }
+            (true, false) => {
+                for ((out, v), &bg) in mix.iter_mut().zip(voice).zip(ramp) {
+                    out[0] += v[0] * bg;
+                    out[1] += v[1] * bg;
+                }
+            }
+            (false, true) => {
+                let bg = bus.gain;
+                for ((out, v), &dg) in mix.iter_mut().zip(voice).zip(&self.duck_frames[..frames]) {
+                    let g = bg * dg;
+                    out[0] += v[0] * g;
+                    out[1] += v[1] * g;
+                }
+            }
+            (false, false) => {
+                let bg = bus.gain;
+                if (bg - 1.0).abs() < 1e-6 {
+                    for (out, v) in mix.iter_mut().zip(voice) {
+                        out[0] += v[0];
+                        out[1] += v[1];
+                    }
+                } else {
+                    for (out, v) in mix.iter_mut().zip(voice) {
+                        out[0] += v[0] * bg;
+                        out[1] += v[1] * bg;
+                    }
+                }
             }
         }
     }
@@ -1389,7 +1855,10 @@ impl AudioEngine {
         at: usize,
         rendered: &[bool; MAX_VOICES],
     ) -> Option<usize> {
-        let id = self.voices[slot].as_ref().and_then(|v| v.id)?;
+        let (id, leaving_key, leaving_pos) = self.voices[slot]
+            .as_ref()
+            .and_then(|v| Some((v.id?, v.graph.key, v.playhead)))?;
+        self.resume_positions.save(leaving_key, leaving_pos);
         let (target, installed) = match (entering, voice) {
             (Some(entering), _) => {
                 if let Some(v) = self.voices[slot].as_mut() {

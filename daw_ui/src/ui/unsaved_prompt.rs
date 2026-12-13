@@ -6,10 +6,10 @@
 //! document closing itself while the standalone host translates them to viewport commands.
 
 use crate::AudioEngineHandle;
-use daw_core::dialogs::FileDialogs;
-use daw_core::handlers::project;
-use daw_core::state::DawState;
-use daw_core::state::GuardedAction;
+use opentone_core::dialogs::FileDialogs;
+use opentone_core::handlers::project;
+use opentone_core::state::DawState;
+use opentone_core::state::GuardedAction;
 
 /// What the question says `action` is about to do.
 fn before(action: &GuardedAction) -> &'static str {
@@ -95,7 +95,7 @@ pub fn show(
     state.unsaved_prompt = None;
     match answer {
         Answer::Save => {
-            daw_core::handlers::project::save_project(state, engine, dialogs, false);
+            opentone_core::handlers::project::save_project(state, engine, dialogs, false);
             // A cancelled file dialog or a failed write leaves the edits unsaved: stop here
             // (a failure is reported in the status bar).
             if !project::is_modified(state, engine) {
@@ -123,16 +123,16 @@ fn perform(
 ) -> bool {
     match action {
         GuardedAction::NewProject => {
-            daw_core::handlers::project::new_project(state, engine);
+            opentone_core::handlers::project::new_project(state, engine);
             false
         }
         GuardedAction::LoadProject => {
-            daw_core::handlers::project::pick_and_load_project(state, engine, dialogs);
+            opentone_core::handlers::project::pick_and_load_project(state, engine, dialogs);
             false
         }
         GuardedAction::LoadPath(path) => {
             if let Err(e) =
-                daw_core::handlers::project::start_project_load(state, engine, path, false)
+                opentone_core::handlers::project::start_project_load(state, engine, path, false)
             {
                 state.status_message = Some(format!("Load failed: {e}"));
             }

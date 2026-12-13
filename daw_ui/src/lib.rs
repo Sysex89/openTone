@@ -1,14 +1,14 @@
-//! The editor's embeddable `egui` panels, drawn over [`daw_core`]'s state. `ui/` only draws
-//! and reports what the user changed; the edits are made by `daw_core::handlers`, and file
-//! dialogs are asked of the host through `daw_core::dialogs::FileDialogs`.
+//! The editor's embeddable `egui` panels, drawn over [`opentone_core`]'s state. `ui/` only draws
+//! and reports what the user changed; the edits are made by `opentone_core::handlers`, and file
+//! dialogs are asked of the host through `opentone_core::dialogs::FileDialogs`.
 //!
 //! Nothing here depends on `eframe`, `rfd`, or OS windowing: any host with an `egui` context
 //! (the standalone desktop app in `daw_app`, or a game's own editor) can embed the individual
 //! panes (`*_contents`) or the full standalone layout ([`app::draw_ui`]).
 
-pub use daw_core::dialogs::{FileDialogs, FileRequest, NoDialogs};
 pub use embed::{AudioEditor, EmbedConfig};
-pub use runtime::{AudioEngineHandle, ElementType, EngineMessage, LayerInfo};
+pub use opentone_core::dialogs::{FileDialogs, FileRequest, NoDialogs};
+pub use opentone_runtime::{AudioEngineHandle, ElementType, EngineMessage, LayerInfo};
 
 // Frame driver, standalone panel layout, and embedder facade
 pub mod app;

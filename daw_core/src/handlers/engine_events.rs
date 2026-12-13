@@ -4,7 +4,7 @@ use crate::{
     AudioEngineHandle,
     state::{DawState, PendingDrop, PendingDropStage},
 };
-use runtime::{ElementType, EngineMessage, UIEvent};
+use opentone_runtime::{ElementType, EngineMessage, UIEvent};
 
 /// Handle events from the audio engine
 pub fn handle_engine_events(state: &mut DawState, engine_handle: &mut AudioEngineHandle) {
@@ -34,7 +34,7 @@ pub fn handle_engine_events(state: &mut DawState, engine_handle: &mut AudioEngin
                 state.status_message = Some(format!("Could not load {path}: {error}"));
             }
             UIEvent::CueChanged {
-                voice: runtime::MAIN_VOICE,
+                voice: opentone_runtime::MAIN_VOICE,
                 bank_id,
                 cue_id,
                 position,
@@ -180,7 +180,10 @@ fn select_new_mark(state: &mut DawState) {
 fn stay_in_bank(
     state: &mut DawState,
     engine: &mut AudioEngineHandle,
-    shown: (Option<runtime::BankId>, Option<runtime::CueId>),
+    shown: (
+        Option<opentone_runtime::BankId>,
+        Option<opentone_runtime::CueId>,
+    ),
 ) {
     let (Some(bank_id), Some(cue_id)) = shown else {
         return;

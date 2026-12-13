@@ -3,12 +3,12 @@
 //! marker's line drawn down through the lanes.
 
 use crate::ui::geometry::ToCore;
-use runtime::{AudioEngineHandle, Jump, JumpTo, TempoMarker};
+use opentone_runtime::{AudioEngineHandle, Jump, JumpTo, TempoMarker};
 
 use crate::ui::context_menu::ContextMenu;
-use daw_core::handlers::mark_drag::{self, JumpPart, MarkDrag};
-use daw_core::state::{DawState, MenuTarget};
-use daw_core::utils::coordinates::pixels_to_samples;
+use opentone_core::handlers::mark_drag::{self, JumpPart, MarkDrag};
+use opentone_core::state::{DawState, MenuTarget};
+use opentone_core::utils::coordinates::pixels_to_samples;
 
 /// Height of the strip at the top of the ruler: markers above, jump regions below.
 pub const STRIP_HEIGHT: f32 = 20.0;
@@ -120,7 +120,7 @@ fn jump_region(
     ui: &egui::Ui,
     strip: &Strip,
     jump: &Jump,
-    markers: &[runtime::Marker],
+    markers: &[opentone_runtime::Marker],
 ) -> Option<(egui::Pos2, MenuTarget)> {
     let (left, right) = (strip.x_of(jump.start), strip.x_of(jump.end));
     let rect = egui::Rect::from_min_max(
@@ -203,7 +203,7 @@ fn marker_flag(
     state: &mut DawState,
     ui: &egui::Ui,
     strip: &Strip,
-    marker: &runtime::Marker,
+    marker: &opentone_runtime::Marker,
 ) -> Option<(egui::Pos2, MenuTarget)> {
     let x = strip.x_of(marker.position);
     // Its label reaches about 100 px right of it.
@@ -338,14 +338,14 @@ pub fn jump_summary(jump: &Jump) -> String {
 }
 
 /// A comparison as it reads.
-pub fn op_text(op: runtime::CmpOp) -> &'static str {
+pub fn op_text(op: opentone_runtime::CmpOp) -> &'static str {
     match op {
-        runtime::CmpOp::Lt => "<",
-        runtime::CmpOp::Le => "<=",
-        runtime::CmpOp::Eq => "=",
-        runtime::CmpOp::Ge => ">=",
-        runtime::CmpOp::Gt => ">",
-        runtime::CmpOp::Ne => "!=",
+        opentone_runtime::CmpOp::Lt => "<",
+        opentone_runtime::CmpOp::Le => "<=",
+        opentone_runtime::CmpOp::Eq => "=",
+        opentone_runtime::CmpOp::Ge => ">=",
+        opentone_runtime::CmpOp::Gt => ">",
+        opentone_runtime::CmpOp::Ne => "!=",
     }
 }
 

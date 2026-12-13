@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use file_format::live::LiveSnapshot;
+use opentone_format::live::LiveSnapshot;
 
 /// Port the editor offers to connect to, unless told otherwise.
 pub const DEFAULT_PORT: u16 = 7400;
@@ -213,7 +213,7 @@ mod tests {
         let (mut game, _) = listener.accept().unwrap();
         let mut line = serde_json::to_vec(&LiveSnapshot {
             sample_rate: 48_000,
-            voices: vec![file_format::live::LiveVoice {
+            voices: vec![opentone_format::live::LiveVoice {
                 voice: 0,
                 bank: "B".into(),
                 cue: "C".into(),

@@ -7,7 +7,7 @@ use crate::{
         track_headers::TrackHeaders,
     },
 };
-use daw_core::{
+use opentone_core::{
     handlers::{
         clip_edit,
         commands::{self, LoopEnd},
@@ -120,7 +120,7 @@ impl Timeline {
             .zip(state.current_cue())
             .map(|(bank, cue)| (bank.name.clone(), cue.name.clone()))
             .and_then(|(bank, cue)| {
-                daw_core::live_client::game_on_cue(state, &bank, &cue, state.sample_rate)
+                opentone_core::live_client::game_on_cue(state, &bank, &cue, state.sample_rate)
             });
 
         // A press on a loop end grabs it before the ruler (or anything else) takes the
@@ -401,7 +401,7 @@ impl Timeline {
     fn draw_tracks(
         state: &mut DawState,
         ui: &mut egui::Ui,
-        layers: &[runtime::LayerInfo],
+        layers: &[opentone_runtime::LayerInfo],
         timeline_rect: egui::Rect,
     ) {
         for (track_idx, track_data) in layers.iter().enumerate() {
@@ -447,7 +447,7 @@ impl Timeline {
     fn draw_elements_for_track(
         state: &mut DawState,
         ui: &mut egui::Ui,
-        track: &runtime::LayerInfo,
+        track: &opentone_runtime::LayerInfo,
         track_top: f32,
         timeline_rect: egui::Rect,
     ) {
@@ -473,7 +473,7 @@ impl Timeline {
     fn element_input(
         state: &mut DawState,
         ui: &mut egui::Ui,
-        element: &runtime::ElementInfo,
+        element: &opentone_runtime::ElementInfo,
         element_rect: egui::Rect,
         timeline_rect: egui::Rect,
     ) {
@@ -528,7 +528,7 @@ impl Timeline {
     fn paint_element(
         state: &DawState,
         ui: &egui::Ui,
-        element: &runtime::ElementInfo,
+        element: &opentone_runtime::ElementInfo,
         element_rect: egui::Rect,
     ) {
         let theme = crate::ui::theme::for_ui(ui);
@@ -605,7 +605,7 @@ impl Timeline {
     fn draw_clips_for_element(
         state: &mut DawState,
         ui: &mut egui::Ui,
-        element: &runtime::ElementInfo,
+        element: &opentone_runtime::ElementInfo,
         track_top: f32,
         timeline_rect: egui::Rect,
     ) {
@@ -645,7 +645,7 @@ impl Timeline {
     fn draw_lane_dividers(
         state: &DawState,
         ui: &egui::Ui,
-        element: &runtime::ElementInfo,
+        element: &opentone_runtime::ElementInfo,
         track_top: f32,
         timeline_rect: egui::Rect,
         lanes: &ClipLanes,
@@ -677,8 +677,8 @@ impl Timeline {
     fn clip_input(
         state: &mut DawState,
         ui: &mut egui::Ui,
-        element: &runtime::ElementInfo,
-        clip: &runtime::ClipInfo,
+        element: &opentone_runtime::ElementInfo,
+        clip: &opentone_runtime::ClipInfo,
         place: &ClipPlace,
     ) -> egui::Response {
         let clip_rect = place.rect;
@@ -755,9 +755,9 @@ impl Timeline {
     fn paint_clip(
         state: &DawState,
         ui: &egui::Ui,
-        element: &runtime::ElementInfo,
+        element: &opentone_runtime::ElementInfo,
         index: usize,
-        clip: &runtime::ClipInfo,
+        clip: &opentone_runtime::ClipInfo,
         place: &ClipPlace,
         response: &egui::Response,
     ) {
@@ -855,7 +855,7 @@ impl Timeline {
     /// with `handles`, the handles that set them.
     fn draw_fades(
         ui: &egui::Ui,
-        clip: &runtime::ClipInfo,
+        clip: &opentone_runtime::ClipInfo,
         rect: egui::Rect,
         samples_per_pixel: f32,
         handles: bool,
@@ -901,7 +901,7 @@ impl Timeline {
     fn draw_waveform(
         state: &DawState,
         ui: &egui::Ui,
-        clip: &runtime::ClipInfo,
+        clip: &opentone_runtime::ClipInfo,
         clip_rect: egui::Rect,
         timeline_rect: egui::Rect,
     ) {
@@ -1122,13 +1122,13 @@ impl Timeline {
                 ui.input(|i| (i.pointer.press_origin(), i.pointer.interact_pos()))
         {
             let db = drag.start_db - (now.y - origin.y) * GAIN_DB_PER_PIXEL;
-            let db = db.clamp(MIN_CLIP_GAIN_DB, runtime::handle::MAX_CLIP_GAIN_DB);
+            let db = db.clamp(MIN_CLIP_GAIN_DB, opentone_runtime::handle::MAX_CLIP_GAIN_DB);
             drag.db = (db * 10.0).round() / 10.0;
         }
     }
 
     /// Calculate lane assignments for overlapping clips
-    fn calculate_clip_lanes(element: &runtime::ElementInfo) -> HashMap<u64, usize> {
+    fn calculate_clip_lanes(element: &opentone_runtime::ElementInfo) -> HashMap<u64, usize> {
         let mut lanes = HashMap::new();
         let mut lane_ends: Vec<u64> = Vec::new(); // Track when each lane becomes available
 
@@ -1406,7 +1406,7 @@ struct ClipLanes {
 }
 
 impl ClipLanes {
-    fn of(state: &DawState, element: &runtime::ElementInfo) -> Self {
+    fn of(state: &DawState, element: &opentone_runtime::ElementInfo) -> Self {
         let of_clip = Timeline::calculate_clip_lanes(element);
         let count = of_clip.values().max().copied().unwrap_or(0) + 1;
         let height = state.config.track_height / count as f32;

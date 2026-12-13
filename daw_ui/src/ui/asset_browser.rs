@@ -1,12 +1,12 @@
 use crate::ui::colors::color_from_string;
 use crate::ui::geometry::ToCore;
 use crate::ui::icons::Icon;
-use daw_core::dialogs::FileDialogs;
-use daw_core::handlers::assets::{
-    AssetUsage, asset_usage, file_name, import_paths, pick_and_import, remove_assets,
+use opentone_core::dialogs::FileDialogs;
+use opentone_core::handlers::assets::{
+    AssetUsage, asset_usage, file_name, pick_and_import, remove_assets,
 };
-use daw_core::handlers::selection::SelectionHandler;
-use daw_core::state::DawState;
+use opentone_core::handlers::selection::SelectionHandler;
+use opentone_core::state::DawState;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -16,7 +16,7 @@ impl AssetBrowser {
     /// Draw the Assets pane inside a left-side [`egui::Panel`].
     pub fn show(
         state: &mut DawState,
-        engine: &mut runtime::AudioEngineHandle,
+        engine: &mut opentone_runtime::AudioEngineHandle,
         dialogs: &dyn FileDialogs,
         ui: &mut egui::Ui,
     ) {
@@ -27,7 +27,7 @@ impl AssetBrowser {
     /// default drag-and-drop hint with a host-supplied `(label, hover_text)` note.
     pub fn show_with_hint(
         state: &mut DawState,
-        engine: &mut runtime::AudioEngineHandle,
+        engine: &mut opentone_runtime::AudioEngineHandle,
         dialogs: &dyn FileDialogs,
         drop_hint: Option<(&str, &str)>,
         ui: &mut egui::Ui,
@@ -40,7 +40,7 @@ impl AssetBrowser {
     /// Draw the Assets pane into any host `Ui` (such as a dock tab or side panel).
     pub fn show_contents(
         state: &mut DawState,
-        engine: &mut runtime::AudioEngineHandle,
+        engine: &mut opentone_runtime::AudioEngineHandle,
         dialogs: &dyn FileDialogs,
         drop_hint: Option<(&str, &str)>,
         ui: &mut egui::Ui,
@@ -52,21 +52,21 @@ impl AssetBrowser {
 
     fn contents(
         state: &mut DawState,
-        engine: &mut runtime::AudioEngineHandle,
+        engine: &mut opentone_runtime::AudioEngineHandle,
         dialogs: &dyn FileDialogs,
         drop_hint: Option<(&str, &str)>,
         ui: &mut egui::Ui,
     ) {
         ui.heading("Assets");
 
-        // Import File button (WAV is the only format the engine can decode)
+        // Import File button (WAV and Ogg Vorbis)
         if ui.button("Import File").clicked() {
             pick_and_import(state, dialogs);
         }
         if let Some((label, hover)) = drop_hint {
             ui.small(label).on_hover_text(hover);
         } else {
-            ui.small("…or drop WAV files or folders onto the window");
+            ui.small("…or drop WAV/OGG files or folders onto the window");
         }
 
         let usage: HashMap<String, AssetUsage> = asset_usage(engine.session())
@@ -94,7 +94,13 @@ impl AssetBrowser {
         // Asset list with drag and drop
         egui::ScrollArea::vertical().show(ui, |ui| {
             for asset_id in &state.imported_assets.clone() {
-                let label_text = file_name(asset_id).trim_end_matches(".wav");
+                let name = file_name(asset_id);
+                let label_text = name
+                    .strip_suffix(".wav")
+                    .or_else(|| name.strip_suffix(".WAV"))
+                    .or_else(|| name.strip_suffix(".ogg"))
+                    .or_else(|| name.strip_suffix(".OGG"))
+                    .unwrap_or(name);
                 let used = usage.get(asset_id).copied();
 
                 let item_id = ui.scope_id().with(asset_id);
@@ -163,23 +169,16 @@ impl AssetBrowser {
     /// (if any), and write a summary to `state.status_message`.
     pub fn import_dropped_files(
         state: &mut DawState,
-        engine: &mut runtime::AudioEngineHandle,
+        engine: &mut opentone_runtime::AudioEngineHandle,
         paths: impl IntoIterator<Item = std::path::PathBuf>,
         pointer: Option<egui::Pos2>,
     ) {
-        let report = import_paths(state, paths);
-        let mut message = report.message();
-        if let Some(pos) = pointer
-            && let Some(placed) = daw_core::handlers::drag_drop::place_dropped_files(
-                state,
-                engine,
-                pos.to_core(),
-                &report.files,
-            )
-        {
-            message = format!("{message}; {placed}");
-        }
-        state.status_message = Some(message);
+        opentone_core::host::import_dropped_files(
+            state,
+            engine,
+            paths,
+            pointer.map(ToCore::to_core),
+        );
     }
 
     /// Import files dropped onto the window from the file manager, placing them on the track
@@ -190,7 +189,7 @@ impl AssetBrowser {
     /// position on OS drops; without a native window (as in tests), egui's pointer is used.
     pub fn accept_dropped_files(
         state: &mut DawState,
-        engine: &mut runtime::AudioEngineHandle,
+        engine: &mut opentone_runtime::AudioEngineHandle,
         ctx: &egui::Context,
         system_pointer: Option<egui::Pos2>,
     ) {
@@ -232,7 +231,11 @@ impl AssetBrowser {
 
     /// A play button to hear the file (from its start, over whatever plays); a stop button
     /// while it plays.
-    fn audition_button(ui: &mut egui::Ui, engine: &mut runtime::AudioEngineHandle, asset_id: &str) {
+    fn audition_button(
+        ui: &mut egui::Ui,
+        engine: &mut opentone_runtime::AudioEngineHandle,
+        asset_id: &str,
+    ) {
         let playing = engine.previewing() == Some(asset_id);
         let (icon, name) = if playing {
             (Icon::Stop, "Stop listening")

@@ -2,7 +2,7 @@
 //! elements), as the inspector makes them. Each builds the engine message, so the panels
 //! only say what changed.
 
-use runtime::{
+use opentone_runtime::{
     AudioEngineHandle, BankId, CueId, CueRule, Effect, ElementInfo, ElementType, EngineMessage,
     Enter, Follow, Jump, Leave, ParamCondition, StingerSettings, TempoMarker, VolumeCurve,
 };
@@ -23,6 +23,16 @@ pub fn default_parameter(state: &DawState) -> String {
         .map_or("intensity".to_string(), |p| p.name.clone())
 }
 
+/// Trigger the currently selected cue as an SFX so designers can repeatedly audition random
+/// takes, pitch/gain scatter, cooldown, and polyphony limits live.
+pub fn audition_sfx(
+    state: &DawState,
+    engine: &mut AudioEngineHandle,
+) -> Option<opentone_runtime::VoiceId> {
+    let (bank_id, cue_id) = (state.current_bank_id?, state.current_cue_id?);
+    engine.play_sfx(bank_id, cue_id, opentone_runtime::PlayOptions::default())
+}
+
 /// The range a parameter is kept in; 0 to 1 for one without a definition.
 pub fn parameter_range(state: &DawState, name: &str) -> (f32, f32) {
     state
@@ -37,7 +47,7 @@ pub fn parameter_range(state: &DawState, name: &str) -> (f32, f32) {
 pub fn new_jump_condition(state: &DawState) -> ParamCondition {
     ParamCondition {
         key: default_parameter(state),
-        op: runtime::CmpOp::Lt,
+        op: opentone_runtime::CmpOp::Lt,
         value: 1.0,
     }
 }
@@ -215,6 +225,43 @@ impl<'a> CueEdits<'a> {
         );
     }
 
+    /// Update per-cue SFX playback settings (`max_instances`, stealing, cooldown, pitch/gain
+    /// scatter).
+    pub fn set_sfx(&mut self, sfx: opentone_runtime::SfxSettings) {
+        let (bank_id, cue_id) = (self.bank_id, self.cue_id);
+        self.send(
+            EngineMessage::SetCueSfx {
+                bank_id,
+                cue_id,
+                sfx,
+            },
+            false,
+        );
+    }
+
+    /// Trigger this cue once through `play_sfx` so the composer can audition random takes,
+    /// pitch/gain scatter, cooldown, and polyphony limits live.
+    pub fn audition_sfx(&mut self) -> Option<opentone_runtime::VoiceId> {
+        self.engine.play_sfx(
+            self.bank_id,
+            self.cue_id,
+            opentone_runtime::PlayOptions::default(),
+        )
+    }
+
+    /// Assign this cue to mixer bus `bus` (by name).
+    pub fn set_bus(&mut self, bus: String) {
+        let (bank_id, cue_id) = (self.bank_id, self.cue_id);
+        self.send(
+            EngineMessage::SetCueBus {
+                bank_id,
+                cue_id,
+                bus,
+            },
+            false,
+        );
+    }
+
     /// Replace the cue's rule at `index`.
     pub fn set_rule(&mut self, index: usize, rule: CueRule) {
         let (bank_id, cue_id) = (self.bank_id, self.cue_id);
@@ -373,7 +420,7 @@ impl<'a> CueEdits<'a> {
         );
     }
 
-    /// Set how the element plays (its behavior settings, as `file_format::behavior` writes
+    /// Set how the element plays (its behavior settings, as `opentone_format::behavior` writes
     /// them).
     pub fn set_behavior(&mut self, element_id: u64, params: Option<Value>) {
         let (bank_id, cue_id) = (self.bank_id, self.cue_id);
@@ -443,12 +490,13 @@ mod tests {
         assert_eq!(default_parameter(&state), "intensity");
         assert_eq!(parameter_range(&state, "intensity"), (0.0, 1.0));
 
-        let mut info = runtime::SessionInfo::from(&runtime::Session::new("s".into()));
-        info.parameters.push(runtime::ParameterInfo {
+        let mut info =
+            opentone_runtime::SessionInfo::from(&opentone_runtime::Session::new("s".into()));
+        info.parameters.push(opentone_runtime::ParameterInfo {
             name: "tension".into(),
             value: 2.0,
             is_set: false,
-            definition: Some(runtime::ParameterDef::new(2.0, -1.0, 4.0)),
+            definition: Some(opentone_runtime::ParameterDef::new(2.0, -1.0, 4.0)),
             is_read: true,
             labels: Vec::new(),
         });

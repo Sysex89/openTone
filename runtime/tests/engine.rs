@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use runtime::{
+use opentone_runtime::{
     AudioData, AudioEngine, AudioEngineHandle, Clip, ElementType, EngineMessage, LoadPriority,
     ParameterDef, Session, SessionInfo, UIEvent, create_engine,
 };
@@ -25,8 +25,9 @@ impl Rig {
         let (mut handle, engine) = create_engine(SR, 2);
         let mut session = Session::new("Test".into());
         session.global_settings.fade_ms = 0;
-        let mut bank = runtime::Bank::new(0, "Default Bank".into(), LoadPriority::Essential);
-        bank.add_cue(runtime::Cue::new(0, "Default Cue".into(), SR));
+        let mut bank =
+            opentone_runtime::Bank::new(0, "Default Bank".into(), LoadPriority::Essential);
+        bank.add_cue(opentone_runtime::Cue::new(0, "Default Cue".into(), SR));
         session.add_bank(bank);
         let _ = session.load_bank(0);
         handle.replace_session(session, Some((0, 0)));
@@ -251,7 +252,7 @@ fn clip_fades_shape_its_start_and_end() {
         clip_id,
         fade_in_samples: 100,
         fade_out_samples: 200,
-        curve: runtime::CrossfadeCurve::Linear,
+        curve: opentone_runtime::CrossfadeCurve::Linear,
     });
     rig.send(EngineMessage::Play);
     let out = left(&rig.render(4 * BLOCK));
@@ -268,12 +269,15 @@ fn clip_fades_shape_its_start_and_end() {
         clip_id,
         fade_in_samples: 800,
         fade_out_samples: 800,
-        curve: runtime::CrossfadeCurve::EqualPower,
+        curve: opentone_runtime::CrossfadeCurve::EqualPower,
     });
     let info = rig.last_session().unwrap();
     let clip = &info.banks[0].cue_infos[0].layers[0].elements[0].clips[0];
     assert_eq!((clip.fade_in_samples, clip.fade_out_samples), (800, 200));
-    assert_eq!(clip.fade_curve, runtime::CrossfadeCurve::EqualPower);
+    assert_eq!(
+        clip.fade_curve,
+        opentone_runtime::CrossfadeCurve::EqualPower
+    );
 }
 
 #[test]
@@ -559,15 +563,15 @@ fn deleting_a_bank_forgets_the_rules_and_states_leading_into_it() {
         bank_id: 0,
         cue_id: 0,
         index: 0,
-        rule: runtime::CueRule {
+        rule: opentone_runtime::CueRule {
             to: (0, 1),
             leave: None,
             enter: None,
             bridge: Some((1, 0)),
         },
     });
-    let mut group = runtime::StateGroup::new("Mood");
-    group.states.push(runtime::NamedState {
+    let mut group = opentone_runtime::StateGroup::new("Mood");
+    group.states.push(opentone_runtime::NamedState {
         name: "Bridging".into(),
         cue: Some((1, 0)),
     });
@@ -680,10 +684,10 @@ fn selecting_another_cue_stops_and_rewinds() {
 fn replace_session_plays_the_new_session() {
     let mut rig = Rig::new();
     let mut session = Session::new("Loaded".into());
-    let mut bank = runtime::Bank::new(5, "Loaded Bank".into(), LoadPriority::Essential);
-    let mut cue = runtime::Cue::new(7, "Loaded Cue".into(), SR);
-    let mut layer = runtime::Layer::new(cue.next_layer_id(), "L".into());
-    let mut element = runtime::Element::new(
+    let mut bank = opentone_runtime::Bank::new(5, "Loaded Bank".into(), LoadPriority::Essential);
+    let mut cue = opentone_runtime::Cue::new(7, "Loaded Cue".into(), SR);
+    let mut layer = opentone_runtime::Layer::new(cue.next_layer_id(), "L".into());
+    let mut element = opentone_runtime::Element::new(
         cue.next_element_id(),
         0,
         ElementType::Sequential,
@@ -709,7 +713,7 @@ fn device_buffers_larger_than_the_internal_block_are_rendered_whole() {
     let mut rig = Rig::new().with_element(ElementType::Sequential, 0, SR as u64);
     rig.add_clip(0, ramp_clip(SR as usize));
     rig.send(EngineMessage::Play);
-    let out = left(&rig.render(runtime::engine::MAX_BLOCK_FRAMES * 3 + 17));
+    let out = left(&rig.render(opentone_runtime::engine::MAX_BLOCK_FRAMES * 3 + 17));
     assert!(
         out.iter()
             .enumerate()
@@ -980,7 +984,7 @@ fn a_parameter_set_just_before_the_session_is_replaced_stays_with_the_old_one() 
         bank_id: 0,
         cue_id: 0,
         layer_id: 0,
-        curve: Some(runtime::VolumeCurve::new(
+        curve: Some(opentone_runtime::VolumeCurve::new(
             "intensity",
             [(0.0, f32::NEG_INFINITY), (1.0, 0.0)],
         )),
@@ -1018,7 +1022,7 @@ fn a_layer_volume_follows_its_curve() {
     rig.add_clip(0, dc_clip(1, 4 * SR as usize, 0.5));
     rig.block(); // its own undo step
     // Silent at 0, -20 dB at 0.5, full at 1; the layer's own volume applies on top.
-    let curve = runtime::VolumeCurve::new(
+    let curve = opentone_runtime::VolumeCurve::new(
         "intensity",
         [(0.0, f32::NEG_INFINITY), (0.5, -20.0), (1.0, 0.0)],
     );
@@ -1067,7 +1071,7 @@ fn intensity_rig() -> Rig {
         bank_id: 0,
         cue_id: 0,
         layer_id: 0,
-        curve: Some(runtime::VolumeCurve::new(
+        curve: Some(opentone_runtime::VolumeCurve::new(
             "intensity",
             [(0.0, f32::NEG_INFINITY), (1.0, 0.0)],
         )),
@@ -1597,7 +1601,7 @@ fn adding_or_removing_part_of_a_thing_is_a_step_of_its_own() {
 
 #[test]
 fn the_state_set_on_a_group_stays_set_through_renames() {
-    use runtime::{NamedState, StateGroup, StateVoice};
+    use opentone_runtime::{NamedState, StateGroup, StateVoice};
     let mut rig = Rig::new();
     let group = |name: &str, states: &[&str]| StateGroup {
         name: name.into(),
@@ -1645,7 +1649,7 @@ fn the_state_set_on_a_group_stays_set_through_renames() {
 
 #[test]
 fn banks_added_together_keep_the_rules_and_links_between_them() {
-    use runtime::{Bank, Cue, CueRule, Element, Layer};
+    use opentone_runtime::{Bank, Cue, CueRule, Element, Layer};
     let mut rig = Rig::new();
     // Two banks of another session, IDs 0 and 1: a rule (through a bridge) from the first's
     // cue to the second's, and an element in each sharing link 7.
@@ -1687,7 +1691,7 @@ fn banks_added_together_keep_the_rules_and_links_between_them() {
 
 #[test]
 fn banks_added_together_with_the_same_id_are_all_kept() {
-    use runtime::{Bank, Cue, CueRule};
+    use opentone_runtime::{Bank, Cue, CueRule};
     let mut rig = Rig::new();
     // Banks from two other projects, both ID 0, each with a rule to its own cue.
     let bank = |name: &str| {
@@ -1715,7 +1719,7 @@ fn banks_added_together_with_the_same_id_are_all_kept() {
 
 #[test]
 fn names_a_game_looks_things_up_by_are_never_shared() {
-    use runtime::{NamedState, StateGroup, StateVoice};
+    use opentone_runtime::{NamedState, StateGroup, StateVoice};
     let mut rig = Rig::new();
     let bank_names = |rig: &Rig| -> Vec<String> {
         let mut banks: Vec<_> = rig.handle.session().banks.values().cloned().collect();
@@ -2063,7 +2067,7 @@ fn rig_with_file_bank(path: &str) -> Rig {
     rig
 }
 
-fn bank_info(rig: &mut Rig, bank_id: u64) -> runtime::BankInfo {
+fn bank_info(rig: &mut Rig, bank_id: u64) -> opentone_runtime::BankInfo {
     rig.last_session()
         .unwrap()
         .banks
@@ -2834,11 +2838,16 @@ fn marker(rig: &mut Rig, cue_id: u64, name: &str, position: u64) {
     });
 }
 
-fn transition(rig: &mut Rig, cue_id: u64, exit: runtime::ExitAt, entry: runtime::EnterAt) {
+fn transition(
+    rig: &mut Rig,
+    cue_id: u64,
+    exit: opentone_runtime::ExitAt,
+    entry: opentone_runtime::EnterAt,
+) {
     rig.send(EngineMessage::SetCueLeave {
         bank_id: 0,
         cue_id,
-        leave: runtime::Leave {
+        leave: opentone_runtime::Leave {
             exit,
             ..Default::default()
         },
@@ -2846,7 +2855,7 @@ fn transition(rig: &mut Rig, cue_id: u64, exit: runtime::ExitAt, entry: runtime:
     rig.send(EngineMessage::SetCueEnter {
         bank_id: 0,
         cue_id,
-        enter: runtime::Enter {
+        enter: opentone_runtime::Enter {
             entry,
             ..Default::default()
         },
@@ -2872,16 +2881,16 @@ fn a_change_of_cue_waits_for_its_marker_and_fades_to_silence_there() {
     transition(
         &mut rig,
         0,
-        runtime::ExitAt::NextMarker {
+        opentone_runtime::ExitAt::NextMarker {
             named: Some("exit".into()),
         },
-        runtime::EnterAt::Start,
+        opentone_runtime::EnterAt::Start,
     );
     transition(
         &mut rig,
         1,
-        runtime::ExitAt::Now,
-        runtime::EnterAt::Marker("in".into()),
+        opentone_runtime::ExitAt::Now,
+        opentone_runtime::EnterAt::Marker("in".into()),
     );
     rig.send(EngineMessage::Play);
     rig.block(); // frames 0 to 512
@@ -2945,8 +2954,8 @@ fn a_late_request_fades_over_the_time_left() {
     transition(
         &mut rig,
         0,
-        runtime::ExitAt::NextMarker { named: None },
-        runtime::EnterAt::Start,
+        opentone_runtime::ExitAt::NextMarker { named: None },
+        opentone_runtime::EnterAt::Start,
     );
     rig.send(EngineMessage::Play);
     rig.block();
@@ -2965,8 +2974,8 @@ fn changing_now_keeps_the_fade_and_same_position_enters_where_it_was() {
     transition(
         &mut rig,
         1,
-        runtime::ExitAt::Now,
-        runtime::EnterAt::SamePosition,
+        opentone_runtime::ExitAt::Now,
+        opentone_runtime::EnterAt::SamePosition,
     );
     rig.send(EngineMessage::Play);
     rig.block();
@@ -2986,10 +2995,10 @@ fn without_a_matching_marker_the_change_is_at_once_and_loop_end_waits_for_the_lo
     transition(
         &mut rig,
         0,
-        runtime::ExitAt::NextMarker {
+        opentone_runtime::ExitAt::NextMarker {
             named: Some("nowhere".into()),
         },
-        runtime::EnterAt::Start,
+        opentone_runtime::EnterAt::Start,
     );
     rig.send(EngineMessage::Play);
     rig.block();
@@ -3005,8 +3014,8 @@ fn without_a_matching_marker_the_change_is_at_once_and_loop_end_waits_for_the_lo
     transition(
         &mut rig,
         0,
-        runtime::ExitAt::LoopEnd,
-        runtime::EnterAt::Start,
+        opentone_runtime::ExitAt::LoopEnd,
+        opentone_runtime::EnterAt::Start,
     );
     rig.send(EngineMessage::Play);
     rig.block();
@@ -3023,8 +3032,8 @@ fn with_nothing_playing_a_change_starts_the_cue_at_its_entry() {
     transition(
         &mut rig,
         1,
-        runtime::ExitAt::Now,
-        runtime::EnterAt::Marker("in".into()),
+        opentone_runtime::ExitAt::Now,
+        opentone_runtime::EnterAt::Marker("in".into()),
     );
     rig.handle.transition_to(0, 1);
     assert_eq!(frame_of(left(&rig.block())[0]), 700);
@@ -3037,8 +3046,8 @@ fn stopping_cancels_a_waiting_change() {
     transition(
         &mut rig,
         0,
-        runtime::ExitAt::NextMarker { named: None },
-        runtime::EnterAt::Start,
+        opentone_runtime::ExitAt::NextMarker { named: None },
+        opentone_runtime::EnterAt::Start,
     );
     rig.send(EngineMessage::Play);
     rig.block();
@@ -3092,9 +3101,9 @@ fn a_jump_region_loops_while_its_condition_holds() {
         .unwrap()
         .jumps[0]
         .clone();
-    jump.condition = Some(runtime::ParamCondition {
+    jump.condition = Some(opentone_runtime::ParamCondition {
         key: "progress".into(),
-        op: runtime::CmpOp::Lt,
+        op: opentone_runtime::CmpOp::Lt,
         value: 1.0,
     });
     rig.send(EngineMessage::SetJump {
@@ -3155,15 +3164,15 @@ fn a_jump_region_jumps_to_a_marker_at_the_next_named_marker() {
         .unwrap()
         .jumps[0]
         .clone();
-    jump.condition = Some(runtime::ParamCondition {
+    jump.condition = Some(opentone_runtime::ParamCondition {
         key: "go".into(),
-        op: runtime::CmpOp::Eq,
+        op: opentone_runtime::CmpOp::Eq,
         value: 1.0,
     });
-    jump.at = runtime::JumpAt::NextMarker {
+    jump.at = opentone_runtime::JumpAt::NextMarker {
         named: Some("bar".into()),
     };
-    jump.to = runtime::JumpTo::Marker("coda".into());
+    jump.to = opentone_runtime::JumpTo::Marker("coda".into());
     rig.send(EngineMessage::SetJump {
         bank_id: 0,
         cue_id: 0,
@@ -3255,7 +3264,7 @@ fn add_cue(rig: &mut Rig, name: &str, clip: Clip, len: u64) -> u64 {
     cue_id
 }
 
-fn leave(rig: &mut Rig, cue_id: u64, leave: runtime::Leave) {
+fn leave(rig: &mut Rig, cue_id: u64, leave: opentone_runtime::Leave) {
     rig.send(EngineMessage::SetCueLeave {
         bank_id: 0,
         cue_id,
@@ -3263,7 +3272,7 @@ fn leave(rig: &mut Rig, cue_id: u64, leave: runtime::Leave) {
     });
 }
 
-fn enter(rig: &mut Rig, cue_id: u64, enter: runtime::Enter) {
+fn enter(rig: &mut Rig, cue_id: u64, enter: opentone_runtime::Enter) {
     rig.send(EngineMessage::SetCueEnter {
         bank_id: 0,
         cue_id,
@@ -3283,8 +3292,8 @@ fn a_tail_rings_on_past_the_exit_point_under_the_new_cue() {
     leave(
         &mut rig,
         0,
-        runtime::Leave {
-            exit: runtime::ExitAt::NextMarker { named: None },
+        opentone_runtime::Leave {
+            exit: opentone_runtime::ExitAt::NextMarker { named: None },
             fade_out_ms: Some(20),
             tail_ms: 20,
             ..Default::default()
@@ -3321,14 +3330,14 @@ fn a_pickup_starts_the_new_cue_early_so_its_entry_lands_on_the_exit_point() {
     transition(
         &mut rig,
         0,
-        runtime::ExitAt::NextMarker { named: None },
-        runtime::EnterAt::Start,
+        opentone_runtime::ExitAt::NextMarker { named: None },
+        opentone_runtime::EnterAt::Start,
     );
     enter(
         &mut rig,
         1,
-        runtime::Enter {
-            entry: runtime::EnterAt::Marker("in".into()),
+        opentone_runtime::Enter {
+            entry: opentone_runtime::EnterAt::Marker("in".into()),
             pickup_from: Some("up".into()),
             ..Default::default()
         },
@@ -3369,14 +3378,14 @@ fn a_seek_during_a_pickup_starts_it_again_so_its_entry_still_lands_on_the_exit_p
     transition(
         &mut rig,
         0,
-        runtime::ExitAt::NextMarker { named: None },
-        runtime::EnterAt::Start,
+        opentone_runtime::ExitAt::NextMarker { named: None },
+        opentone_runtime::EnterAt::Start,
     );
     enter(
         &mut rig,
         1,
-        runtime::Enter {
-            entry: runtime::EnterAt::Marker("in".into()),
+        opentone_runtime::Enter {
+            entry: opentone_runtime::EnterAt::Marker("in".into()),
             pickup_from: Some("up".into()),
             ..Default::default()
         },
@@ -3407,14 +3416,14 @@ fn a_jump_during_a_pickup_starts_it_again_so_its_entry_still_lands_on_the_exit_p
     transition(
         &mut rig,
         0,
-        runtime::ExitAt::NextMarker { named: None },
-        runtime::EnterAt::Start,
+        opentone_runtime::ExitAt::NextMarker { named: None },
+        opentone_runtime::EnterAt::Start,
     );
     enter(
         &mut rig,
         1,
-        runtime::Enter {
-            entry: runtime::EnterAt::Marker("in".into()),
+        opentone_runtime::Enter {
+            entry: opentone_runtime::EnterAt::Marker("in".into()),
             pickup_from: Some("up".into()),
             ..Default::default()
         },
@@ -3435,9 +3444,9 @@ fn a_jump_during_a_pickup_starts_it_again_so_its_entry_still_lands_on_the_exit_p
         .unwrap()
         .jumps[0]
         .clone();
-    jump.condition = Some(runtime::ParamCondition {
+    jump.condition = Some(opentone_runtime::ParamCondition {
         key: "again".into(),
-        op: runtime::CmpOp::Lt,
+        op: opentone_runtime::CmpOp::Lt,
         value: 1.0,
     });
     rig.send(EngineMessage::SetJump {
@@ -3503,8 +3512,8 @@ fn stingers_wait_for_the_beat_and_keep_their_distance() {
     rig.send(EngineMessage::SetCueStinger {
         bank_id: 0,
         cue_id: stinger,
-        stinger: runtime::StingerSettings {
-            at: runtime::StingerAt::NextMarker {
+        stinger: opentone_runtime::StingerSettings {
+            at: opentone_runtime::StingerAt::NextMarker {
                 named: Some("beat".into()),
             },
             not_within_ms: 100,
@@ -3619,10 +3628,10 @@ fn a_bridge_plays_between_two_cues_and_a_pair_rule_overrides_the_exit() {
         bank_id: 0,
         cue_id: 0,
         index: 0,
-        rule: runtime::CueRule {
+        rule: opentone_runtime::CueRule {
             to: (0, 1),
-            leave: Some(runtime::Leave {
-                exit: runtime::ExitAt::NextMarker { named: None },
+            leave: Some(opentone_runtime::Leave {
+                exit: opentone_runtime::ExitAt::NextMarker { named: None },
                 fade_out_ms: Some(0),
                 ..Default::default()
             }),
@@ -3653,7 +3662,7 @@ fn a_bridge_plays_between_two_cues_and_a_pair_rule_overrides_the_exit() {
 }
 
 /// The voices reported ended, in order.
-fn ended_voices(rig: &Rig) -> Vec<runtime::VoiceId> {
+fn ended_voices(rig: &Rig) -> Vec<opentone_runtime::VoiceId> {
     events_of(rig, |e| match e {
         UIEvent::VoiceEnded { voice } => Some(*voice),
         _ => None,
@@ -3722,10 +3731,10 @@ fn a_change_through_a_bridge_redone_away_is_called_off() {
         bank_id: 0,
         cue_id: 0,
         index: 0,
-        rule: runtime::CueRule {
+        rule: opentone_runtime::CueRule {
             to: (0, then),
-            leave: Some(runtime::Leave {
-                exit: runtime::ExitAt::NextMarker { named: None },
+            leave: Some(opentone_runtime::Leave {
+                exit: opentone_runtime::ExitAt::NextMarker { named: None },
                 fade_out_ms: Some(0),
                 ..Default::default()
             }),
@@ -3839,7 +3848,7 @@ fn a_bed_stopped_as_soon_as_it_is_set_off_fades_out_as_its_cue_says() {
     rig.send(EngineMessage::SetCueLeave {
         bank_id: 0,
         cue_id: 1,
-        leave: runtime::Leave {
+        leave: opentone_runtime::Leave {
             fade_out_ms: Some(100),
             ..Default::default()
         },
@@ -3861,7 +3870,7 @@ fn the_music_is_not_a_voice_to_stop_and_its_transport_goes_on_working() {
     let mut rig = level_cues_rig(0);
     rig.send(EngineMessage::Play);
     rig.block();
-    rig.handle.stop_voice(runtime::MAIN_VOICE);
+    rig.handle.stop_voice(opentone_runtime::MAIN_VOICE);
     for _ in 0..4 {
         rig.block();
     }
@@ -3891,8 +3900,8 @@ fn a_change_of_cue_called_off_is_not_taken_for_a_later_one_to_the_same_cue() {
     rig.send(EngineMessage::SetCueLeave {
         bank_id: 0,
         cue_id: 0,
-        leave: runtime::Leave {
-            exit: runtime::ExitAt::NextMarker {
+        leave: opentone_runtime::Leave {
+            exit: opentone_runtime::ExitAt::NextMarker {
                 named: Some("far".into()),
             },
             ..Default::default()
@@ -3936,7 +3945,7 @@ fn stopping_ends_every_voice() {
 
 // ---------- The game's side ----------
 
-fn state_group(rig: &mut Rig, index: usize, group: runtime::StateGroup) {
+fn state_group(rig: &mut Rig, index: usize, group: opentone_runtime::StateGroup) {
     rig.send(EngineMessage::AddStateGroup {
         name: group.name.clone(),
     });
@@ -3950,21 +3959,21 @@ fn a_music_state_changes_cue_by_the_cues_settings() {
     transition(
         &mut rig,
         0,
-        runtime::ExitAt::NextMarker { named: None },
-        runtime::EnterAt::Start,
+        opentone_runtime::ExitAt::NextMarker { named: None },
+        opentone_runtime::EnterAt::Start,
     );
     state_group(
         &mut rig,
         0,
-        runtime::StateGroup {
+        opentone_runtime::StateGroup {
             name: "Music".into(),
-            voice: runtime::StateVoice::Music,
+            voice: opentone_runtime::StateVoice::Music,
             states: vec![
-                runtime::NamedState {
+                opentone_runtime::NamedState {
                     name: "explore".into(),
                     cue: Some((0, 0)),
                 },
-                runtime::NamedState {
+                opentone_runtime::NamedState {
                     name: "combat".into(),
                     cue: Some((0, 1)),
                 },
@@ -3998,19 +4007,19 @@ fn a_bed_state_starts_changes_and_stops_its_bed() {
     state_group(
         &mut rig,
         0,
-        runtime::StateGroup {
+        opentone_runtime::StateGroup {
             name: "Weather".into(),
-            voice: runtime::StateVoice::Bed("ambience".into()),
+            voice: opentone_runtime::StateVoice::Bed("ambience".into()),
             states: vec![
-                runtime::NamedState {
+                opentone_runtime::NamedState {
                     name: "rain".into(),
                     cue: Some((0, rain)),
                 },
-                runtime::NamedState {
+                opentone_runtime::NamedState {
                     name: "storm".into(),
                     cue: Some((0, 1)),
                 },
-                runtime::NamedState {
+                opentone_runtime::NamedState {
                     name: "clear".into(),
                     cue: None,
                 },
@@ -4056,16 +4065,16 @@ fn a_bed_changing_to_a_cue_deleted_meanwhile_stops() {
         dc_clip(1, 10 * SR as usize, 0.125),
         10 * SR as u64,
     );
-    let state = |name: &str, cue| runtime::NamedState {
+    let state = |name: &str, cue| opentone_runtime::NamedState {
         name: name.into(),
         cue: Some(cue),
     };
     state_group(
         &mut rig,
         0,
-        runtime::StateGroup {
+        opentone_runtime::StateGroup {
             name: "Weather".into(),
-            voice: runtime::StateVoice::Bed("ambience".into()),
+            voice: opentone_runtime::StateVoice::Bed("ambience".into()),
             states: vec![state("rain", (0, rain)), state("storm", (0, 1))],
         },
     );
@@ -4135,9 +4144,14 @@ fn elements_are_found_by_name_with_the_clips_they_chose() {
 fn ducking_dips_the_music_but_not_stingers() {
     let mut rig = two_cue_rig(0);
     let hit = add_cue(&mut rig, "Hit", dc_clip(1, SR as usize, 0.25), SR as u64);
+    rig.send(EngineMessage::SetCueBus {
+        bank_id: 0,
+        cue_id: hit,
+        bus: "SFX".into(),
+    });
     // Down 6 dB over 10 ms, back over 20 ms.
     rig.send(EngineMessage::SetDucking {
-        duck: runtime::Ducking {
+        duck: opentone_runtime::Ducking {
             depth_db: -6.0,
             attack_ms: 10,
             release_ms: 20,
@@ -4441,8 +4455,8 @@ fn a_change_of_cue_on_the_next_bar_lands_on_the_bar_line() {
     transition(
         &mut rig,
         0,
-        runtime::ExitAt::NextBar,
-        runtime::EnterAt::Start,
+        opentone_runtime::ExitAt::NextBar,
+        opentone_runtime::EnterAt::Start,
     );
     rig.send(EngineMessage::Play);
     rig.block(); // frames 0 to 512
@@ -4458,8 +4472,8 @@ fn a_change_of_cue_on_the_next_bar_lands_on_the_bar_line() {
     transition(
         &mut rig,
         0,
-        runtime::ExitAt::NextBeat,
-        runtime::EnterAt::Start,
+        opentone_runtime::ExitAt::NextBeat,
+        opentone_runtime::EnterAt::Start,
     );
     rig.send(EngineMessage::Play);
     play_frames(&mut rig, 2560);
@@ -4477,8 +4491,8 @@ fn a_stinger_on_the_next_beat_starts_on_the_beat() {
     rig.send(EngineMessage::SetCueStinger {
         bank_id: 0,
         cue_id: hit,
-        stinger: runtime::StingerSettings {
-            at: runtime::StingerAt::NextBeat,
+        stinger: opentone_runtime::StingerSettings {
+            at: opentone_runtime::StingerAt::NextBeat,
             not_within_ms: 0,
         },
     });
@@ -4502,7 +4516,7 @@ fn beats_are_reported_with_their_bar_and_beat() {
     play_frames(&mut rig, 8000);
     let beats = events_of(&rig, |e| match e {
         UIEvent::Beat {
-            voice: runtime::MAIN_VOICE,
+            voice: opentone_runtime::MAIN_VOICE,
             bar,
             beat,
             position,
@@ -4536,7 +4550,7 @@ fn a_jump_region_can_jump_on_its_next_bar() {
         .unwrap()
         .jumps[0]
         .clone();
-    jump.at = runtime::JumpAt::NextBar;
+    jump.at = opentone_runtime::JumpAt::NextBar;
     rig.send(EngineMessage::SetJump {
         bank_id: 0,
         cue_id: 0,
@@ -4564,7 +4578,7 @@ fn rms(buf: &[f32]) -> f32 {
     (buf.iter().map(|s| s * s).sum::<f32>() / buf.len().max(1) as f32).sqrt()
 }
 
-fn set_effects(rig: &mut Rig, effects: Vec<runtime::Effect>) {
+fn set_effects(rig: &mut Rig, effects: Vec<opentone_runtime::Effect>) {
     rig.send(EngineMessage::SetLayerEffects {
         bank_id: 0,
         cue_id: 0,
@@ -4579,7 +4593,7 @@ fn a_low_pass_cuts_highs_and_can_follow_a_parameter() {
     rig.add_clip(0, sine_clip(5000.0, 4 * SR as usize));
     rig.send(EngineMessage::Play);
     let dry = rms(&play_frames(&mut rig, 9600)[4800..]);
-    let mut low_pass = runtime::Effect::new(runtime::EffectKind::LowPass {
+    let mut low_pass = opentone_runtime::Effect::new(opentone_runtime::EffectKind::LowPass {
         cutoff_hz: 200.0,
         q: 0.707,
     });
@@ -4592,7 +4606,7 @@ fn a_low_pass_cuts_highs_and_can_follow_a_parameter() {
     );
 
     // Following a parameter, the filter opens as it rises.
-    low_pass.follow.push(runtime::Follow {
+    low_pass.follow.push(opentone_runtime::Follow {
         setting: "cutoff_hz".into(),
         parameter: "open".into(),
         points: vec![(0.0, 200.0), (1.0, 20_000.0)],
@@ -4612,11 +4626,13 @@ fn a_delay_echoes_after_its_time() {
     rig.add_clip(0, Clip::new(audio(vec![impulse]), 0));
     set_effects(
         &mut rig,
-        vec![runtime::Effect::new(runtime::EffectKind::Delay {
-            time_ms: 100.0,
-            feedback: 0.5,
-            mix: 0.5,
-        })],
+        vec![opentone_runtime::Effect::new(
+            opentone_runtime::EffectKind::Delay {
+                time_ms: 100.0,
+                feedback: 0.5,
+                mix: 0.5,
+            },
+        )],
     );
     rig.block();
     rig.send(EngineMessage::Play);
@@ -4638,11 +4654,13 @@ fn a_layer_muted_and_brought_back_does_not_play_an_echo_held_meanwhile() {
     rig.add_clip(0, Clip::new(audio(vec![impulse]), 0));
     set_effects(
         &mut rig,
-        vec![runtime::Effect::new(runtime::EffectKind::Delay {
-            time_ms: 100.0,
-            feedback: 0.5,
-            mix: 0.5,
-        })],
+        vec![opentone_runtime::Effect::new(
+            opentone_runtime::EffectKind::Delay {
+                time_ms: 100.0,
+                feedback: 0.5,
+                mix: 0.5,
+            },
+        )],
     );
     rig.block();
     rig.send(EngineMessage::Play);
@@ -4666,11 +4684,13 @@ fn a_reverb_tail_outlasts_its_clip_and_an_edit() {
     rig.add_clip(0, sine_clip(440.0, 2400));
     set_effects(
         &mut rig,
-        vec![runtime::Effect::new(runtime::EffectKind::Reverb {
-            size: 0.8,
-            damping: 0.3,
-            mix: 0.5,
-        })],
+        vec![opentone_runtime::Effect::new(
+            opentone_runtime::EffectKind::Reverb {
+                size: 0.8,
+                damping: 0.3,
+                mix: 0.5,
+            },
+        )],
     );
     rig.block();
     rig.send(EngineMessage::Play);
@@ -4703,8 +4723,8 @@ fn loop_end_and_cue_end_exit_on_time_when_fade_exceeds_remaining() {
     rig.send(EngineMessage::SetCueLeave {
         bank_id: 0,
         cue_id: 0,
-        leave: runtime::Leave {
-            exit: runtime::ExitAt::LoopEnd,
+        leave: opentone_runtime::Leave {
+            exit: opentone_runtime::ExitAt::LoopEnd,
             fade_out_ms: Some(500),
             tail_ms: 0,
             ..Default::default()
@@ -4729,8 +4749,8 @@ fn loop_end_and_cue_end_exit_on_time_when_fade_exceeds_remaining() {
     rig.send(EngineMessage::SetCueLeave {
         bank_id: 0,
         cue_id: 0,
-        leave: runtime::Leave {
-            exit: runtime::ExitAt::CueEnd,
+        leave: opentone_runtime::Leave {
+            exit: opentone_runtime::ExitAt::CueEnd,
             fade_out_ms: Some(500),
             tail_ms: 0,
             ..Default::default()
@@ -4758,8 +4778,8 @@ fn exit_at_next_marker_wraps_across_loop_end_and_matches_loop_start() {
     rig.send(EngineMessage::SetCueLeave {
         bank_id: 0,
         cue_id: 0,
-        leave: runtime::Leave {
-            exit: runtime::ExitAt::NextMarker {
+        leave: opentone_runtime::Leave {
+            exit: opentone_runtime::ExitAt::NextMarker {
                 named: Some("exit".into()),
             },
             fade_out_ms: Some(100),
@@ -4789,17 +4809,17 @@ fn exit_at_next_marker_wraps_across_loop_end_and_matches_loop_start() {
     transition(
         &mut rig,
         0,
-        runtime::ExitAt::NextMarker {
+        opentone_runtime::ExitAt::NextMarker {
             named: Some("downbeat".into()),
         },
-        runtime::EnterAt::Start,
+        opentone_runtime::EnterAt::Start,
     );
     let hit = add_cue(&mut rig, "Hit", dc_clip(1, 500, 0.25), 500);
     rig.send(EngineMessage::SetCueStinger {
         bank_id: 0,
         cue_id: hit,
-        stinger: runtime::StingerSettings {
-            at: runtime::StingerAt::NextMarker {
+        stinger: opentone_runtime::StingerSettings {
+            at: opentone_runtime::StingerAt::NextMarker {
                 named: Some("downbeat".into()),
             },
             not_within_ms: 0,
@@ -4843,7 +4863,7 @@ fn added_bank_remaps_intra_bank_rules_and_drops_foreign_rules() {
         bank_id: 0,
         cue_id: 0,
         index: 0,
-        rule: runtime::CueRule {
+        rule: opentone_runtime::CueRule {
             to: (0, 1),
             leave: None,
             enter: None,
@@ -4911,7 +4931,7 @@ fn linked_edits_across_loaded_and_unloaded_banks_keep_audio_state_valid() {
     rig.send(EngineMessage::PasteElements {
         bank_id: 1,
         cue_id: 0,
-        elements: vec![runtime::PastedElement {
+        elements: vec![opentone_runtime::PastedElement {
             track: 0,
             start_time_samples: 0,
             element: source,
@@ -4960,7 +4980,7 @@ fn setting_ducking_depth_to_zero_while_ducked_releases_and_reengages_cleanly() {
     let mut rig = Rig::new().with_element(ElementType::Sequential, 0, 2 * SR as u64);
     rig.add_clip(0, dc_clip(1, 2 * SR as usize, 1.0));
     rig.send(EngineMessage::SetDucking {
-        duck: runtime::Ducking {
+        duck: opentone_runtime::Ducking {
             depth_db: -12.0,
             attack_ms: 10,
             release_ms: 10,
@@ -4973,7 +4993,7 @@ fn setting_ducking_depth_to_zero_while_ducked_releases_and_reengages_cleanly() {
 
     // Raise depth to 0 dB while still ducked: gain must recover back to 1.0, not wedge.
     rig.send(EngineMessage::SetDucking {
-        duck: runtime::Ducking {
+        duck: opentone_runtime::Ducking {
             depth_db: 0.0,
             attack_ms: 10,
             release_ms: 10,
@@ -4988,7 +5008,7 @@ fn setting_ducking_depth_to_zero_while_ducked_releases_and_reengages_cleanly() {
 
     // Lower depth back to -12 dB while still ducked: must duck again.
     rig.send(EngineMessage::SetDucking {
-        duck: runtime::Ducking {
+        duck: opentone_runtime::Ducking {
             depth_db: -12.0,
             attack_ms: 10,
             release_ms: 10,
@@ -5017,10 +5037,10 @@ fn a_bed_whose_bridge_ended_unheard_stays_ended() {
         bank_id: 0,
         cue_id: 0,
         index: 0,
-        rule: runtime::CueRule {
+        rule: opentone_runtime::CueRule {
             to: (0, 1),
-            leave: Some(runtime::Leave {
-                exit: runtime::ExitAt::Now,
+            leave: Some(opentone_runtime::Leave {
+                exit: opentone_runtime::ExitAt::Now,
                 fade_out_ms: Some(0),
                 ..Default::default()
             }),
@@ -5063,12 +5083,12 @@ fn a_full_engine_paused_still_takes_play() {
     transition(
         &mut rig,
         0,
-        runtime::ExitAt::NextMarker { named: None },
-        runtime::EnterAt::Start,
+        opentone_runtime::ExitAt::NextMarker { named: None },
+        opentone_runtime::EnterAt::Start,
     );
     rig.send(EngineMessage::Play);
     rig.block();
-    let beds: Vec<_> = (1..runtime::engine::MAX_VOICES)
+    let beds: Vec<_> = (1..opentone_runtime::engine::MAX_VOICES)
         .map(|_| rig.handle.play_alongside(0, 0))
         .collect();
     rig.block();
@@ -5103,11 +5123,11 @@ fn bridge_transition_keeps_rule_enter_and_caller_entry_for_destination() {
         bank_id: 0,
         cue_id: 0,
         index: 0,
-        rule: runtime::CueRule {
+        rule: opentone_runtime::CueRule {
             to: (0, 1),
             leave: None,
-            enter: Some(runtime::Enter {
-                entry: runtime::EnterAt::Marker("chorus".into()),
+            enter: Some(opentone_runtime::Enter {
+                entry: opentone_runtime::EnterAt::Marker("chorus".into()),
                 ..Default::default()
             }),
             bridge: Some((0, bridge)),
@@ -5142,8 +5162,8 @@ fn newly_started_voice_in_reused_lower_slot_renders_in_the_same_block() {
     rig.send(EngineMessage::SetCueLeave {
         bank_id: 0,
         cue_id: 0,
-        leave: runtime::Leave {
-            exit: runtime::ExitAt::Now,
+        leave: opentone_runtime::Leave {
+            exit: opentone_runtime::ExitAt::Now,
             fade_out_ms: Some(0),
             tail_ms: 0,
             ..Default::default()
@@ -5154,8 +5174,8 @@ fn newly_started_voice_in_reused_lower_slot_renders_in_the_same_block() {
     rig.send(EngineMessage::SetCueStinger {
         bank_id: 0,
         cue_id: stinger,
-        stinger: runtime::StingerSettings {
-            at: runtime::StingerAt::NextMarker {
+        stinger: opentone_runtime::StingerSettings {
+            at: opentone_runtime::StingerAt::NextMarker {
                 named: Some("hit".into()),
             },
             not_within_ms: 0,
@@ -5165,8 +5185,8 @@ fn newly_started_voice_in_reused_lower_slot_renders_in_the_same_block() {
     rig.send(EngineMessage::SetCueLeave {
         bank_id: 0,
         cue_id: 0,
-        leave: runtime::Leave {
-            exit: runtime::ExitAt::Now,
+        leave: opentone_runtime::Leave {
+            exit: opentone_runtime::ExitAt::Now,
             fade_out_ms: Some(0),
             tail_ms: 2,
             ..Default::default()
@@ -5199,10 +5219,10 @@ fn transition_handover_copies_parameter_updates_made_while_waiting() {
     transition(
         &mut rig,
         0,
-        runtime::ExitAt::NextMarker {
+        opentone_runtime::ExitAt::NextMarker {
             named: Some("go".into()),
         },
-        runtime::EnterAt::Start,
+        opentone_runtime::EnterAt::Start,
     );
     // Cue 1 has a Conditional element choosing clip 0 (0.2) vs clip 1 (0.8) on `intensity > 0.5`.
     rig.send(EngineMessage::CreateCue {
@@ -5257,7 +5277,7 @@ fn transition_handover_copies_parameter_updates_made_while_waiting() {
         bank_id: 0,
         cue_id: 0,
         layer_id: 0,
-        curve: Some(runtime::VolumeCurve::new(
+        curve: Some(opentone_runtime::VolumeCurve::new(
             "intensity",
             [(0.0, 0.0), (1.0, 0.0)],
         )),
@@ -5309,8 +5329,8 @@ fn a_pickup_reports_its_markers_from_the_entry_on_whatever_slot_it_took() {
         rig.send(EngineMessage::SetCueLeave {
             bank_id: 0,
             cue_id: cue,
-            leave: runtime::Leave {
-                exit: runtime::ExitAt::NextMarker {
+            leave: opentone_runtime::Leave {
+                exit: opentone_runtime::ExitAt::NextMarker {
                     named: Some("exit".into()),
                 },
                 ..Default::default()
@@ -5319,8 +5339,8 @@ fn a_pickup_reports_its_markers_from_the_entry_on_whatever_slot_it_took() {
         enter(
             &mut rig,
             cue,
-            runtime::Enter {
-                entry: runtime::EnterAt::Marker("in".into()),
+            opentone_runtime::Enter {
+                entry: opentone_runtime::EnterAt::Marker("in".into()),
                 pickup_from: Some("up".into()),
                 ..Default::default()
             },
@@ -5363,8 +5383,8 @@ fn deleting_the_active_cue_cancels_an_entering_pickup_voice() {
     rig.send(EngineMessage::SetCueLeave {
         bank_id: 0,
         cue_id: 0,
-        leave: runtime::Leave {
-            exit: runtime::ExitAt::NextMarker {
+        leave: opentone_runtime::Leave {
+            exit: opentone_runtime::ExitAt::NextMarker {
                 named: Some("exit".into()),
             },
             ..Default::default()
@@ -5373,8 +5393,8 @@ fn deleting_the_active_cue_cancels_an_entering_pickup_voice() {
     rig.send(EngineMessage::SetCueEnter {
         bank_id: 0,
         cue_id: 1,
-        enter: runtime::Enter {
-            entry: runtime::EnterAt::Marker("entry".into()),
+        enter: opentone_runtime::Enter {
+            entry: opentone_runtime::EnterAt::Marker("entry".into()),
             pickup_from: Some("pickup".into()),
             ..Default::default()
         },
@@ -5430,15 +5450,15 @@ fn stop_followed_by_set_state_before_poll_events_keeps_new_bed_tracked() {
     });
     rig.send(EngineMessage::SetStateGroup {
         index: 0,
-        group: runtime::StateGroup {
+        group: opentone_runtime::StateGroup {
             name: "Weather".into(),
-            voice: runtime::StateVoice::Bed("weather".into()),
+            voice: opentone_runtime::StateVoice::Bed("weather".into()),
             states: vec![
-                runtime::NamedState {
+                opentone_runtime::NamedState {
                     name: "Rain".into(),
                     cue: Some((0, rain)),
                 },
-                runtime::NamedState {
+                opentone_runtime::NamedState {
                     name: "Off".into(),
                     cue: None,
                 },
@@ -5464,7 +5484,12 @@ fn stop_followed_by_set_state_before_poll_events_keeps_new_bed_tracked() {
 #[test]
 fn an_edit_of_the_cue_just_left_does_not_dip_the_music() {
     let mut rig = two_cue_rig(10); // 480 frames
-    transition(&mut rig, 0, runtime::ExitAt::Now, runtime::EnterAt::Start);
+    transition(
+        &mut rig,
+        0,
+        opentone_runtime::ExitAt::Now,
+        opentone_runtime::EnterAt::Start,
+    );
     rig.send(EngineMessage::Play);
     rig.block();
     rig.handle.transition_to(0, 1);
@@ -5484,13 +5509,18 @@ fn an_edit_of_the_cue_just_left_does_not_dip_the_music() {
 fn a_waiting_stinger_starts_when_the_music_changes_cue_and_ends_when_it_stops() {
     let mut rig = two_cue_rig(0);
     marker(&mut rig, 0, "beat", 5000);
-    transition(&mut rig, 0, runtime::ExitAt::Now, runtime::EnterAt::Start);
+    transition(
+        &mut rig,
+        0,
+        opentone_runtime::ExitAt::Now,
+        opentone_runtime::EnterAt::Start,
+    );
     let stinger = add_cue(&mut rig, "Hit", dc_clip(1, 500, 0.25), 500);
     rig.send(EngineMessage::SetCueStinger {
         bank_id: 0,
         cue_id: stinger,
-        stinger: runtime::StingerSettings {
-            at: runtime::StingerAt::NextMarker {
+        stinger: opentone_runtime::StingerSettings {
+            at: opentone_runtime::StingerAt::NextMarker {
                 named: Some("beat".into()),
             },
             not_within_ms: 0,
@@ -5542,9 +5572,9 @@ fn jump_conditions_count_as_parameters_read() {
         .unwrap()
         .jumps[0]
         .clone();
-    jump.condition = Some(runtime::ParamCondition {
+    jump.condition = Some(opentone_runtime::ParamCondition {
         key: "progress".into(),
-        op: runtime::CmpOp::Lt,
+        op: opentone_runtime::CmpOp::Lt,
         value: 1.0,
     });
     rig.send(EngineMessage::SetJump {
@@ -5593,7 +5623,12 @@ fn a_glide_no_longer_read_does_not_stick() {
 #[test]
 fn a_change_of_cue_called_off_is_not_believed_when_reported() {
     let mut rig = two_cue_rig(0);
-    transition(&mut rig, 0, runtime::ExitAt::Now, runtime::EnterAt::Start);
+    transition(
+        &mut rig,
+        0,
+        opentone_runtime::ExitAt::Now,
+        opentone_runtime::EnterAt::Start,
+    );
     rig.send(EngineMessage::CreateCue {
         bank_id: 0,
         name: "Third".into(),
@@ -5618,7 +5653,12 @@ fn a_change_of_cue_called_off_is_not_believed_when_reported() {
 #[test]
 fn stopping_after_a_change_the_handle_has_not_heard_of_stays_on_the_cue_edited() {
     let mut rig = two_cue_rig(0);
-    transition(&mut rig, 0, runtime::ExitAt::Now, runtime::EnterAt::Start);
+    transition(
+        &mut rig,
+        0,
+        opentone_runtime::ExitAt::Now,
+        opentone_runtime::EnterAt::Start,
+    );
     rig.send(EngineMessage::Play);
     rig.block();
     rig.handle.transition_to(0, 1);
@@ -5640,8 +5680,8 @@ fn deleting_the_cue_a_change_heads_for_calls_the_change_off() {
     transition(
         &mut rig,
         0,
-        runtime::ExitAt::NextMarker { named: None },
-        runtime::EnterAt::Start,
+        opentone_runtime::ExitAt::NextMarker { named: None },
+        opentone_runtime::EnterAt::Start,
     );
     rig.send(EngineMessage::Play);
     rig.block();
@@ -5746,12 +5786,12 @@ fn settings_that_are_not_numbers_do_not_reach_the_mix() {
             .clone()
     };
     assert_eq!((layer(&rig).volume, layer(&rig).pan), (0.5, 0.25));
-    let mut effect = runtime::Effect::new(runtime::EffectKind::Delay {
+    let mut effect = opentone_runtime::Effect::new(opentone_runtime::EffectKind::Delay {
         time_ms: f32::NAN,
         feedback: 0.5,
         mix: f32::INFINITY,
     });
-    effect.follow.push(runtime::Follow {
+    effect.follow.push(opentone_runtime::Follow {
         setting: "mix".into(),
         parameter: "wet".into(),
         points: vec![(0.0, 0.0), (f32::NAN, 1.0), (1.0, 1.0)],
@@ -5773,10 +5813,11 @@ fn settings_that_are_not_numbers_do_not_reach_the_mix() {
 #[test]
 fn an_imported_bank_reports_its_missing_audio() {
     let mut rig = Rig::new();
-    let mut bank = runtime::Bank::new(7, "Imported".into(), LoadPriority::Essential);
-    let mut cue = runtime::Cue::new(0, "Cue".into(), SR);
-    let mut layer = runtime::Layer::new(0, "l".into());
-    let mut element = runtime::Element::new(0, 0, ElementType::Sequential, "e".into(), 0, 100);
+    let mut bank = opentone_runtime::Bank::new(7, "Imported".into(), LoadPriority::Essential);
+    let mut cue = opentone_runtime::Cue::new(0, "Cue".into(), SR);
+    let mut layer = opentone_runtime::Layer::new(0, "l".into());
+    let mut element =
+        opentone_runtime::Element::new(0, 0, ElementType::Sequential, "e".into(), 0, 100);
     element.add_clip(Clip::missing("/nowhere/gone.wav", "gone.wav", 0, 100));
     layer.add_element(element);
     cue.add_layer(layer);
@@ -5826,4 +5867,547 @@ fn the_live_snapshot_shows_paused_voices_paused() {
         Some(false),
         "paused by the second pause"
     );
+}
+
+#[test]
+fn mixer_buses_scale_mute_and_duck_independently() {
+    let mut rig = two_cue_rig(0);
+    // Cue 0 (level 0.5) defaults to "Music" (ducks: true).
+    // Add an SFX cue (level 0.25) routed to "SFX" (ducks: false).
+    let sfx_cue = add_cue(
+        &mut rig,
+        "Sfx",
+        dc_clip(1, 10 * SR as usize, 0.25),
+        10 * SR as u64,
+    );
+    rig.send(EngineMessage::SetCueBus {
+        bank_id: 0,
+        cue_id: sfx_cue,
+        bus: "SFX".into(),
+    });
+    rig.send(EngineMessage::SetDucking {
+        duck: opentone_runtime::Ducking {
+            depth_db: -6.0,
+            attack_ms: 1,
+            release_ms: 1,
+        },
+    });
+    rig.send(EngineMessage::Play);
+    let _sfx_voice = rig.handle.play_alongside(0, sfx_cue);
+    // Settle initial gains.
+    rig.block();
+    let out = left(&rig.block());
+    assert!(
+        (out[100] - 0.75).abs() < 1e-3,
+        "Music (0.5) + SFX (0.25) = 0.75, got {}",
+        out[100]
+    );
+
+    // Runtime bus volume scales only Music.
+    rig.handle.set_bus_volume("Music", 0.5);
+    for _ in 0..4 {
+        rig.block();
+    }
+    let out = left(&rig.block());
+    assert!(
+        (out[100] - 0.5).abs() < 1e-3,
+        "Music (0.25) + SFX (0.25) = 0.5, got {}",
+        out[100]
+    );
+
+    // Runtime bus mute silences only SFX.
+    rig.handle.set_bus_mute("SFX", true);
+    for _ in 0..4 {
+        rig.block();
+    }
+    let out = left(&rig.block());
+    assert!(
+        (out[100] - 0.25).abs() < 1e-3,
+        "SFX muted, Music only = 0.25, got {}",
+        out[100]
+    );
+
+    // Unmute SFX and engage ducking: Music ducks, SFX does not.
+    rig.handle.set_bus_mute("SFX", false);
+    rig.handle.duck();
+    for _ in 0..4 {
+        rig.block();
+    }
+    let out = left(&rig.block());
+    let expected = 0.25 * 10f32.powf(-6.0 / 20.0) + 0.25;
+    assert!(
+        (out[100] - expected).abs() < 1e-3,
+        "Music ducked + SFX unducked = {expected}, got {}",
+        out[100]
+    );
+
+    // Toggle SFX bus `ducks` on: now SFX ducks too.
+    let sfx_id = rig.handle.session().find_bus("SFX").expect("SFX bus").id;
+    rig.send(EngineMessage::SetBusDucks {
+        bus_id: sfx_id,
+        ducks: true,
+    });
+    rig.block();
+    let out = left(&rig.block());
+    let both_ducked = (0.25 + 0.25) * 10f32.powf(-6.0 / 20.0);
+    assert!(
+        (out[100] - both_ducked).abs() < 1e-3,
+        "both buses ducked = {both_ducked}, got {}",
+        out[100]
+    );
+}
+
+#[test]
+fn bus_crud_updates_cues_and_undoes_cleanly() {
+    let mut rig = two_cue_rig(0);
+    assert_eq!(rig.handle.session().buses.len(), 2);
+    assert_eq!(rig.handle.session().buses[0].name, "Music");
+    assert!(rig.handle.session().buses[0].ducks);
+    assert_eq!(rig.handle.session().buses[1].name, "SFX");
+    assert!(!rig.handle.session().buses[1].ducks);
+
+    rig.send(EngineMessage::AddBus { name: "VO".into() });
+    rig.handle.poll_events().for_each(drop);
+    let vo_id = rig.handle.session().find_bus("VO").unwrap().id;
+    rig.send(EngineMessage::SetCueBus {
+        bank_id: 0,
+        cue_id: 1,
+        bus: "VO".into(),
+    });
+    rig.handle.poll_events().for_each(drop);
+    assert_eq!(
+        rig.handle
+            .session()
+            .get_bank(0)
+            .unwrap()
+            .get_cue(1)
+            .unwrap()
+            .bus,
+        "VO"
+    );
+
+    // Renaming the bus updates cues pointing to it.
+    rig.send(EngineMessage::RenameBus {
+        bus_id: vo_id,
+        name: "Dialogue".into(),
+    });
+    rig.handle.poll_events().for_each(drop);
+    assert_eq!(
+        rig.handle
+            .session()
+            .get_bank(0)
+            .unwrap()
+            .get_cue(1)
+            .unwrap()
+            .bus,
+        "Dialogue"
+    );
+
+    // Deleting the bus reassigns its cues to the first remaining bus.
+    rig.send(EngineMessage::DeleteBus { bus_id: vo_id });
+    rig.handle.poll_events().for_each(drop);
+    assert_eq!(
+        rig.handle
+            .session()
+            .get_bank(0)
+            .unwrap()
+            .get_cue(1)
+            .unwrap()
+            .bus,
+        "Music"
+    );
+
+    // Undo restores the bus and cue assignment.
+    rig.send(EngineMessage::Undo);
+    assert_eq!(
+        rig.handle
+            .session()
+            .get_bank(0)
+            .unwrap()
+            .get_cue(1)
+            .unwrap()
+            .bus,
+        "Dialogue"
+    );
+}
+
+#[test]
+fn play_sfx_runs_decoupled_from_transport_with_gain_pan_and_looping() {
+    let mut rig = two_cue_rig(0);
+    let sfx = add_cue(&mut rig, "Step", dc_clip(1, 2000, 0.5), 2000);
+    rig.send(EngineMessage::SetCueBus {
+        bank_id: 0,
+        cue_id: sfx,
+        bus: "SFX".into(),
+    });
+    // Music is stopped: SFX still fires immediately, with gain & pan applied.
+    let v = rig
+        .handle
+        .play_sfx(
+            0,
+            sfx,
+            opentone_runtime::PlayOptions {
+                gain: 0.5,
+                pan: -1.0, // hard left
+                ..Default::default()
+            },
+        )
+        .expect("sfx voice");
+    let block = rig.block();
+    assert!((block[0] - 0.25).abs() < 1e-4, "left={}", block[0]);
+    assert!(block[1].abs() < 1e-4, "right={}", block[1]);
+    rig.handle.stop_voice_immediate(v);
+    rig.block();
+
+    // Pausing or stopping music does NOT pause or stop a looping SFX.
+    rig.send(EngineMessage::Play);
+    rig.block();
+    let loop_v = rig
+        .handle
+        .play_sfx(
+            0,
+            sfx,
+            opentone_runtime::PlayOptions {
+                looping: Some(true),
+                ..Default::default()
+            },
+        )
+        .expect("looping sfx");
+    rig.send(EngineMessage::Pause);
+    for _ in 0..5 {
+        let out = left(&rig.block());
+        assert!(
+            (out[100] - 0.5).abs() < 1e-3,
+            "looping SFX keeps playing while music is paused: {}",
+            out[100]
+        );
+    }
+    rig.send(EngineMessage::Stop);
+    let out = left(&rig.block());
+    assert!(
+        (out[100] - 0.5).abs() < 1e-3,
+        "looping SFX keeps playing after music Stop: {}",
+        out[100]
+    );
+    // stop_voice_immediate cuts it immediately.
+    rig.handle.stop_voice_immediate(loop_v);
+    let out = left(&rig.block());
+    assert!(
+        out[0].abs() < 1e-4,
+        "stop_voice_immediate silences immediately: {}",
+        out[0]
+    );
+    let _ = v;
+}
+
+#[test]
+fn play_sfx_pitch_shifting_changes_playback_speed_and_interpolates() {
+    let mut rig = two_cue_rig(0);
+    // Ramp clip: sample n has value n / 2000.0 for 2000 frames.
+    let samples: Vec<f32> = (0..2000).map(|i| i as f32 / 2000.0).collect();
+    let audio = std::sync::Arc::new(
+        opentone_runtime::AudioData::new("ramp", "ramp.wav", SR, vec![samples]).unwrap(),
+    );
+    let sfx = add_cue(&mut rig, "Pitch", Clip::new(audio, 0), 2000);
+    rig.send(EngineMessage::SetCueBus {
+        bank_id: 0,
+        cue_id: sfx,
+        bus: "SFX".into(),
+    });
+
+    // +12 semitones = 2.0x speed -> finishes in ~1000 frames instead of 2000, reading sample 2*i.
+    let v = rig
+        .handle
+        .play_sfx(
+            0,
+            sfx,
+            opentone_runtime::PlayOptions {
+                pitch_semitones: 12.0,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let out = left(&rig.block()); // 512 frames
+    assert!(
+        (out[100] - (200.0 / 2000.0)).abs() < 1e-3,
+        "at 2x speed, output frame 100 reads source frame 200: {}",
+        out[100]
+    );
+    // Render 2 more blocks (total 1536 output frames > 1000 frames needed at 2x): voice ends.
+    rig.block();
+    rig.block();
+    let ended: Vec<_> = rig
+        .events
+        .iter()
+        .filter(|e| matches!(e, UIEvent::VoiceEnded { voice } if *voice == v))
+        .collect();
+    assert_eq!(ended.len(), 1, "2x pitched SFX ended after ~1000 frames");
+}
+
+#[test]
+fn play_sfx_enforces_max_instances_stealing_cooldown_and_scatter() {
+    let mut rig = two_cue_rig(0);
+    let sfx = add_cue(&mut rig, "Shot", dc_clip(1, SR as usize, 0.2), SR as u64);
+    rig.send(EngineMessage::SetCueBus {
+        bank_id: 0,
+        cue_id: sfx,
+        bus: "SFX".into(),
+    });
+
+    // 1. max_instances = 2 with Reject refuses the 3rd.
+    rig.send(EngineMessage::SetCueSfx {
+        bank_id: 0,
+        cue_id: sfx,
+        sfx: opentone_runtime::SfxSettings {
+            max_instances: 2,
+            steal: opentone_runtime::VoiceSteal::Reject,
+            ..Default::default()
+        },
+    });
+    let v1 = rig.handle.play_sfx(0, sfx, Default::default()).unwrap();
+    let v2 = rig.handle.play_sfx(0, sfx, Default::default()).unwrap();
+    let v3 = rig.handle.play_sfx(0, sfx, Default::default()).unwrap();
+    let out = left(&rig.block());
+    assert!(
+        (out[10] - 0.4).abs() < 1e-3,
+        "only 2 instances: {}",
+        out[10]
+    );
+    assert!(
+        rig.events
+            .iter()
+            .any(|e| matches!(e, UIEvent::VoiceEnded { voice } if *voice == v3)),
+        "3rd voice rejected"
+    );
+    rig.handle.stop_voice_immediate(v1);
+    rig.handle.stop_voice_immediate(v2);
+    rig.block();
+
+    // 2. Quietest stealing replaces the quieter voice, keeping the louder one.
+    rig.send(EngineMessage::SetCueSfx {
+        bank_id: 0,
+        cue_id: sfx,
+        sfx: opentone_runtime::SfxSettings {
+            max_instances: 2,
+            steal: opentone_runtime::VoiceSteal::Quietest,
+            ..Default::default()
+        },
+    });
+    let loud = rig
+        .handle
+        .play_sfx(
+            0,
+            sfx,
+            opentone_runtime::PlayOptions {
+                gain: 2.0,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let quiet = rig
+        .handle
+        .play_sfx(
+            0,
+            sfx,
+            opentone_runtime::PlayOptions {
+                gain: 0.25,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    rig.block();
+    let newest = rig
+        .handle
+        .play_sfx(
+            0,
+            sfx,
+            opentone_runtime::PlayOptions {
+                gain: 1.0,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let out = left(&rig.block());
+    // Loud (0.2 * 2.0 = 0.4) + Newest (0.2 * 1.0 = 0.2) = 0.6; quiet was stolen!
+    assert!(
+        (out[10] - 0.6).abs() < 1e-3,
+        "quietest stolen, loud+newest=0.6, got {}",
+        out[10]
+    );
+    assert!(
+        rig.events
+            .iter()
+            .any(|e| matches!(e, UIEvent::VoiceEnded { voice } if *voice == quiet)),
+        "quiet voice stolen"
+    );
+    rig.handle.stop_voice_immediate(loud);
+    rig.handle.stop_voice_immediate(newest);
+    rig.block();
+
+    // 3. Cooldown rejects rapid triggers within cooldown_ms and allows after it passes.
+    rig.send(EngineMessage::SetCueSfx {
+        bank_id: 0,
+        cue_id: sfx,
+        sfx: opentone_runtime::SfxSettings {
+            cooldown_ms: 50,
+            ..Default::default()
+        },
+    });
+    let first = rig.handle.play_sfx(0, sfx, Default::default()).unwrap();
+    let too_soon = rig.handle.play_sfx(0, sfx, Default::default()).unwrap();
+    rig.block();
+    assert!(
+        rig.events
+            .iter()
+            .any(|e| matches!(e, UIEvent::VoiceEnded { voice } if *voice == too_soon)),
+        "second trigger within cooldown rejected"
+    );
+    // Advance > 50 ms (> 2400 frames = 5 blocks of 512 frames).
+    for _ in 0..6 {
+        rig.block();
+    }
+    let after = rig.handle.play_sfx(0, sfx, Default::default()).unwrap();
+    rig.block();
+    assert!(
+        rig.events
+            .iter()
+            .any(|e| matches!(e, UIEvent::VoiceStarted { voice, .. } if *voice == after)),
+        "trigger after cooldown accepted"
+    );
+    rig.handle.stop_voice_immediate(first);
+    rig.handle.stop_voice_immediate(after);
+    rig.block();
+
+    // 4. Flooding > 48 SFX never drops music playing in slots 0..16.
+    rig.send(EngineMessage::SetCueSfx {
+        bank_id: 0,
+        cue_id: sfx,
+        sfx: opentone_runtime::SfxSettings {
+            max_instances: 0,
+            steal: opentone_runtime::VoiceSteal::Oldest,
+            cooldown_ms: 0,
+            pitch_range_semitones: (-2.0, 2.0),
+            gain_range_db: (-3.0, 0.0),
+        },
+    });
+    rig.send(EngineMessage::Play);
+    rig.block();
+    for _ in 0..60 {
+        rig.handle.play_sfx(0, sfx, Default::default());
+    }
+    rig.block();
+    // Mute SFX bus so only music remains; music must still be playing at 0.5!
+    rig.handle.set_bus_mute("SFX", true);
+    for _ in 0..8 {
+        rig.block();
+    }
+    let out = left(&rig.block());
+    assert!(
+        (out[100] - 0.5).abs() < 1e-3,
+        "music survived 60 rapid SFX triggers: {}",
+        out[100]
+    );
+}
+
+#[test]
+fn resume_position_remembers_exit_playhead_and_clears_on_stop_or_explicit_clear() {
+    let mut rig = two_cue_rig(0);
+    // Cue 0 (Surface) enters with ResumePosition; Cue 1 (Combat) enters from Start.
+    rig.send(EngineMessage::SetCueEnter {
+        bank_id: 0,
+        cue_id: 0,
+        enter: opentone_runtime::Enter {
+            entry: opentone_runtime::EnterAt::ResumePosition,
+            ..Default::default()
+        },
+    });
+    rig.send(EngineMessage::SetCueLeave {
+        bank_id: 0,
+        cue_id: 0,
+        leave: opentone_runtime::Leave {
+            exit: opentone_runtime::ExitAt::Now,
+            ..Default::default()
+        },
+    });
+    rig.send(EngineMessage::SetCueLeave {
+        bank_id: 0,
+        cue_id: 1,
+        leave: opentone_runtime::Leave {
+            exit: opentone_runtime::ExitAt::Now,
+            ..Default::default()
+        },
+    });
+
+    // Play Surface for 4 blocks (2048 frames), then transition to Combat.
+    rig.send(EngineMessage::Play);
+    for _ in 0..4 {
+        rig.block();
+    }
+    let left_surface_at = rig.last_playhead().unwrap();
+    assert_eq!(left_surface_at, 4 * BLOCK as u64);
+
+    rig.handle.transition_to(0, 1);
+    rig.block(); // hands over to Combat at 0 and advances 1 block
+    rig.block(); // Combat plays on
+
+    // Return to Surface: must resume right at `left_surface_at` (2048), not 0!
+    rig.events.clear();
+    rig.handle.transition_to(0, 0);
+    rig.block();
+    let resumed_at = rig.events.iter().find_map(|e| match e {
+        UIEvent::CueChanged {
+            voice: 0,
+            bank_id: 0,
+            cue_id: 0,
+            position,
+        } => Some(*position),
+        _ => None,
+    });
+    assert_eq!(
+        resumed_at,
+        Some(left_surface_at),
+        "Surface resumed where it left off before Combat"
+    );
+
+    // Explicit clear_resume_position resets only that cue back to 0.
+    rig.handle.transition_to(0, 1);
+    rig.block();
+    rig.handle.clear_resume_position(0, 0);
+    rig.events.clear();
+    rig.handle.transition_to(0, 0);
+    rig.block();
+    let after_clear = rig.events.iter().find_map(|e| match e {
+        UIEvent::CueChanged {
+            voice: 0,
+            bank_id: 0,
+            cue_id: 0,
+            position,
+        } => Some(*position),
+        _ => None,
+    });
+    assert_eq!(
+        after_clear,
+        Some(0),
+        "explicit clear resets resume position"
+    );
+
+    // Stop also clears all remembered resume positions.
+    rig.block();
+    rig.handle.transition_to(0, 1);
+    rig.block();
+    rig.send(EngineMessage::Stop);
+    rig.block();
+    rig.events.clear();
+    rig.handle.transition_to(0, 0);
+    rig.block();
+    let after_stop = rig.events.iter().find_map(|e| match e {
+        UIEvent::CueChanged {
+            voice: 0,
+            bank_id: 0,
+            cue_id: 0,
+            position,
+        } => Some(*position),
+        _ => None,
+    });
+    assert_eq!(after_stop, Some(0), "Stop clears resume positions");
 }

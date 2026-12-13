@@ -1,7 +1,7 @@
 //! Moving the timeline's view: scrolling, zooming, zoom-to-fit and following the playhead.
 
-use daw_core::state::DawState;
-use daw_core::utils::coordinates::pixels_to_samples;
+use opentone_core::state::DawState;
+use opentone_core::utils::coordinates::pixels_to_samples;
 
 /// Zoom per point of vertical wheel movement: one mouse-wheel notch (40 points in egui, spread
 /// over a few frames) zooms by about 10% in all, and a touchpad's small steps zoom smoothly.

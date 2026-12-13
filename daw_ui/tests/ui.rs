@@ -3,17 +3,17 @@
 
 use std::sync::Arc;
 
-use daw_core::dialogs::NoDialogs;
-use daw_core::handlers::selection::SelectionHandler;
-use daw_core::state::DawState;
-use daw_ui::app::draw_ui;
 use egui::{Key, Modifiers};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use runtime::{
+use opentone_core::dialogs::NoDialogs;
+use opentone_core::handlers::selection::SelectionHandler;
+use opentone_core::state::DawState;
+use opentone_runtime::{
     AudioData, AudioEngineHandle, Clip, Element, ElementType, EngineMessage, LoadPriority,
     ParameterDef, create_engine,
 };
+use opentone_ui::app::draw_ui;
 use serde_json::{Value, json};
 
 const SR: u32 = 48_000;
@@ -22,7 +22,7 @@ struct App {
     state: DawState,
     engine: AudioEngineHandle,
     /// The audio side, rendered by hand where a test needs playback (see `render`).
-    audio: runtime::AudioEngine,
+    audio: opentone_runtime::AudioEngine,
 }
 
 fn clip(name: &str) -> Clip {
@@ -141,7 +141,7 @@ fn a_track_volume_follows_a_parameter_set_in_the_inspector() {
     // With no parameter yet: "intensity", rising from silence to 0 dB across 0 to 1.
     assert_eq!(
         curve(&harness),
-        Some(runtime::VolumeCurve::new(
+        Some(opentone_runtime::VolumeCurve::new(
             "intensity",
             [(0.0, f32::NEG_INFINITY), (1.0, 0.0)]
         ))
@@ -251,7 +251,7 @@ fn the_crossfade_curve_is_chosen_in_the_inspector() {
     harness.run_steps(2);
     assert_eq!(
         element(&harness, 1).crossfade_curve(),
-        runtime::CrossfadeCurve::Linear
+        opentone_runtime::CrossfadeCurve::Linear
     );
     harness
         .get_by_role_and_label(egui::accesskit::Role::ComboBox, "Curve")
@@ -260,7 +260,7 @@ fn the_crossfade_curve_is_chosen_in_the_inspector() {
     click(&mut harness, "Equal power");
     assert_eq!(
         element(&harness, 1).crossfade_curve(),
-        runtime::CrossfadeCurve::EqualPower
+        opentone_runtime::CrossfadeCurve::EqualPower
     );
     assert_eq!(
         element(&harness, 1).behavior_params,
@@ -287,9 +287,9 @@ fn a_conditional_switch_is_set_in_the_inspector() {
     click(&mut harness, "Linear");
     assert_eq!(
         switch(&harness),
-        Some(runtime::element::ConditionalSwitch {
+        Some(opentone_runtime::element::ConditionalSwitch {
             fade_ms: 50,
-            curve: runtime::CrossfadeCurve::Linear,
+            curve: opentone_runtime::CrossfadeCurve::Linear,
             at_next_pass: true,
         })
     );
@@ -717,7 +717,7 @@ fn save_in_the_prompt_saves_then_goes_on() {
     harness.get_all_by_label("Save").last().unwrap().click();
     harness.run_steps(3);
     let saved = std::fs::File::open(&path).expect("the project was saved");
-    let project = file_format::project::load::load_project_from_reader(saved).unwrap();
+    let project = opentone_format::project::load::load_project_from_reader(saved).unwrap();
     assert_eq!(
         project.session.banks[0].cues[0].layers[0].elements.len(),
         1,
@@ -1235,7 +1235,7 @@ fn the_snap_grid_shows_over_the_tracks_and_thins_out_when_zoomed_out() {
     // Every 100 ms, at 100 px a second: a line every 10 px.
     let lines = grid_lines(&harness);
     assert!(!lines.is_empty());
-    let track_bg = daw_ui::ui::theme::of(&harness.ctx).track_bg_primary;
+    let track_bg = opentone_ui::ui::theme::of(&harness.ctx).track_bg_primary;
     let background = harness
         .output()
         .shapes
@@ -1427,10 +1427,10 @@ fn the_element_menu_quantizes() {
         });
     harness.state_mut().state.select_element(1);
     harness.run_steps(2);
-    daw_ui::ui::context_menu::ContextMenu::open(
+    opentone_ui::ui::context_menu::ContextMenu::open(
         &mut harness.state_mut().state,
         egui::pos2(500.0, 400.0),
-        daw_core::state::MenuTarget::Element { element_id: 1 },
+        opentone_core::state::MenuTarget::Element { element_id: 1 },
     );
     harness.run_steps(2);
     click(&mut harness, "Quantize to Grid");
@@ -1442,20 +1442,20 @@ fn the_clip_menu_edits_the_clip() {
     let mut harness = harness(app());
     harness.state_mut().state.select_clip(1);
     let pos = egui::pos2(500.0, 400.0);
-    daw_ui::ui::context_menu::ContextMenu::open(
+    opentone_ui::ui::context_menu::ContextMenu::open(
         &mut harness.state_mut().state,
         pos,
-        daw_core::state::MenuTarget::Clip { clip_id: 1 },
+        opentone_core::state::MenuTarget::Clip { clip_id: 1 },
     );
     harness.run_steps(2);
     assert!(harness.query_by_label("Add Empty Element Here").is_none());
     click(&mut harness, "Silence");
     assert_eq!(element(&harness, 0).clips[1].gain, 0.0);
 
-    daw_ui::ui::context_menu::ContextMenu::open(
+    opentone_ui::ui::context_menu::ContextMenu::open(
         &mut harness.state_mut().state,
         pos,
-        daw_core::state::MenuTarget::Clip { clip_id: 1 },
+        opentone_core::state::MenuTarget::Clip { clip_id: 1 },
     );
     harness.run_steps(2);
     click(&mut harness, "Select Its Element");
@@ -1564,7 +1564,7 @@ fn files_and_folders_dropped_on_the_window_are_imported() {
     );
     assert_eq!(
         harness.state().state.status_message.as_deref(),
-        Some("Imported 4 file(s); 1 not WAV audio this can play: notes.mp3")
+        Some("Imported 4 file(s); 1 not supported audio this can play: notes.mp3")
     );
 
     drop(&mut harness, &[&loose]);
@@ -1608,7 +1608,7 @@ fn imported_assets_are_an_unsaved_change() {
 
     click(&mut harness, "Save");
     let saved = std::fs::File::open(&path).expect("Save wrote the project file");
-    let project = file_format::project::load::load_project_from_reader(saved).unwrap();
+    let project = opentone_format::project::load::load_project_from_reader(saved).unwrap();
     assert_eq!(project.assets.len(), 1, "with the asset");
     assert_eq!(harness.state().state.window_title, "song.rgxproj - Regxis");
     assert!(harness.query_by_label("Modified").is_none());
@@ -1737,7 +1737,7 @@ fn parameters_are_defined_in_the_inspector() {
 
 /// Top edges of the waveform lines painted in the last frame, left to right.
 fn waveform_tops(harness: &Harness<'_, App>) -> Vec<(f32, f32)> {
-    let color = daw_ui::ui::theme::of(&harness.ctx).clip_waveform;
+    let color = opentone_ui::ui::theme::of(&harness.ctx).clip_waveform;
     let mut tops: Vec<(f32, f32)> = harness
         .output()
         .shapes
@@ -1799,7 +1799,7 @@ fn assets_are_auditioned_from_the_asset_list() {
     write_wav(&a);
     write_wav(&b);
     let mut harness = harness(app());
-    daw_core::handlers::assets::import_paths(
+    opentone_core::handlers::assets::import_paths(
         &mut harness.state_mut().state,
         [a.clone(), b.clone()],
     );
@@ -2000,7 +2000,7 @@ fn zoomed_drag_app() -> Harness<'static, App> {
     harness
 }
 
-fn kick(harness: &Harness<'_, App>) -> runtime::Clip {
+fn kick(harness: &Harness<'_, App>) -> opentone_runtime::Clip {
     element(harness, 0)
         .clips
         .iter()
@@ -2111,7 +2111,7 @@ fn render(harness: &mut Harness<'_, App>, frames: usize) {
 }
 
 fn outlined_clips(harness: &Harness<'_, App>) -> usize {
-    let color = daw_ui::ui::theme::of(&harness.ctx).clip_playing_stroke;
+    let color = opentone_ui::ui::theme::of(&harness.ctx).clip_playing_stroke;
     harness
         .output()
         .shapes
@@ -2312,7 +2312,7 @@ fn missing_files_are_shown_and_relinked_from_one_folder() {
         .find(|e| e.id == 1)
         .unwrap();
     for (offset, name) in [(0, "a.wav"), (SR as u64 / 2, "b.wav")] {
-        let mut clip = runtime::Clip::missing(format!("/gone/{name}"), name, offset, 4800);
+        let mut clip = opentone_runtime::Clip::missing(format!("/gone/{name}"), name, offset, 4800);
         clip.id = 10 + offset;
         clip.element_id = 1;
         target.add_clip(clip);
@@ -2347,10 +2347,10 @@ fn missing_files_are_shown_and_relinked_from_one_folder() {
     assert_eq!(element(&harness, 1).clips.len(), 2, "the clips are kept");
 
     // The clip menu offers to find it.
-    daw_ui::ui::context_menu::ContextMenu::open(
+    opentone_ui::ui::context_menu::ContextMenu::open(
         &mut harness.state_mut().state,
         egui::pos2(500.0, 400.0),
-        daw_core::state::MenuTarget::Clip { clip_id: 10 },
+        opentone_core::state::MenuTarget::Clip { clip_id: 10 },
     );
     harness.run_steps(4);
     harness.get_by_label("Locate File…");
@@ -2358,7 +2358,7 @@ fn missing_files_are_shown_and_relinked_from_one_folder() {
 
     // Found one: the other is in the same folder, and comes too.
     let app = harness.state_mut();
-    daw_core::handlers::commands::relink(
+    opentone_core::handlers::commands::relink(
         &mut app.state,
         &mut app.engine,
         "/gone/a.wav",
@@ -2416,7 +2416,7 @@ fn master_volume_fade_and_load_priority_are_set_in_the_editor() {
     harness.run_steps(3);
     click(&mut harness, "On demand");
     let bank = harness.state().engine.session().get_bank(0).unwrap();
-    assert_eq!(bank.load_priority, runtime::LoadPriority::OnDemand);
+    assert_eq!(bank.load_priority, opentone_runtime::LoadPriority::OnDemand);
     assert!(bank.is_loaded, "the editor keeps the bank loaded");
 }
 
@@ -2585,8 +2585,8 @@ fn finish_loading(harness: &mut Harness<'_, App>) {
 
 #[test]
 fn recent_projects_are_listed_reopened_and_cleared_of_missing_files() {
-    use daw_core::recent::RecentProjects;
     use egui_kittest::kittest::NodeT;
+    use opentone_core::recent::RecentProjects;
     let dir = temp_dir("recent");
     let list = dir.join("config/recent.json");
     let mut harness = harness(app());
@@ -2626,7 +2626,7 @@ fn recent_projects_are_listed_reopened_and_cleared_of_missing_files() {
     click(&mut harness, "Don't Save");
     finish_loading(&mut harness);
     assert_eq!(
-        daw_core::handlers::project::project_name(&harness.state().state),
+        opentone_core::handlers::project::project_name(&harness.state().state),
         "song.rgxproj"
     );
     assert_eq!(element_names(&harness), ["Conditional", "Crossfade"]);
@@ -2649,7 +2649,7 @@ fn recent_projects_are_listed_reopened_and_cleared_of_missing_files() {
 
 #[test]
 fn the_last_project_reopens_at_startup_unless_turned_off() {
-    use daw_core::recent::RecentProjects;
+    use opentone_core::recent::RecentProjects;
     let dir = temp_dir("reopen");
     let list = dir.join("recent.json");
     let song = dir.join("song.rgxproj");
@@ -2667,7 +2667,7 @@ fn the_last_project_reopens_at_startup_unless_turned_off() {
         let (engine, audio) = create_engine(SR, 2);
         let mut state = DawState::new(SR);
         state.recent = Some(RecentProjects::load(list.to_path_buf()));
-        daw_core::handlers::project::reopen_last_project(&mut state, &engine);
+        opentone_core::handlers::project::reopen_last_project(&mut state, &engine);
         harness(App {
             state,
             engine,
@@ -2677,7 +2677,7 @@ fn the_last_project_reopens_at_startup_unless_turned_off() {
     let mut reopened = start(&list);
     finish_loading(&mut reopened);
     assert_eq!(
-        daw_core::handlers::project::project_name(&reopened.state().state),
+        opentone_core::handlers::project::project_name(&reopened.state().state),
         "song.rgxproj"
     );
 
@@ -2687,7 +2687,7 @@ fn the_last_project_reopens_at_startup_unless_turned_off() {
     let fresh = start(&list);
     assert!(fresh.state().state.pending_project.is_none());
     assert_eq!(
-        daw_core::handlers::project::project_name(&fresh.state().state),
+        opentone_core::handlers::project::project_name(&fresh.state().state),
         "Untitled"
     );
 
@@ -2765,7 +2765,7 @@ fn copied_elements_paste_into_other_cues_and_banks() {
         "behavior and all"
     );
     assert_eq!(element.clips[0].asset_id, "/audio/kick.wav");
-    let selected = daw_core::handlers::commands::selected_elements(&harness.state().state);
+    let selected = opentone_core::handlers::commands::selected_elements(&harness.state().state);
     let ids: Vec<u64> = cue.layers[0].elements.iter().map(|e| e.id).collect();
     assert_eq!(selected, ids, "what was pasted is selected");
     assert_eq!(
@@ -3174,7 +3174,7 @@ fn ruler_pos(harness: &Harness<'_, App>, seconds: f32) -> egui::Pos2 {
     )
 }
 
-fn cue_of(harness: &Harness<'_, App>, cue_id: u64) -> runtime::Cue {
+fn cue_of(harness: &Harness<'_, App>, cue_id: u64) -> opentone_runtime::Cue {
     let bank = harness.state().engine.session().get_bank(0).unwrap();
     bank.get_cue(cue_id).unwrap().clone()
 }
@@ -3226,10 +3226,13 @@ fn markers_and_jump_regions_are_added_on_the_ruler_and_edited_in_the_inspector()
     assert_eq!((jump.start, jump.end), (S, 3 * S));
     assert_eq!(
         jump.condition.as_ref().map(|c| (c.key.as_str(), c.op)),
-        Some(("intensity", runtime::CmpOp::Lt))
+        Some(("intensity", opentone_runtime::CmpOp::Lt))
     );
-    assert_eq!(jump.at, runtime::JumpAt::NextMarker { named: None });
-    assert_eq!(jump.to, runtime::JumpTo::Marker("exit".into()));
+    assert_eq!(
+        jump.at,
+        opentone_runtime::JumpAt::NextMarker { named: None }
+    );
+    assert_eq!(jump.to, opentone_runtime::JumpTo::Marker("exit".into()));
 
     // Delete removes the selected region; undo brings it back.
     press(&mut harness, Modifiers::NONE, Key::Delete);
@@ -3260,8 +3263,11 @@ fn a_cue_change_is_set_up_in_the_inspector_and_tried_from_the_bank_list() {
     choose(&mut harness, "Leave", "at the next marker");
     choose(&mut harness, "Enter", "where the other cue was");
     let cue = cue_of(&harness, 0);
-    assert_eq!(cue.leave.exit, runtime::ExitAt::NextMarker { named: None });
-    assert_eq!(cue.enter.entry, runtime::EnterAt::SamePosition);
+    assert_eq!(
+        cue.leave.exit,
+        opentone_runtime::ExitAt::NextMarker { named: None }
+    );
+    assert_eq!(cue.enter.entry, opentone_runtime::EnterAt::SamePosition);
     choose(&mut harness, "Leave", "at once");
 
     // While playing, the other cue's menu changes to it; the editor follows the change.
@@ -3337,8 +3343,8 @@ fn leave_enter_stinger_and_rules_are_set_in_the_cue_section() {
     assert_eq!(cue.enter.fade_in_ms, 25);
     assert_eq!(
         cue.stinger,
-        runtime::StingerSettings {
-            at: runtime::StingerAt::NextMarker { named: None },
+        opentone_runtime::StingerSettings {
+            at: opentone_runtime::StingerAt::NextMarker { named: None },
             not_within_ms: 300,
         }
     );
@@ -3521,7 +3527,7 @@ fn labels_and_ducking_are_set_in_the_editor() {
 #[test]
 fn the_editor_watches_a_running_game_over_its_live_link() {
     // The game: an engine of its own, playing its default cue, sharing it on a free port.
-    let (mut game, mut game_audio) = runtime::create_engine(SR, 2);
+    let (mut game, mut game_audio) = opentone_runtime::create_engine(SR, 2);
     let port = game.enable_live_link(0).unwrap();
     game.send(EngineMessage::Play);
 
@@ -3613,7 +3619,7 @@ fn a_tempo_marker_is_added_on_the_ruler_and_gives_beats_and_bars() {
     // The metre set in the inspector; snapping to bars follows it.
     choose(&mut harness, "Metre", "8");
     assert_eq!(cue_of(&harness, 0).tempo[0].beat_unit, 8);
-    harness.state_mut().state.snap_to = daw_core::state::SnapTo::Bar;
+    harness.state_mut().state.snap_to = opentone_core::state::SnapTo::Bar;
     // 120 BPM in 4/8: bars every two seconds from 1 s.
     let snapper = harness.state().state.snapper();
     assert_eq!(snapper.snap((S * 22 / 10) as i64), 3 * S as i64);
@@ -3632,7 +3638,10 @@ fn a_tempo_marker_is_added_on_the_ruler_and_gives_beats_and_bars() {
     harness.state_mut().state.clear_selection();
     harness.run_steps(3);
     choose(&mut harness, "Leave", "on the next bar");
-    assert_eq!(cue_of(&harness, 0).leave.exit, runtime::ExitAt::NextBar);
+    assert_eq!(
+        cue_of(&harness, 0).leave.exit,
+        opentone_runtime::ExitAt::NextBar
+    );
 }
 
 #[test]
@@ -3644,10 +3653,12 @@ fn an_effect_is_added_to_a_track_and_follows_a_parameter() {
     let effects = |harness: &Harness<'_, App>| cue_of(harness, 0).layers[0].effects.clone();
     assert_eq!(
         effects(&harness),
-        [runtime::Effect::new(runtime::EffectKind::LowPass {
-            cutoff_hz: 2000.0,
-            q: 0.707
-        })]
+        [opentone_runtime::Effect::new(
+            opentone_runtime::EffectKind::LowPass {
+                cutoff_hz: 2000.0,
+                q: 0.707
+            }
+        )]
     );
     harness.get_all_by_label("follows").next().unwrap().click();
     harness.run_steps(3);
@@ -3730,7 +3741,7 @@ fn four_or_more_overlapping_clips_stay_clickable() {
     let mut harness = harness(app());
     // Element 0 already has 2 overlapping clips at offset 0; add 3 more (5 lanes total).
     for i in 0..3 {
-        let data = runtime::AudioData::new(
+        let data = opentone_runtime::AudioData::new(
             format!("extra_{i}.wav"),
             format!("/audio/extra_{i}.wav"),
             SR,
@@ -3927,7 +3938,7 @@ fn switching_to_empty_bank_or_other_cue_clears_selection_and_active_cue() {
     harness.state_mut().state.select_clip(0);
     harness.state_mut().engine.send(EngineMessage::CreateBank {
         name: "Empty Bank".into(),
-        load_priority: runtime::LoadPriority::Essential,
+        load_priority: opentone_runtime::LoadPriority::Essential,
     });
     harness.run_steps(3);
 
@@ -3944,9 +3955,9 @@ fn a_drag_released_outside_the_window_ends() {
     let mut harness = harness(app());
     // The pointer is away (released outside the window): the drag is called off.
     harness.state_mut().state.interaction.dragging_element =
-        Some(daw_core::state::ElementDragState {
+        Some(opentone_core::state::ElementDragState {
             element_id: 1,
-            offset: daw_core::utils::geometry::Vec2::ZERO,
+            offset: opentone_core::utils::geometry::Vec2::ZERO,
             original_layer_id: 0,
         });
     harness.run_steps(2);
@@ -3960,9 +3971,9 @@ fn a_drag_released_outside_the_window_ends() {
     // Back over the window with the button up, the release never seen: it ends there.
     let pos = timeline_pos(&harness, 3.0, 70.0);
     harness.state_mut().state.interaction.dragging_element =
-        Some(daw_core::state::ElementDragState {
+        Some(opentone_core::state::ElementDragState {
             element_id: 1,
-            offset: daw_core::utils::geometry::Vec2::ZERO,
+            offset: opentone_core::utils::geometry::Vec2::ZERO,
             original_layer_id: 0,
         });
     harness
@@ -3978,7 +3989,7 @@ fn deleting_the_selected_track_drops_its_selection() {
     let mut harness = harness(app());
     harness.state_mut().state.selection.selected_layer_id = Some(0);
     let app = harness.state_mut();
-    daw_core::handlers::commands::delete_track(&mut app.state, &mut app.engine, 0);
+    opentone_core::handlers::commands::delete_track(&mut app.state, &mut app.engine, 0);
     assert_eq!(harness.state().state.selection.selected_layer_id, None);
 }
 
@@ -4128,12 +4139,12 @@ fn an_alt_drag_keeps_setting_the_gain_after_its_clip_scrolls_out_of_view() {
 #[test]
 fn a_follow_with_more_than_two_points_keeps_them_through_other_edits() {
     let mut harness = harness(app());
-    let mut effect = runtime::Effect::new(runtime::EffectKind::LowPass {
+    let mut effect = opentone_runtime::Effect::new(opentone_runtime::EffectKind::LowPass {
         cutoff_hz: 2000.0,
         q: 0.707,
     });
     let points = vec![(0.0, 200.0), (0.5, 8000.0), (1.0, 1000.0)];
-    effect.follow.push(runtime::Follow {
+    effect.follow.push(opentone_runtime::Follow {
         setting: "cutoff_hz".into(),
         parameter: "intensity".into(),
         points: points.clone(),
@@ -4193,7 +4204,7 @@ fn command_click_adds_an_element_to_the_selection_as_cmd_does_on_macos() {
         .events
         .push(egui::Event::ModifiersChanged(Modifiers::NONE));
     harness.run_steps(1);
-    let selected = daw_core::handlers::commands::selected_elements(&harness.state().state);
+    let selected = opentone_core::handlers::commands::selected_elements(&harness.state().state);
     assert_eq!(selected, [0, 1], "both elements selected");
 }
 
@@ -4264,43 +4275,43 @@ fn panels_can_be_embedded_into_arbitrary_host_uis_without_root_panels() {
         .build_ui_state(
             |ui, app: &mut App| {
                 let ctx = ui.ctx().clone();
-                daw_ui::app::tick(&mut app.state, &mut app.engine, &ctx);
+                opentone_ui::app::tick(&mut app.state, &mut app.engine, &ctx);
                 egui::CentralPanel::default().show(ui, |ui| {
                     ui.columns(3, |cols| {
-                        daw_ui::ui::bank_browser::BankBrowser::show_contents(
+                        opentone_ui::ui::bank_browser::BankBrowser::show_contents(
                             &mut app.state,
                             &mut app.engine,
                             &NoDialogs,
                             &mut cols[0],
                         );
-                        daw_ui::app::show_timeline_pane(
+                        opentone_ui::app::show_timeline_pane(
                             &mut app.state,
                             &mut app.engine,
                             &mut cols[1],
                         );
-                        daw_ui::ui::inspector::Inspector::show_contents(
+                        opentone_ui::ui::inspector::Inspector::show_contents(
                             &mut app.state,
                             &mut app.engine,
                             &mut cols[2],
                         );
                     });
                     ui.separator();
-                    daw_ui::ui::asset_browser::AssetBrowser::show_contents(
+                    opentone_ui::ui::asset_browser::AssetBrowser::show_contents(
                         &mut app.state,
                         &mut app.engine,
                         &NoDialogs,
                         None,
                         ui,
                     );
-                    daw_ui::ui::status_panel::StatusPanel::show_contents(
+                    opentone_ui::ui::status_panel::StatusPanel::show_contents(
                         &mut app.state,
                         &mut app.engine,
                         &NoDialogs,
                         ui,
                     );
-                    daw_ui::ui::game_panel::show_contents(&mut app.state, ui);
+                    opentone_ui::ui::game_panel::show_contents(&mut app.state, ui);
                 });
-                daw_ui::app::show_overlays(&mut app.state, &mut app.engine, &NoDialogs, &ctx);
+                opentone_ui::app::show_overlays(&mut app.state, &mut app.engine, &NoDialogs, &ctx);
             },
             app(),
         );
@@ -4314,19 +4325,19 @@ fn panels_can_be_embedded_into_arbitrary_host_uis_without_root_panels() {
 fn embedded_options_hide_standalone_controls_and_yield_save_shortcut() {
     use std::cell::Cell;
     struct CountingDialogs(Cell<usize>);
-    impl daw_core::dialogs::FileDialogs for CountingDialogs {
-        fn pick_file(&self, _: &daw_core::dialogs::FileRequest) -> Option<std::path::PathBuf> {
+    impl opentone_core::dialogs::FileDialogs for CountingDialogs {
+        fn pick_file(&self, _: &opentone_core::dialogs::FileRequest) -> Option<std::path::PathBuf> {
             self.0.set(self.0.get() + 1);
             None
         }
         fn pick_files(
             &self,
-            _: &daw_core::dialogs::FileRequest,
+            _: &opentone_core::dialogs::FileRequest,
         ) -> Option<Vec<std::path::PathBuf>> {
             self.0.set(self.0.get() + 1);
             None
         }
-        fn save_file(&self, _: &daw_core::dialogs::FileRequest) -> Option<std::path::PathBuf> {
+        fn save_file(&self, _: &opentone_core::dialogs::FileRequest) -> Option<std::path::PathBuf> {
             self.0.set(self.0.get() + 1);
             None
         }
@@ -4343,24 +4354,24 @@ fn embedded_options_hide_standalone_controls_and_yield_save_shortcut() {
         .build_ui_state(
             |ui, host: &mut Embedded| {
                 let ctx = ui.ctx().clone();
-                daw_ui::app::tick(&mut host.app.state, &mut host.app.engine, &ctx);
-                daw_ui::app::handle_shortcuts_with(
+                opentone_ui::app::tick(&mut host.app.state, &mut host.app.engine, &ctx);
+                opentone_ui::app::handle_shortcuts_with(
                     &mut host.app.state,
                     &mut host.app.engine,
                     &host.dialogs,
-                    daw_ui::app::ShortcutOptions::embedded(),
+                    opentone_ui::app::ShortcutOptions::embedded(),
                     &ctx,
                 );
                 egui::CentralPanel::default().show(ui, |ui| {
-                    daw_ui::ui::status_panel::StatusPanel::show_contents_with(
+                    opentone_ui::ui::status_panel::StatusPanel::show_contents_with(
                         &mut host.app.state,
                         &mut host.app.engine,
                         &host.dialogs,
-                        daw_ui::ui::status_panel::StatusOptions::embedded(),
+                        opentone_ui::ui::status_panel::StatusOptions::embedded(),
                         ui,
                     );
                 });
-                let outcome = daw_ui::app::show_overlays(
+                let outcome = opentone_ui::app::show_overlays(
                     &mut host.app.state,
                     &mut host.app.engine,
                     &host.dialogs,
@@ -4395,7 +4406,7 @@ fn embedded_options_hide_standalone_controls_and_yield_save_shortcut() {
     // Unsaved close prompt reports `close_confirmed` without emitting ViewportCommand::Close.
     {
         let host = harness.state_mut();
-        assert!(daw_ui::ui::unsaved_prompt::should_intercept_close(
+        assert!(opentone_ui::ui::unsaved_prompt::should_intercept_close(
             &mut host.app.state,
             &host.app.engine,
             true,
@@ -4416,16 +4427,16 @@ fn embedded_options_hide_standalone_controls_and_yield_save_shortcut() {
 
 #[test]
 fn an_embedded_editor_lets_go_of_its_theme_and_shows_its_shortcuts_on_question_mark() {
-    use daw_ui::ui::theme::{self, Theme};
+    use opentone_ui::ui::theme::{self, Theme};
     struct Host {
-        editor: daw_ui::AudioEditor,
+        editor: opentone_ui::AudioEditor,
         engine: AudioEngineHandle,
-        _audio: runtime::AudioEngine,
+        _audio: opentone_runtime::AudioEngine,
     }
     let (engine, audio) = create_engine(SR, 2);
-    let editor = daw_ui::AudioEditor::with_config(
+    let editor = opentone_ui::AudioEditor::with_config(
         SR,
-        daw_ui::EmbedConfig {
+        opentone_ui::EmbedConfig {
             theme: Some(Theme::windows95()),
             ..Default::default()
         },
@@ -4466,14 +4477,14 @@ fn an_embedded_editor_lets_go_of_its_theme_and_shows_its_shortcuts_on_question_m
 
 #[test]
 fn custom_context_theme_controls_timeline_painting() {
-    let mut custom = daw_ui::ui::theme::Theme::windows95();
+    let mut custom = opentone_ui::ui::theme::Theme::windows95();
     custom.timeline_bg = egui::Color32::from_rgb(12, 34, 56);
     let expected = custom.timeline_bg;
     let mut harness = Harness::builder()
         .with_size(egui::vec2(1200.0, 800.0))
         .build_ui_state(
             move |ui, app: &mut App| {
-                daw_ui::ui::theme::set(ui.ctx(), custom.clone());
+                opentone_ui::ui::theme::set(ui.ctx(), custom.clone());
                 draw_ui(&mut app.state, &mut app.engine, &NoDialogs, ui);
             },
             app(),
@@ -4500,15 +4511,15 @@ fn audio_editor_facade_drives_embedded_panes_and_host_project_lifecycle() {
     write_wav(&wav);
 
     struct Host {
-        editor: daw_ui::AudioEditor,
+        editor: opentone_ui::AudioEditor,
         engine: AudioEngineHandle,
-        _audio: runtime::AudioEngine,
+        _audio: opentone_runtime::AudioEngine,
     }
 
     let (engine, audio) = create_engine(SR, 2);
-    let editor = daw_ui::AudioEditor::with_config(
+    let editor = opentone_ui::AudioEditor::with_config(
         SR,
-        daw_ui::EmbedConfig {
+        opentone_ui::EmbedConfig {
             asset_root: Some(asset_root.clone()),
             ..Default::default()
         },

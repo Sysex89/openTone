@@ -1,5 +1,5 @@
 use crate::cue::timeline::{
-    Beat, CueRule, Enter, EnterAt, Jump, Leave, Marker, StingerSettings, TempoMarker,
+    Beat, CueRule, Enter, EnterAt, Jump, Leave, Marker, SfxSettings, StingerSettings, TempoMarker,
 };
 use crate::layer::Layer;
 
@@ -30,8 +30,12 @@ pub struct Cue {
     pub enter: Enter,
     /// How it plays as a stinger.
     pub stinger: StingerSettings,
+    /// How it plays when triggered as an SFX via `play_sfx`.
+    pub sfx: SfxSettings,
     /// How changes to particular cues go, in place of the cues' own settings.
     pub rules: Vec<CueRule>,
+    /// Name of the mixer bus this cue routes through (default `"Music"`).
+    pub bus: String,
 
     // Counters for generating IDs
     layer_id_counter: u64,
@@ -59,7 +63,9 @@ impl Cue {
             leave: Leave::default(),
             enter: Enter::default(),
             stinger: StingerSettings::default(),
+            sfx: SfxSettings::default(),
             rules: Vec::new(),
+            bus: crate::session::DEFAULT_MUSIC_BUS.to_string(),
             layer_id_counter: 0,
             element_id_counter: 0,
             clip_id_counter: 0,
@@ -93,7 +99,7 @@ impl Cue {
     /// Replace the tempo map with the markers of a file, positions passed through `scale`.
     pub fn set_tempo_from_file(
         &mut self,
-        tempo: &[file_format::project::model::CueTempo],
+        tempo: &[opentone_format::project::model::CueTempo],
         scale: impl Fn(u64) -> u64,
     ) {
         self.tempo = Vec::new();
@@ -127,13 +133,13 @@ impl Cue {
             .min()
     }
 
-    /// Where a change to this cue enters it, by `entry`: `None` for where the cue being left
-    /// had got to.
+    /// Where a change to this cue enters it, by `entry`: `None` for dynamic positions
+    /// (`SamePosition` or `ResumePosition`) resolved on the audio thread.
     pub fn entry_position(&self, entry: &EnterAt) -> Option<u64> {
         match entry {
             EnterAt::Start => Some(0),
             EnterAt::Marker(name) => Some(self.marker_position(name).unwrap_or(0)),
-            EnterAt::SamePosition => None,
+            EnterAt::SamePosition | EnterAt::ResumePosition => None,
         }
     }
 

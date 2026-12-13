@@ -1,7 +1,7 @@
 //! Effects on a track: filters, EQ, delay and reverb, each setting optionally following an
 //! engine parameter (a cave's reverb, an underwater low-pass).
 
-use file_format::project::model as file;
+use opentone_format::project::model as file;
 
 /// What an effect does, and its settings.
 #[derive(Debug, Clone, PartialEq)]

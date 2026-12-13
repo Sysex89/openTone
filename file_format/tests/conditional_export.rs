@@ -1,4 +1,4 @@
-use file_format::{
+use opentone_format::{
     export::build::{ExportOptions, build_export},
     project::model::*,
 };
@@ -6,16 +6,19 @@ use file_format::{
 #[test]
 fn export_conditional_element_json_structure() {
     let project = Project {
-        version: file_format::version::CURRENT_PROJECT_VERSION,
+        version: opentone_format::version::CURRENT_PROJECT_VERSION,
         session: ProjectSession {
             sample_rate: 48000,
             master_volume: 1.0,
             fade_ms: 100,
+            buses: default_project_buses(),
             banks: vec![ProjectBank {
                 name: "Bank".into(),
-                load_priority: file_format::LoadPriority::Essential,
+                load_priority: opentone_format::LoadPriority::Essential,
                 cues: vec![ProjectCue {
                     tempo: Vec::new(),
+                    bus: default_bus_name(),
+                    sfx: Default::default(),
                     name: "Cue".into(),
                     layers: vec![ProjectLayer {
                         effects: Vec::new(),
@@ -107,7 +110,7 @@ fn export_conditional_element_json_structure() {
     let el = &cue.layers[0].elements[0];
     assert!(matches!(
         el.behavior,
-        file_format::export::model::RuntimePlaybackMode::Conditional
+        opentone_format::export::model::RuntimePlaybackMode::Conditional
     ));
     let params = el.params.as_ref().expect("params present");
     // Basic structural assertions

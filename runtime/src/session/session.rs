@@ -1,5 +1,5 @@
 use crate::bank::{Bank, BankId};
-use crate::session::{Ducking, ParameterDef, StateGroup};
+use crate::session::{Bus, BusId, Ducking, MAX_BUSES, ParameterDef, StateGroup, default_buses};
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 
@@ -26,7 +26,7 @@ impl Default for GlobalSettings {
             master_volume: 1.0,
             sample_rate: 48000,
             output_channels: 2,
-            fade_ms: file_format::project::model::default_fade_ms(),
+            fade_ms: opentone_format::project::model::default_fade_ms(),
             duck: Ducking::default(),
         }
     }
@@ -48,17 +48,22 @@ pub struct Session {
     pub parameter_labels: BTreeMap<String, Vec<(String, f32)>>,
     /// Named states a game sets, each playing a cue.
     pub state_groups: Vec<StateGroup>,
+    /// Named mixer buses (pre-seeded with `"Music"` and `"SFX"`).
+    pub buses: Vec<Bus>,
     /// The next link ID for linked elements (see [`crate::Element::link`]).
     pub next_link_id: u64,
 
     // Runtime state
     loaded_banks: Vec<BankId>,
     next_bank_id: BankId,
+    next_bus_id: BusId,
 }
 
 impl Session {
     /// Create a new empty session
     pub fn new(name: String) -> Self {
+        let buses = default_buses();
+        let next_bus_id = buses.iter().map(|b| b.id + 1).max().unwrap_or(0);
         Self {
             id: 0, // Will be assigned when saved
             name,
@@ -68,10 +73,58 @@ impl Session {
             parameters: BTreeMap::new(),
             parameter_labels: BTreeMap::new(),
             state_groups: Vec::new(),
+            buses,
             next_link_id: 0,
             loaded_banks: Vec::new(),
             next_bank_id: 0,
+            next_bus_id,
         }
+    }
+
+    /// Allocate a unique bus ID within this session.
+    pub fn allocate_bus_id(&mut self) -> BusId {
+        let id = self.next_bus_id;
+        self.next_bus_id += 1;
+        id
+    }
+
+    /// Replace the session's buses (e.g. when loading a project or export), seeding default
+    /// `"Music"` and `"SFX"` buses if `buses` is empty, and clamping to [`MAX_BUSES`].
+    pub fn set_buses(&mut self, mut buses: Vec<Bus>) {
+        if buses.is_empty() {
+            buses = default_buses();
+        }
+        buses.truncate(MAX_BUSES);
+        self.next_bus_id = buses
+            .iter()
+            .map(|b| b.id.saturating_add(1))
+            .max()
+            .unwrap_or(0);
+        self.buses = buses;
+    }
+
+    /// Slot index (`0..MAX_BUSES`) of the bus named `name`, falling back to `0` if not found.
+    pub fn bus_slot(&self, name: &str) -> u8 {
+        self.buses
+            .iter()
+            .position(|b| b.name == name)
+            .unwrap_or(0)
+            .min(MAX_BUSES - 1) as u8
+    }
+
+    /// Find a bus by name.
+    pub fn find_bus(&self, name: &str) -> Option<&Bus> {
+        self.buses.iter().find(|b| b.name == name)
+    }
+
+    /// Find a bus by ID.
+    pub fn get_bus(&self, id: BusId) -> Option<&Bus> {
+        self.buses.iter().find(|b| b.id == id)
+    }
+
+    /// Find a mutable bus by ID.
+    pub fn get_bus_mut(&mut self, id: BusId) -> Option<&mut Bus> {
+        self.buses.iter_mut().find(|b| b.id == id)
     }
 
     /// Mark a bank as loaded. Its audio is read by the engine handle (`LoadBank`), which has

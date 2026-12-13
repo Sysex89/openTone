@@ -1,9 +1,9 @@
-//! Conversions between the state's geometry (`daw_core::utils::geometry`) and egui's, for
+//! Conversions between the state's geometry (`opentone_core::utils::geometry`) and egui's, for
 //! where the UI hands positions to handlers or draws rectangles the state computed. The two
 //! sets of types live in different crates, so these are traits of the UI's own rather than
 //! `From` impls.
 
-use daw_core::utils::geometry::{Pos, Rect, Vec2};
+use opentone_core::utils::geometry::{Pos, Rect, Vec2};
 
 /// A value of the state's geometry, as egui's.
 pub trait ToEgui {

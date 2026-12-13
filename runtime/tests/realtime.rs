@@ -6,7 +6,7 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::sync::Arc;
 
-use runtime::{
+use opentone_runtime::{
     AudioData, AudioEngine, AudioEngineHandle, Clip, ElementType, EngineMessage, LoadPriority,
     create_engine,
 };
@@ -314,7 +314,7 @@ fn the_audio_thread_never_allocates() {
         bank_id: 0,
         cue_id: 0,
         layer_id: 0,
-        curve: Some(runtime::VolumeCurve::new(
+        curve: Some(opentone_runtime::VolumeCurve::new(
             "tension",
             [(0.0, f32::NEG_INFINITY), (0.5, -6.0), (1.0, 0.0)],
         )),
@@ -323,7 +323,7 @@ fn the_audio_thread_never_allocates() {
     // Gliding parameters: set while gliding, set at once, and a definition changed midway.
     rig.send(EngineMessage::DefineParameter {
         name: "tension".into(),
-        definition: Some(runtime::ParameterDef::default().with_speed(2.0, 4.0)),
+        definition: Some(opentone_runtime::ParameterDef::default().with_speed(2.0, 4.0)),
     });
     for value in [1.0, 0.0, 0.6] {
         rig.handle.set_parameter("tension", value);
@@ -354,7 +354,7 @@ fn the_audio_thread_never_allocates() {
     rig.render(2, 512);
     rig.send(EngineMessage::DefineParameter {
         name: "tension".into(),
-        definition: Some(runtime::ParameterDef::default().with_speed(0.5, 0.5)),
+        definition: Some(opentone_runtime::ParameterDef::default().with_speed(0.5, 0.5)),
     });
     rig.render(4, 512);
     rig.send(EngineMessage::SetClipGain {
@@ -374,7 +374,7 @@ fn the_audio_thread_never_allocates() {
             clip_id,
             fade_in_samples: 150,
             fade_out_samples: 300,
-            curve: runtime::CrossfadeCurve::EqualPower,
+            curve: opentone_runtime::CrossfadeCurve::EqualPower,
         });
         rig.render(3, 512);
     }
@@ -413,12 +413,12 @@ fn the_audio_thread_never_allocates() {
         .unwrap()
         .jumps[0]
         .clone();
-    jump.condition = Some(runtime::ParamCondition {
+    jump.condition = Some(opentone_runtime::ParamCondition {
         key: "tension".into(),
-        op: runtime::CmpOp::Lt,
+        op: opentone_runtime::CmpOp::Lt,
         value: 0.5,
     });
-    jump.at = runtime::JumpAt::NextMarker {
+    jump.at = opentone_runtime::JumpAt::NextMarker {
         named: Some("bar".into()),
     };
     rig.send(EngineMessage::SetJump {
@@ -429,8 +429,8 @@ fn the_audio_thread_never_allocates() {
     rig.send(EngineMessage::SetCueLeave {
         bank_id: 0,
         cue_id: 0,
-        leave: runtime::Leave {
-            exit: runtime::ExitAt::NextMarker {
+        leave: opentone_runtime::Leave {
+            exit: opentone_runtime::ExitAt::NextMarker {
                 named: Some("exit".into()),
             },
             ..Default::default()
@@ -439,8 +439,8 @@ fn the_audio_thread_never_allocates() {
     rig.send(EngineMessage::SetCueEnter {
         bank_id: 0,
         cue_id: 0,
-        enter: runtime::Enter {
-            entry: runtime::EnterAt::SamePosition,
+        enter: opentone_runtime::Enter {
+            entry: opentone_runtime::EnterAt::SamePosition,
             ..Default::default()
         },
     });
@@ -464,16 +464,16 @@ fn the_audio_thread_never_allocates() {
     rig.send(EngineMessage::SetCueStinger {
         bank_id: 0,
         cue_id: 1,
-        stinger: runtime::StingerSettings {
-            at: runtime::StingerAt::NextMarker { named: None },
+        stinger: opentone_runtime::StingerSettings {
+            at: opentone_runtime::StingerAt::NextMarker { named: None },
             not_within_ms: 50,
         },
     });
     rig.send(EngineMessage::SetCueLeave {
         bank_id: 0,
         cue_id: 0,
-        leave: runtime::Leave {
-            exit: runtime::ExitAt::NextMarker { named: None },
+        leave: opentone_runtime::Leave {
+            exit: opentone_runtime::ExitAt::NextMarker { named: None },
             fade_out_ms: Some(30),
             tail_ms: 40,
             ..Default::default()
@@ -482,9 +482,9 @@ fn the_audio_thread_never_allocates() {
     rig.send(EngineMessage::SetCueEnter {
         bank_id: 0,
         cue_id: 0,
-        enter: runtime::Enter {
+        enter: opentone_runtime::Enter {
             pickup_from: Some("bar".into()),
-            entry: runtime::EnterAt::Marker("exit".into()),
+            entry: opentone_runtime::EnterAt::Marker("exit".into()),
             fade_in_ms: 20,
             ..Default::default()
         },
@@ -516,7 +516,7 @@ fn the_audio_thread_never_allocates() {
         bank_id: 0,
         cue_id: 0,
         index: 0,
-        rule: runtime::CueRule {
+        rule: opentone_runtime::CueRule {
             to: (0, 1),
             leave: None,
             enter: None,
@@ -538,7 +538,7 @@ fn the_audio_thread_never_allocates() {
     rig.handle.play_stinger(0, 1);
     rig.handle.duck();
     rig.send(EngineMessage::SetDucking {
-        duck: runtime::Ducking {
+        duck: opentone_runtime::Ducking {
             depth_db: -20.0,
             attack_ms: 5,
             release_ms: 50,
@@ -565,16 +565,16 @@ fn the_audio_thread_never_allocates() {
     rig.send(EngineMessage::SetCueStinger {
         bank_id: 0,
         cue_id: 1,
-        stinger: runtime::StingerSettings {
-            at: runtime::StingerAt::NextBeat,
+        stinger: opentone_runtime::StingerSettings {
+            at: opentone_runtime::StingerAt::NextBeat,
             not_within_ms: 0,
         },
     });
     rig.send(EngineMessage::SetCueLeave {
         bank_id: 0,
         cue_id: 0,
-        leave: runtime::Leave {
-            exit: runtime::ExitAt::NextBar,
+        leave: opentone_runtime::Leave {
+            exit: opentone_runtime::ExitAt::NextBar,
             ..Default::default()
         },
     });
@@ -588,11 +588,11 @@ fn the_audio_thread_never_allocates() {
 
     // Effects of every kind on both tracks, each with a setting following a parameter that
     // moves, then edited while they ring.
-    let effects: Vec<runtime::Effect> = runtime::EffectKind::all()
+    let effects: Vec<opentone_runtime::Effect> = opentone_runtime::EffectKind::all()
         .into_iter()
         .map(|kind| {
-            let mut effect = runtime::Effect::new(kind.clone());
-            effect.follow.push(runtime::Follow {
+            let mut effect = opentone_runtime::Effect::new(kind.clone());
+            effect.follow.push(opentone_runtime::Follow {
                 setting: kind.setting_names()[0].into(),
                 parameter: "tension".into(),
                 points: vec![(0.0, kind.values()[0]), (1.0, kind.values()[0] * 0.5)],
@@ -673,6 +673,107 @@ fn the_audio_thread_never_allocates() {
     rig.send(EngineMessage::SetFadeTime { ms: 100 });
     rig.send(EngineMessage::SetMasterVolume { volume: 1.0 });
     rig.render(2, 512);
+
+    // Mixer buses, per-bus gain smoothing, per-bus ducking, SFX pitch-shifted rendering,
+    // voice stealing (Oldest / Quietest / Reject), cooldown, looping SFX, and ResumePosition.
+    rig.send(EngineMessage::SetCueBus {
+        bank_id: 0,
+        cue_id: 1,
+        bus: "SFX".into(),
+    });
+    rig.handle.set_bus_volume("Music", 0.7);
+    rig.handle.set_bus_volume("SFX", 0.8);
+    rig.handle.duck();
+    rig.render(4, 512);
+    rig.handle.set_bus_mute("SFX", true);
+    rig.render(2, 512);
+    rig.handle.set_bus_mute("SFX", false);
+    rig.handle.unduck();
+    rig.render(4, 512);
+
+    // SFX with pitch/gain scatter, stealing, cooldown, and looping.
+    for steal in [
+        opentone_runtime::VoiceSteal::Oldest,
+        opentone_runtime::VoiceSteal::Quietest,
+        opentone_runtime::VoiceSteal::Reject,
+    ] {
+        rig.send(EngineMessage::SetCueSfx {
+            bank_id: 0,
+            cue_id: 1,
+            sfx: opentone_runtime::SfxSettings {
+                max_instances: 3,
+                steal,
+                cooldown_ms: 10,
+                pitch_range_semitones: (-4.0, 4.0),
+                gain_range_db: (-6.0, 0.0),
+            },
+        });
+        for i in 0..8 {
+            rig.handle.play_sfx(
+                0,
+                1,
+                opentone_runtime::PlayOptions {
+                    gain: 0.5 + (i as f32) * 0.1,
+                    pan: ((i as f32) / 4.0) - 1.0,
+                    pitch_semitones: if i % 2 == 0 { 5.5 } else { -7.0 },
+                    bus: Some("SFX"),
+                    looping: Some(i == 0),
+                },
+            );
+            rig.render(2, 256);
+        }
+    }
+    let loop_sfx = rig
+        .handle
+        .play_sfx(
+            0,
+            1,
+            opentone_runtime::PlayOptions {
+                pitch_semitones: 3.25,
+                looping: Some(true),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    rig.render(4, 512);
+    rig.handle.stop_voice_immediate(loop_sfx);
+    rig.render(2, 512);
+
+    // EnterAt::ResumePosition: leave cue 0 -> play cue 1 -> resume cue 0 -> clear_resume_position.
+    rig.send(EngineMessage::SetCueEnter {
+        bank_id: 0,
+        cue_id: 0,
+        enter: opentone_runtime::Enter {
+            entry: opentone_runtime::EnterAt::ResumePosition,
+            ..Default::default()
+        },
+    });
+    rig.send(EngineMessage::SetCueLeave {
+        bank_id: 0,
+        cue_id: 0,
+        leave: opentone_runtime::Leave {
+            exit: opentone_runtime::ExitAt::Now,
+            ..Default::default()
+        },
+    });
+    rig.send(EngineMessage::SetCueLeave {
+        bank_id: 0,
+        cue_id: 1,
+        leave: opentone_runtime::Leave {
+            exit: opentone_runtime::ExitAt::Now,
+            ..Default::default()
+        },
+    });
+    rig.render(4, 512);
+    rig.handle.transition_to(0, 1);
+    rig.render(4, 512);
+    rig.handle.transition_to(0, 0);
+    rig.render(4, 512);
+    rig.handle.clear_resume_position(0, 0);
+    rig.handle.transition_to(0, 1);
+    rig.render(2, 512);
+    rig.handle.transition_to(0, 0);
+    rig.render(4, 512);
 
     // Transport, and stepping through passes while playing and while paused. With the
     // 100 ms fade, Pause, Stop and switching cue wait for the cue to fade out (longer than

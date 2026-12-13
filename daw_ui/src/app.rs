@@ -20,11 +20,7 @@ use crate::{
         transport_controls::TransportControls, unsaved_prompt,
     },
 };
-use daw_core::{
-    dialogs::FileDialogs,
-    handlers::{commands, engine_events::handle_engine_events},
-    state::DawState,
-};
+use opentone_core::{dialogs::FileDialogs, handlers::commands, state::DawState};
 
 /// Optional platform hints a desktop host can supply to [`draw_ui_with`].
 #[derive(Debug, Default, Clone)]
@@ -76,7 +72,7 @@ impl ShortcutOptions {
 /// Host-level signals returned by [`show_overlays`].
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct OverlayOutcome {
-    /// `true` when the user confirmed a pending [`daw_core::state::GuardedAction::CloseWindow`]
+    /// `true` when the user confirmed a pending [`opentone_core::state::GuardedAction::CloseWindow`]
     /// in the "save changes?" modal.
     pub close_confirmed: bool,
 }
@@ -85,9 +81,7 @@ pub struct OverlayOutcome {
 /// drains engine events into `state`, advances waveform jobs, and refreshes playback activity.
 pub fn tick(state: &mut DawState, engine_handle: &mut AudioEngineHandle, ctx: &egui::Context) {
     crate::ui::icons::install(ctx);
-    handle_engine_events(state, engine_handle);
-    update_waveforms(state, engine_handle);
-    update_activity(state, engine_handle);
+    opentone_core::host::tick(state, engine_handle);
 }
 
 /// Draw the overlays that float above the panels: the right-click context menu, the "save
@@ -182,55 +176,10 @@ pub fn draw_ui_with(
     });
 }
 
-/// Copy from the engine what the current cue's elements are doing in playback.
-fn update_activity(state: &mut DawState, engine: &AudioEngineHandle) {
-    state.element_activity.clear();
-    let (Some(bank_id), Some(cue_id)) = (state.current_bank_id, state.current_cue_id) else {
-        return;
-    };
-    let Some(cue) = state.current_cue() else {
-        return;
-    };
-    let activity: Vec<_> = cue
-        .layers
-        .iter()
-        .flat_map(|l| l.elements.iter())
-        .map(|e| (e.id, engine.element_activity(bank_id, cue_id, e.id)))
-        .filter(|(_, a)| *a != runtime::ElementActivity::default())
-        .collect();
-    state.element_activity.extend(activity);
-}
-
-/// Collect finished waveform overviews and start them for the current cue's clips.
-fn update_waveforms(state: &mut DawState, engine: &AudioEngineHandle) {
-    let (Some(bank_id), Some(cue_id)) = (state.current_bank_id, state.current_cue_id) else {
-        return;
-    };
-    let Some(cue) = engine
-        .session()
-        .get_bank(bank_id)
-        .and_then(|b| b.get_cue(cue_id))
-    else {
-        return;
-    };
-    let clips = cue
-        .layers
-        .iter()
-        .flat_map(|l| l.elements.iter())
-        .flat_map(|e| e.clips.iter())
-        .filter_map(|clip| Some((clip.asset_id.as_str(), clip.data.as_ref()?)));
-    state.waveforms.update(clips);
-}
-
 /// `"song.rgxproj* - Regxis"`: the project file name, marked while it has unsaved changes.
 /// Embedded hosts can read this for a tab label without sending a `ViewportCommand::Title`.
 pub fn desired_window_title(state: &DawState, engine: &AudioEngineHandle) -> String {
-    let modified = daw_core::handlers::project::is_modified(state, engine);
-    format!(
-        "{}{} - Regxis",
-        daw_core::handlers::project::project_name(state),
-        if modified { "*" } else { "" }
-    )
+    format!("{} - Regxis", opentone_core::host::tab_title(state, engine))
 }
 
 /// Update the root window title whenever [`desired_window_title`] changes.
@@ -277,9 +226,9 @@ pub fn handle_shortcuts_with(
     // The more specific shortcut first: Ctrl+S also matches while Shift is held.
     if options.save {
         if pressed(command_shift, Key::S) {
-            daw_core::handlers::project::save_project(state, engine, dialogs, true);
+            opentone_core::handlers::project::save_project(state, engine, dialogs, true);
         } else if pressed(Modifiers::COMMAND, Key::S) {
-            daw_core::handlers::project::save_project(state, engine, dialogs, false);
+            opentone_core::handlers::project::save_project(state, engine, dialogs, false);
         }
     }
     // While a text field has the keyboard, undo, redo and plain keys belong to its text.
@@ -288,9 +237,9 @@ pub fn handle_shortcuts_with(
     }
     if options.history {
         if pressed(command_shift, Key::Z) || pressed(Modifiers::COMMAND, Key::Y) {
-            daw_core::handlers::commands::step_history(state, engine, false);
+            opentone_core::handlers::commands::step_history(state, engine, false);
         } else if pressed(Modifiers::COMMAND, Key::Z) {
-            daw_core::handlers::commands::step_history(state, engine, true);
+            opentone_core::handlers::commands::step_history(state, engine, true);
         }
     }
 

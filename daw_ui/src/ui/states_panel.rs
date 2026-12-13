@@ -1,21 +1,19 @@
 //! The session's state groups (named states a game sets, each playing a cue) and its ducking,
 //! as collapsing sections of the bank browser.
 
-use runtime::{AudioEngineHandle, Ducking, StateGroup, StateVoice};
+use opentone_runtime::{AudioEngineHandle, Bus, Ducking, MAX_BUSES, StateGroup, StateVoice};
 
 use crate::ui::icons::Icon;
 use crate::ui::name_field::name_field;
-use daw_core::handlers::session;
-use daw_core::state::DawState;
+use opentone_core::handlers::session;
+use opentone_core::state::DawState;
 
 /// How far the music and beds dip while the game asks, and a toggle to hear it.
 pub fn ducking_section(ui: &mut egui::Ui, engine: &mut AudioEngineHandle, duck: Ducking) {
     egui::CollapsingHeader::new("Ducking")
         .id_salt("ducking")
         .show(ui, |ui| {
-            ui.small(
-                "While the game asks (duck / unduck), the music and beds dip; stingers don't.",
-            );
+            ui.small("While the game asks (duck / unduck), buses with Duck enabled dip.");
             let mut edited = duck;
             let mut changed = false;
             ui.horizontal(|ui| {
@@ -58,6 +56,81 @@ pub fn ducking_section(ui: &mut egui::Ui, engine: &mut AudioEngineHandle, duck: 
                         engine.unduck();
                     }
                 }
+            }
+        });
+}
+
+/// Named mixer buses: authoring gain, mute, ducking toggle, rename, add, and delete.
+pub fn buses_section(ui: &mut egui::Ui, engine: &mut AudioEngineHandle, buses: &[Bus]) {
+    egui::CollapsingHeader::new("Buses")
+        .id_salt("buses")
+        .show(ui, |ui| {
+            ui.small("Cues route through a named bus. Games drive bus levels with set_bus_volume.");
+            let can_delete = buses.len() > 1;
+            for bus in buses {
+                ui.push_id(bus.id, |ui| {
+                    ui.horizontal(|ui| {
+                        if let Some(name) = name_field(
+                            ui,
+                            ui.make_persistent_id(("bus_name", bus.id)),
+                            &bus.name,
+                            90.0,
+                        )
+                        .1
+                        {
+                            session::rename_bus(engine, bus.id, name);
+                        }
+                        let mut muted = bus.mute;
+                        if ui
+                            .toggle_value(&mut muted, "M")
+                            .on_hover_text("Mute this bus")
+                            .changed()
+                        {
+                            session::set_bus_mute(engine, bus.id, muted);
+                        }
+                        let mut ducks = bus.ducks;
+                        if ui
+                            .checkbox(&mut ducks, "Duck")
+                            .on_hover_text("Dip this bus while ducking is active")
+                            .changed()
+                        {
+                            session::set_bus_ducks(engine, bus.id, ducks);
+                        }
+                        if ui
+                            .add_enabled(can_delete, Icon::Close.button(ui, "Delete bus").small())
+                            .on_hover_text("Delete this bus")
+                            .clicked()
+                        {
+                            session::delete_bus(engine, bus.id);
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        let label = ui.label("Volume");
+                        let mut vol = bus.volume;
+                        if ui
+                            .add(
+                                egui::Slider::new(&mut vol, 0.0..=2.0)
+                                    .fixed_decimals(2)
+                                    .show_value(true),
+                            )
+                            .labelled_by(label.id)
+                            .changed()
+                        {
+                            session::set_bus_volume(
+                                engine,
+                                bus.id,
+                                vol,
+                                crate::ui::drag::drag_under_way(ui),
+                            );
+                        }
+                    });
+                });
+            }
+            if ui
+                .add_enabled(buses.len() < MAX_BUSES, egui::Button::new("Add Bus"))
+                .clicked()
+            {
+                session::add_bus(engine, buses);
             }
         });
 }
@@ -201,7 +274,7 @@ fn state_row(
     ui: &mut egui::Ui,
     engine: &mut AudioEngineHandle,
     group_name: &str,
-    named: &mut runtime::NamedState,
+    named: &mut opentone_runtime::NamedState,
     current: bool,
     cues: &[((u64, u64), String)],
 ) -> (bool, bool) {

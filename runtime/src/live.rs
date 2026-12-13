@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-pub use file_format::live::LiveSnapshot;
+pub use opentone_format::live::LiveSnapshot;
 
 /// How often a snapshot goes out, at most.
 const INTERVAL: Duration = Duration::from_millis(50);

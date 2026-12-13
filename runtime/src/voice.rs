@@ -39,6 +39,8 @@ pub(crate) enum EntryPlan {
     Position(u64),
     /// Where the cue being left had got to.
     SamePosition,
+    /// Where the target cue itself last exited (0 if none remembered).
+    ResumePosition,
 }
 
 /// A change of cue, as the audio thread carries it out.
@@ -87,6 +89,8 @@ pub(crate) enum Role {
     Tail,
     /// A stinger: plays its cue once.
     Stinger,
+    /// A sound effect triggered via `play_sfx`, decoupled from the music transport.
+    Sfx,
 }
 
 /// A fade from silence, `elapsed` frames into `len`.
@@ -168,12 +172,16 @@ pub(crate) struct VoiceCtx<'a> {
     pub(crate) free_slot: Option<usize>,
     /// The music's moments for a waiting stinger (main voice only).
     pub(crate) stinger_points: Option<&'a [u64]>,
+    /// Saved resume playhead for the voice's pending target cue (0 if none remembered).
+    pub(crate) resume_position: u64,
 }
 
 pub(crate) struct Voice {
     /// `None` while entering or ringing out.
     pub(crate) id: Option<VoiceId>,
     pub(crate) role: Role,
+    /// Mixer bus slot index (`0..MAX_BUSES`) this voice routes to.
+    pub(crate) bus: u8,
     pub(crate) graph: Box<CueGraph>,
     pub(crate) playhead: u64,
     pub(crate) playing: bool,
@@ -192,6 +200,18 @@ pub(crate) struct Voice {
     /// An entering voice whose exit point the leaving voice reached in this block: it takes
     /// over this ID that many frames in, playing its pickup up to there as before.
     pub(crate) takes_over: Option<(VoiceId, usize)>,
+    /// Playback speed ratio (`1.0` = native rate; `!= 1.0` uses fractional interpolation).
+    pub(crate) pitch_ratio: f64,
+    /// Sub-sample playhead fraction in `[0.0, 1.0)` when `pitch_ratio != 1.0`.
+    playhead_frac: f64,
+    /// Per-voice linear gain scale (rolled scatter * trigger gain; `1.0` for music/beds).
+    pub(crate) gain_scale: f32,
+    /// Per-voice stereo balance pan offset in `-1.0..=1.0` (`0.0` = center).
+    pub(crate) pan_offset: f32,
+    /// Optional looping override (`Some(true)` forces looping, `Some(false)` forces one-shot).
+    pub(crate) looping_override: Option<bool>,
+    /// Audio-thread clock frame when this voice started (used by `VoiceSteal::Oldest`).
+    pub(crate) started_at: u64,
 }
 
 impl Voice {
@@ -205,9 +225,11 @@ impl Voice {
         curve: CrossfadeCurve,
     ) -> Self {
         graph.reset();
+        let bus = graph.bus;
         Self {
             id,
             role,
+            bus,
             graph,
             playhead: position,
             playing: true,
@@ -223,6 +245,12 @@ impl Voice {
             entering: None,
             delay: 0,
             takes_over: None,
+            pitch_ratio: 1.0,
+            playhead_frac: 0.0,
+            gain_scale: 1.0,
+            pan_offset: 0.0,
+            looping_override: None,
+            started_at: 0,
         }
     }
 
@@ -265,6 +293,7 @@ impl Voice {
             *now = to + now.saturating_sub(self.playhead);
         }
         self.playhead = to;
+        self.playhead_frac = 0.0;
         self.landed = None;
     }
 
@@ -306,56 +335,104 @@ impl Voice {
             }
             // Render up to whatever happens next.
             let start = self.playhead;
-            let mut stop = start + (frames - done) as u64;
-            if let Some((_, end)) = self.loop_range()
-                && start < end
-            {
-                stop = stop.min(end);
-            }
-            if let Some(plan) = &self.pending {
-                let now = plan.now.unwrap_or(start);
-                if let Some(point) = self.exit_point(plan, now).filter(|&p| p > start) {
-                    stop = stop.min(point);
-                    // The entering cue starts early by its pickup.
-                    let pickup_at = point.saturating_sub(plan.pickup);
-                    if self.entering.is_none() && plan.pickup > 0 && pickup_at > start {
-                        stop = stop.min(pickup_at);
-                    }
-                    // The fade out ends `tail` frames after the exit point.
-                    if !self.release.is_some_and(|r| r.fading()) {
-                        let fade = Self::fade_out_frames(plan, ctx);
-                        self.release = Some(Release::new(
-                            point - start + plan.tail,
-                            fade,
-                            plan.fade_out_curve,
-                        ));
+            let pitched = (self.pitch_ratio - 1.0).abs() > 1e-6;
+            let (n, stop, end_frac) = if !pitched {
+                let mut stop = start + (frames - done) as u64;
+                if let Some((_, end)) = self.loop_range()
+                    && start < end
+                {
+                    stop = stop.min(end);
+                }
+                if let Some(plan) = &self.pending {
+                    let now = plan.now.unwrap_or(start);
+                    if let Some(point) = self.exit_point(plan, now).filter(|&p| p > start) {
+                        stop = stop.min(point);
+                        // The entering cue starts early by its pickup.
+                        let pickup_at = point.saturating_sub(plan.pickup);
+                        if self.entering.is_none() && plan.pickup > 0 && pickup_at > start {
+                            stop = stop.min(pickup_at);
+                        }
+                        // The fade out ends `tail` frames after the exit point.
+                        if !self.release.is_some_and(|r| r.fading()) {
+                            let fade = Self::fade_out_frames(plan, ctx);
+                            self.release = Some(Release::new(
+                                point - start + plan.tail,
+                                fade,
+                                plan.fade_out_curve,
+                            ));
+                        }
                     }
                 }
-            }
-            if let Some(jump) = self.graph.next_jump(start) {
-                stop = stop.min(jump.at);
-            }
-            if let Some(points) = ctx.stinger_points
-                && let Some(point) = next_point(points, &self.graph, start)
-            {
-                stop = stop.min(point);
-            }
-            let n = (stop - start) as usize;
-            let chunk = &mut out[done * 2..(done + n) * 2];
-            let events = &mut *ctx.events;
-            let is_main = ctx.is_main;
-            self.graph.render(
-                start,
-                chunk,
-                ctx.bus,
-                ctx.sample_rate,
-                &mut |element, activity| {
-                    if is_main {
-                        report_activity(events, key, element, activity)
-                    }
-                },
-            );
-            self.apply_envelope(chunk);
+                if let Some(jump) = self.graph.next_jump(start) {
+                    stop = stop.min(jump.at);
+                }
+                if let Some(points) = ctx.stinger_points
+                    && let Some(point) = next_point(points, &self.graph, start)
+                {
+                    stop = stop.min(point);
+                }
+                let n = (stop - start) as usize;
+                let chunk = &mut out[done * 2..(done + n) * 2];
+                let events = &mut *ctx.events;
+                let is_main = ctx.is_main;
+                self.graph.render(
+                    start,
+                    chunk,
+                    ctx.bus,
+                    ctx.sample_rate,
+                    &mut |element, activity| {
+                        if is_main {
+                            report_activity(events, key, element, activity)
+                        }
+                    },
+                );
+                self.apply_envelope(chunk);
+                (n, stop, 0.0)
+            } else {
+                let start_pos = start as f64 + self.playhead_frac;
+                let max_out = frames - done;
+                let full_end = start_pos + max_out as f64 * self.pitch_ratio;
+                let mut stop_limit = full_end.ceil() as u64;
+                if let Some((_, end)) = self.loop_range()
+                    && start < end
+                {
+                    stop_limit = stop_limit.min(end);
+                }
+                if let Some(jump) = self.graph.next_jump(start) {
+                    stop_limit = stop_limit.min(jump.at);
+                }
+                if self.loop_range().is_none()
+                    && self.role == Role::Sfx
+                    && start < self.graph.cue_end
+                {
+                    stop_limit = stop_limit.min(self.graph.cue_end);
+                }
+                let n = if (stop_limit as f64) < full_end {
+                    let rem = (stop_limit as f64 - start_pos).max(0.0);
+                    ((rem / self.pitch_ratio).ceil() as usize).clamp(1, max_out)
+                } else {
+                    max_out
+                };
+                let chunk = &mut out[done * 2..(done + n) * 2];
+                let events = &mut *ctx.events;
+                let is_main = ctx.is_main;
+                self.graph.render_pitched(
+                    start_pos,
+                    self.pitch_ratio,
+                    chunk,
+                    ctx.bus,
+                    ctx.sample_rate,
+                    &mut |element, activity| {
+                        if is_main {
+                            report_activity(events, key, element, activity)
+                        }
+                    },
+                );
+                self.apply_envelope(chunk);
+                let end_pos = start_pos + n as f64 * self.pitch_ratio;
+                let stop = end_pos.floor() as u64;
+                (n, stop, end_pos - stop as f64)
+            };
             if let Some(id) = self.id {
                 for &(position, marker) in self.graph.markers_in(start, stop) {
                     report(
@@ -368,7 +445,7 @@ impl Voice {
                         },
                     );
                 }
-                // Beats of the music and beds (stingers keep quiet).
+                // Beats of the music and beds (stingers and SFX keep quiet).
                 if self.role == Role::Cue {
                     for &(position, bar, beat) in self.graph.beats_in(start, stop) {
                         report(
@@ -394,6 +471,7 @@ impl Voice {
                 }
             }
             self.playhead = stop;
+            self.playhead_frac = end_frac;
             done += n;
             in_place = 0;
             if self.finished() || self.past_its_end() {
@@ -414,6 +492,14 @@ impl Voice {
     fn loop_range(&self) -> Option<(u64, u64)> {
         match self.role {
             Role::Stinger => None,
+            Role::Sfx => match self.looping_override {
+                Some(false) => None,
+                Some(true) => self
+                    .graph
+                    .loop_range
+                    .or_else(|| (self.graph.cue_end > 0).then_some((0, self.graph.cue_end))),
+                None => self.graph.loop_range,
+            },
             Role::Cue | Role::Entering | Role::Tail => self.graph.loop_range,
         }
     }
@@ -423,15 +509,27 @@ impl Voice {
     fn past_its_end(&self) -> bool {
         let plays_once = match self.role {
             Role::Stinger => true,
+            Role::Sfx => self.loop_range().is_none(),
             Role::Cue => self.id != Some(MAIN_VOICE) && self.graph.loop_range.is_none(),
             Role::Entering | Role::Tail => false,
         };
         plays_once && self.pending.is_none() && self.playhead >= self.graph.cue_end
     }
 
-    /// Scale a rendered chunk by the voice's fades.
+    /// Scale a rendered chunk by the voice's fades, gain scale, and pan offset.
     fn apply_envelope(&mut self, chunk: &mut [f32]) {
+        let has_gain_pan = (self.gain_scale - 1.0).abs() > 1e-6 || self.pan_offset.abs() > 1e-6;
+        if self.fade_in.is_none() && self.release.is_none() && !has_gain_pan {
+            return;
+        }
+        let pan = self.pan_offset.clamp(-1.0, 1.0);
+        let pan_l = (if pan <= 0.0 { 1.0 } else { 1.0 - pan }) * self.gain_scale;
+        let pan_r = (if pan >= 0.0 { 1.0 } else { 1.0 + pan }) * self.gain_scale;
         if self.fade_in.is_none() && self.release.is_none() {
+            for frame in chunk.as_chunks_mut::<2>().0 {
+                frame[0] *= pan_l;
+                frame[1] *= pan_r;
+            }
             return;
         }
         for frame in chunk.as_chunks_mut::<2>().0 {
@@ -457,8 +555,8 @@ impl Voice {
                     };
                 }
             }
-            frame[0] *= gain;
-            frame[1] *= gain;
+            frame[0] *= gain * pan_l;
+            frame[1] *= gain * pan_r;
         }
     }
 
@@ -486,7 +584,7 @@ impl Voice {
                 && let Some(graph) = plan.graph.take()
             {
                 let early = point - playhead;
-                let entry = entry_position(plan.entry, point);
+                let entry = entry_position(plan.entry, point, ctx.resume_position);
                 let mut voice = Voice::new(
                     None,
                     Role::Entering,
@@ -520,7 +618,7 @@ impl Voice {
                         None
                     }
                     (None, Some(graph)) => {
-                        let entry = entry_position(plan.entry, playhead);
+                        let entry = entry_position(plan.entry, playhead, ctx.resume_position);
                         let mut voice = Voice::new(
                             None,
                             Role::Cue,
@@ -537,7 +635,7 @@ impl Voice {
                 self.role = Role::Tail;
                 return Act::Step(Step::Handover {
                     at: done,
-                    position: entry_position(plan.entry, playhead),
+                    position: entry_position(plan.entry, playhead, ctx.resume_position),
                     entering,
                     voice,
                     plan,
@@ -575,7 +673,16 @@ impl Voice {
             if self.entering.is_some() {
                 return Act::Step(Step::Recall { at: done });
             }
-            self.jumped(start);
+            if (self.pitch_ratio - 1.0).abs() > 1e-6 {
+                let overshoot = (self.playhead as f64 + self.playhead_frac - end as f64).max(0.0);
+                let loop_len = (end - start).max(1) as f64;
+                let wrapped = start as f64 + (overshoot % loop_len);
+                let int_pos = wrapped.floor() as u64;
+                self.jumped(int_pos);
+                self.playhead_frac = wrapped - int_pos as f64;
+            } else {
+                self.jumped(start);
+            }
             self.graph.wrap();
             if let Some(id) = self.id {
                 report(
@@ -631,6 +738,8 @@ impl Voice {
 }
 
 /// What acting at the playhead did.
+// Returned by value on the audio thread; boxing would allocate on the real-time path.
+#[allow(clippy::large_enum_variant)]
 enum Act {
     Nothing,
     /// The playhead moved (a jump, the loop): look again.
@@ -638,11 +747,13 @@ enum Act {
     Step(Step),
 }
 
-/// Where a change of cue enters the new cue, the old one leaving at `left_at`.
-fn entry_position(entry: EntryPlan, left_at: u64) -> u64 {
+/// Where a change of cue enters the new cue, the old one leaving at `left_at` and the new
+/// cue's remembered exit playhead at `resume_position`.
+fn entry_position(entry: EntryPlan, left_at: u64, resume_position: u64) -> u64 {
     match entry {
         EntryPlan::Position(position) => position,
         EntryPlan::SamePosition => left_at,
+        EntryPlan::ResumePosition => resume_position,
     }
 }
 

@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Weak};
 
-use runtime::AudioData;
+use opentone_runtime::AudioData;
 
 /// Frames per entry at the finest level.
 pub const BASE_BLOCK: usize = 64;

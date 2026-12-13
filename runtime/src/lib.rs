@@ -23,17 +23,19 @@ pub use assets::{AssetLoader, AudioData};
 pub use bank::{Bank, BankId, BankInfo, LoadPriority};
 pub use cue::{
     Beat, Cue, CueId, CueInfo, CueRule, Enter, EnterAt, ExitAt, Jump, JumpAt, JumpTo, Leave,
-    Marker, ParamCondition, StingerAt, StingerSettings, TempoMarker, beats, nearest_beat,
+    Marker, ParamCondition, SfxSettings, StingerAt, StingerSettings, TempoMarker, VoiceSteal,
+    beats, nearest_beat,
 };
 pub use element::{Clip, ClipInfo, CmpOp, CrossfadeCurve, Element, ElementInfo, ElementType};
 pub use engine::AudioEngine;
 pub use export::{LoadedExport, load_export, session_from_export};
 pub use graph::ElementActivity;
-pub use handle::{AudioEngineHandle, EngineMessage, PastedElement, UIEvent};
+pub use handle::{AudioEngineHandle, EngineMessage, PastedElement, PlayOptions, UIEvent};
 pub use layer::{Effect, EffectKind, Follow, Layer, LayerId, LayerInfo, VolumeCurve, volume_or};
 pub use session::{
-    Ducking, GlobalSettings, NamedState, ParameterDef, ParameterInfo, Session, SessionId,
-    SessionInfo, StateGroup, StateVoice, unique_name,
+    Bus, BusId, DEFAULT_MUSIC_BUS, DEFAULT_SFX_BUS, Ducking, GlobalSettings, MAX_BUSES, NamedState,
+    ParameterDef, ParameterInfo, Session, SessionId, SessionInfo, StateGroup, StateVoice,
+    default_buses, linear_to_perceptual, perceptual_to_linear, unique_name,
 };
 pub use voice::{MAIN_VOICE, VoiceId};
 
@@ -64,8 +66,8 @@ pub fn start_audio_engine() -> AudioEngineHandle {
 /// Create an engine and its handle without starting any thread or device. Drive the engine
 /// yourself with [`AudioEngine::process_block`], e.g. to render offline or in tests.
 pub fn create_engine(sample_rate: u32, output_channels: usize) -> (AudioEngineHandle, AudioEngine) {
-    let (command_tx, command_rx) = HeapRb::new(1024).split();
-    let (event_tx, event_rx) = HeapRb::new(4096).split();
+    let (command_tx, command_rx) = HeapRb::new(2048).split();
+    let (event_tx, event_rx) = HeapRb::new(8192).split();
     let (garbage_tx, garbage_rx) = HeapRb::new(handle::MAX_IN_FLIGHT).split();
     let engine = AudioEngine::new(
         command_rx,

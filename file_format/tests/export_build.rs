@@ -1,18 +1,21 @@
-use file_format::export::build::{ExportOptions, build_export};
-use file_format::project::model::*;
+use opentone_format::export::build::{ExportOptions, build_export};
+use opentone_format::project::model::*;
 
 fn demo_project() -> Project {
     Project {
-        version: file_format::CURRENT_PROJECT_VERSION,
+        version: opentone_format::CURRENT_PROJECT_VERSION,
         session: ProjectSession {
             sample_rate: 48000,
             master_volume: 1.0,
             fade_ms: 100,
+            buses: default_project_buses(),
             banks: vec![ProjectBank {
                 name: "BankA".into(),
-                load_priority: file_format::LoadPriority::Essential,
+                load_priority: opentone_format::LoadPriority::Essential,
                 cues: vec![ProjectCue {
                     tempo: Vec::new(),
+                    bus: default_bus_name(),
+                    sfx: Default::default(),
                     name: "Cue1".into(),
                     layers: vec![ProjectLayer {
                         effects: Vec::new(),
@@ -107,8 +110,8 @@ fn a_silent_clip_exports_silent_and_old_files_read_as_audible() {
     let session = build_export(&project, &ExportOptions::default())
         .expect("export")
         .session;
-    let decoded = file_format::export::serialize::deserialize_runtime(
-        &file_format::export::serialize::serialize_runtime(&session).unwrap(),
+    let decoded = opentone_format::export::serialize::deserialize_runtime(
+        &opentone_format::export::serialize::serialize_runtime(&session).unwrap(),
     )
     .unwrap();
     let clips = &decoded.cues[0].layers[0].elements[0].clips;
@@ -126,7 +129,7 @@ fn a_silent_clip_exports_silent_and_old_files_read_as_audible() {
 
 #[test]
 fn export_survives_the_file_encoding() {
-    use file_format::export::serialize::{deserialize_runtime, serialize_runtime};
+    use opentone_format::export::serialize::{deserialize_runtime, serialize_runtime};
     let mut project = demo_project();
     project.session.banks[0].cues[0].layers[0].elements[0].behavior =
         ElementPlaybackMode::Crossfade(CrossfadeSpec {
@@ -135,11 +138,11 @@ fn export_survives_the_file_encoding() {
     project.session.banks[0].cues[0].layers[0].pan = Some(-0.5);
     project.session.banks[0].cues[0].layers[0].name = Some("Pads".into());
     project.session.banks[0].cues[0].layers[0].volume_curve =
-        Some(file_format::project::model::ProjectVolumeCurve::new(
+        Some(opentone_format::project::model::ProjectVolumeCurve::new(
             "tension",
             [(0.0, f32::NEG_INFINITY), (2.0, 0.0)],
         ));
-    project.session.banks[0].load_priority = file_format::LoadPriority::Background;
+    project.session.banks[0].load_priority = opentone_format::LoadPriority::Background;
     project.session.master_volume = 0.7;
     project.session.fade_ms = 250;
     project.session.parameters = vec![
@@ -176,12 +179,12 @@ fn export_survives_the_file_encoding() {
     assert_eq!((decoded.master_volume, decoded.fade_ms), (0.7, 250));
     assert_eq!(
         decoded.banks[0].load_priority,
-        file_format::LoadPriority::Background
+        opentone_format::LoadPriority::Background
     );
     assert_eq!(decoded.cues[0].layers[0].name.as_deref(), Some("Pads"));
     assert_eq!(
         decoded.cues[0].layers[0].volume_curve,
-        Some(file_format::export::model::RuntimeVolumeCurve {
+        Some(opentone_format::export::model::RuntimeVolumeCurve {
             parameter: "tension".into(),
             points: vec![(0.0, f32::NEG_INFINITY), (2.0, 0.0)],
         }),
@@ -315,10 +318,11 @@ fn export_keeps_tempo_effects_and_random_settings_and_drops_links() {
     assert_eq!((tempo[0].bpm, tempo[0].beats_per_bar), (133.5, 5));
     assert_eq!(
         session.cues[0].layers[0].effects,
-        vec![file_format::export::model::RuntimeEffect::from(&effect)]
+        vec![opentone_format::export::model::RuntimeEffect::from(&effect)]
     );
-    let encoded = file_format::export::serialize::serialize_runtime(&session).expect("encode");
-    let decoded = file_format::export::serialize::deserialize_runtime(&encoded).expect("decode");
+    let encoded = opentone_format::export::serialize::serialize_runtime(&session).expect("encode");
+    let decoded =
+        opentone_format::export::serialize::deserialize_runtime(&encoded).expect("decode");
     assert_eq!(
         decoded.cues[0].layers[0].effects,
         session.cues[0].layers[0].effects
@@ -333,8 +337,8 @@ fn export_keeps_tempo_effects_and_random_settings_and_drops_links() {
 
 #[test]
 fn export_with_every_track_effect_round_trips_through_otex() {
-    use file_format::export::model::RuntimeEffect;
-    use file_format::export::serialize::{deserialize_runtime, serialize_runtime};
+    use opentone_format::export::model::RuntimeEffect;
+    use opentone_format::export::serialize::{deserialize_runtime, serialize_runtime};
 
     let mut project = demo_project();
     let effects = vec![
@@ -453,7 +457,7 @@ fn a_target_sample_rate_of_zero_is_refused() {
 
 #[test]
 fn diagnostics_written_out_read_back() {
-    use file_format::diagnostics::ExportDiagnostic;
+    use opentone_format::diagnostics::ExportDiagnostic;
     let written = vec![ExportDiagnostic::warning("CLIP_TRIMMED", "trimmed")];
     let json = serde_json::to_vec(&written).unwrap();
     // From a file, say: not borrowed from text that lives for ever.
@@ -563,13 +567,13 @@ fn positions_too_far_to_count_at_a_higher_rate_are_the_furthest_there_are() {
 
     let mut params = serde_json::json!({"rules": [{"target_clip": 0, "predicate":
         {"kind": "PlayheadRange", "start": far, "end": far}}]});
-    file_format::behavior::rescale_params(&mut params, 24_000, 48_000);
+    opentone_format::behavior::rescale_params(&mut params, 24_000, 48_000);
     assert_eq!(params["rules"][0]["predicate"]["start"], u64::MAX);
 }
 
 #[test]
 fn numbers_too_large_for_a_rule_do_not_wrap_round() {
-    use file_format::behavior::behavior_from_params;
+    use opentone_format::behavior::behavior_from_params;
     let beyond = 1u64 << 32;
     let params = serde_json::json!({
         "default_clip": beyond,

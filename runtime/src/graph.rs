@@ -41,6 +41,8 @@ pub(crate) type ActivityReport<'a> = &'a mut dyn FnMut(u64, ElementActivity);
 
 pub struct CueGraph {
     pub(crate) key: (BankId, CueId),
+    /// Mixer bus slot index (`0..MAX_BUSES`) this cue routes to.
+    pub(crate) bus: u8,
     /// `(start, end)` when looping is on and the range is non-empty.
     pub(crate) loop_range: Option<(u64, u64)>,
     layers: Box<[LayerNode]>,
@@ -468,6 +470,7 @@ impl CueGraph {
         }
         Box::new(Self {
             key,
+            bus: 0,
             loop_range,
             element_states: elements
                 .iter()
@@ -820,6 +823,95 @@ impl CueGraph {
             }
         }
     }
+
+    /// Mix `out.len() / 2` output frames starting at fractional timeline position `start_pos`,
+    /// advancing `pitch_ratio` timeline frames per output frame (`pitch_ratio != 1.0`), using
+    /// cubic Hermite interpolation.
+    pub(crate) fn render_pitched(
+        &mut self,
+        start_pos: f64,
+        pitch_ratio: f64,
+        out: &mut [f32],
+        bus: &mut [f32],
+        sample_rate: u32,
+        report: ActivityReport,
+    ) {
+        let frames = out.len() / 2;
+        let start = start_pos.floor() as u64;
+        let end = (start_pos + frames as f64 * pitch_ratio).ceil() as u64;
+        let bus = &mut bus[..out.len()];
+        let smoothing = gain_smoothing(sample_rate);
+        let Self {
+            layers,
+            elements,
+            clips,
+            element_states,
+            layer_gains,
+            params,
+            latched,
+            ..
+        } = self;
+        for (layer, gain) in layers.iter_mut().zip(layer_gains.iter_mut()) {
+            let target = layer.target(params);
+            let silent = *gain == [0.0; 2] && target == [0.0; 2];
+            if silent && !layer.silent {
+                for effect in layer.effects.iter_mut() {
+                    effect.reset(params);
+                }
+            }
+            layer.silent = silent;
+            if !silent {
+                bus.fill(0.0);
+            }
+            for i in layer.elements.range() {
+                let node = &elements[i];
+                let eval_at = if node.start >= end {
+                    start
+                } else {
+                    start.max(node.start)
+                };
+                let selection = element_states[i].select(node, eval_at, params, latched);
+                element_states[i].show(node, &selection, eval_at, report);
+                if silent {
+                    continue;
+                }
+                let element_clips = &clips[node.clips.range()];
+                match selection {
+                    Selection::Silent => {}
+                    Selection::Clips(mix) => {
+                        for &(index, weight) in &mix.entries[..mix.len] {
+                            if let Some(clip) = element_clips.get(index) {
+                                clip.render_pitched(start_pos, pitch_ratio, bus, |_| weight);
+                            }
+                        }
+                    }
+                    Selection::Crossfade => {
+                        let n = element_clips.len();
+                        for (k, clip) in element_clips.iter().enumerate() {
+                            clip.render_pitched(start_pos, pitch_ratio, bus, |pos| {
+                                node.crossfade_weight(k, n, pos)
+                            });
+                        }
+                    }
+                    Selection::Switch(switch) => {
+                        for k in switch.clips() {
+                            if let Some(clip) = element_clips.get(k) {
+                                clip.render_pitched(start_pos, pitch_ratio, bus, |pos| {
+                                    switch.weight(k, pos)
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+            if !silent {
+                for effect in layer.effects.iter_mut() {
+                    effect.process(bus, params, sample_rate);
+                }
+                mix_layer(out, bus, gain, target, smoothing);
+            }
+        }
+    }
 }
 
 /// Index in `params` of the parameter `name`, adding it (as `resolve` gives it) if it is not
@@ -1037,6 +1129,74 @@ impl ClipNode {
             frame[1] += right[i] * g;
         }
     }
+
+    /// Fractional-rate clip renderer using 4-point cubic Hermite interpolation, called only
+    /// when a voice's `pitch_ratio != 1.0`.
+    fn render_pitched(
+        &self,
+        start_pos: f64,
+        pitch_ratio: f64,
+        bus: &mut [f32],
+        weight: impl Fn(u64) -> f32,
+    ) {
+        let frames = bus.len() / 2;
+        if frames == 0 || self.start >= self.end {
+            return;
+        }
+        let end_pos = start_pos + frames as f64 * pitch_ratio;
+        if end_pos <= self.start as f64 || start_pos >= self.end as f64 {
+            return;
+        }
+        let Some(data) = &self.data else {
+            return;
+        };
+        let left = data.output_channel(0);
+        let right = data.output_channel(1);
+        let len = left.len();
+        if len == 0 {
+            return;
+        }
+        let clip_start_f = self.start as f64;
+        let clip_end_f = self.end as f64;
+        let src_offset_f = self.src_offset as f64;
+        let fade_in_end = self.start + self.fade_in;
+        let out = bus.as_chunks_mut::<2>().0;
+        for (i, frame) in out.iter_mut().enumerate() {
+            let t = start_pos + i as f64 * pitch_ratio;
+            if t < clip_start_f || t >= clip_end_f {
+                continue;
+            }
+            let src_f = (t - clip_start_f) + src_offset_f;
+            let idx = src_f.floor() as usize;
+            if idx >= len {
+                continue;
+            }
+            let frac = (src_f - idx as f64) as f32;
+            let i0 = idx.saturating_sub(1);
+            let i1 = idx;
+            let i2 = (idx + 1).min(len - 1);
+            let i3 = (idx + 2).min(len - 1);
+            let l = hermite(left[i0], left[i1], left[i2], left[i3], frac);
+            let r = hermite(right[i0], right[i1], right[i2], right[i3], frac);
+            let pos = t as u64;
+            let mut g = self.gain * weight(pos);
+            if pos < fade_in_end || pos >= self.fade_out_start {
+                g *= self.fade_gain(pos);
+            }
+            frame[0] += l * g;
+            frame[1] += r * g;
+        }
+    }
+}
+
+/// 4-point cubic Hermite (Catmull-Rom) sample interpolation.
+#[inline]
+fn hermite(y0: f32, y1: f32, y2: f32, y3: f32, t: f32) -> f32 {
+    let c0 = y1;
+    let c1 = 0.5 * (y2 - y0);
+    let c2 = y0 - 2.5 * y1 + 2.0 * y2 - 0.5 * y3;
+    let c3 = 0.5 * (y3 - y0) + 1.5 * (y1 - y2);
+    ((c3 * t + c2) * t + c1) * t + c0
 }
 
 /// Which clips an element plays for the current segment.

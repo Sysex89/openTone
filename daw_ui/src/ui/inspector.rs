@@ -2,21 +2,23 @@ use crate::ui::curve_editor::curve_editor;
 use crate::ui::icons::Icon;
 use crate::ui::timeline_marks::op_text;
 use crate::{AudioEngineHandle, ui::name_field::name_field};
-use daw_core::handlers::cue_edits::{self, CueEdits, MIN_ELEMENT_SECONDS};
-use daw_core::handlers::{clip_edit, parameters};
-use daw_core::state::DawState;
-use file_format::behavior::DEFAULT_SWITCH_FADE_MS;
-use file_format::behavior::{behavior_from_params, behavior_params, random_params, random_spec};
-use file_format::project::model::{
+use opentone_core::handlers::cue_edits::{self, CueEdits, MIN_ELEMENT_SECONDS};
+use opentone_core::handlers::{clip_edit, parameters};
+use opentone_core::state::DawState;
+use opentone_format::behavior::DEFAULT_SWITCH_FADE_MS;
+use opentone_format::behavior::{
+    behavior_from_params, behavior_params, random_params, random_spec,
+};
+use opentone_format::project::model::{
     CmpOp, ConditionPredicate, ConditionRule, ConditionStrategy, ConditionalSpec, CrossfadeSpec,
     ElementPlaybackMode, RandomSpec, SwitchOn, SwitchSpec,
 };
-use runtime::element::{CompiledConditional, FallbackStanding, RuleStanding};
-use runtime::{
+use opentone_runtime::element::{CompiledConditional, FallbackStanding, RuleStanding};
+use opentone_runtime::{
     ClipInfo, Effect, EffectKind, ElementInfo, ElementType, Follow, LayerInfo, ParameterDef,
     ParameterInfo, VolumeCurve,
 };
-use runtime::{
+use opentone_runtime::{
     CmpOp as ParamOp, Enter, EnterAt, ExitAt, Jump, JumpAt, JumpTo, Leave, Marker, StingerAt,
     TempoMarker,
 };
@@ -431,15 +433,22 @@ fn ms_field(ui: &mut egui::Ui, name: &str, ms: &mut u32, hover: &str) -> bool {
 }
 
 /// A crossfade curve stored as the engine's, through `curve_combo`.
-fn engine_curve_combo(ui: &mut egui::Ui, label: &str, curve: &mut runtime::CrossfadeCurve) -> bool {
+fn engine_curve_combo(
+    ui: &mut egui::Ui,
+    label: &str,
+    curve: &mut opentone_runtime::CrossfadeCurve,
+) -> bool {
     let mut name = match curve {
-        runtime::CrossfadeCurve::Linear => None,
-        runtime::CrossfadeCurve::EqualPower => Some("EqualPower".to_string()),
+        opentone_runtime::CrossfadeCurve::Linear => None,
+        opentone_runtime::CrossfadeCurve::EqualPower => Some("EqualPower".to_string()),
     };
     if !curve_combo(ui, label, &mut name, false) {
         return false;
     }
-    *curve = runtime::CrossfadeCurve::from_name(name.as_deref(), runtime::CrossfadeCurve::Linear);
+    *curve = opentone_runtime::CrossfadeCurve::from_name(
+        name.as_deref(),
+        opentone_runtime::CrossfadeCurve::Linear,
+    );
     true
 }
 
@@ -515,11 +524,16 @@ fn enter_editor(ui: &mut egui::Ui, enter: &mut Enter, markers: &[Marker]) -> boo
         EnterAt::Start => "at the start".to_string(),
         EnterAt::Marker(name) => format!("at marker \"{name}\""),
         EnterAt::SamePosition => "where the other cue was".to_string(),
+        EnterAt::ResumePosition => "where this cue left off".to_string(),
     };
     egui::ComboBox::from_label("Enter")
         .selected_text(entry_text(&enter.entry))
         .show_ui(ui, |ui| {
-            let mut options = vec![EnterAt::Start, EnterAt::SamePosition];
+            let mut options = vec![
+                EnterAt::Start,
+                EnterAt::SamePosition,
+                EnterAt::ResumePosition,
+            ];
             options.extend(marker_names(markers).into_iter().map(EnterAt::Marker));
             for option in options {
                 let text = entry_text(&option);
@@ -567,7 +581,7 @@ fn enter_editor(ui: &mut egui::Ui, enter: &mut Enter, markers: &[Marker]) -> boo
 
 /// How a change of cue leaves this cue and enters it, how it plays as a stinger, and rules
 /// for changes to particular cues.
-fn cue_section(ui: &mut egui::Ui, ctx: &mut CueCtx<'_>, cue: &runtime::CueInfo) {
+fn cue_section(ui: &mut egui::Ui, ctx: &mut CueCtx<'_>, cue: &opentone_runtime::CueInfo) {
     let state = ctx.state;
     let edits = &mut ctx.edits;
     let this_cue = (edits.bank_id, edits.cue_id);
@@ -582,6 +596,26 @@ fn cue_section(ui: &mut egui::Ui, ctx: &mut CueCtx<'_>, cue: &runtime::CueInfo) 
         .session
         .as_ref()
         .map_or(100, |s| s.global_settings.fade_ms);
+
+    let buses: Vec<String> = state
+        .session
+        .as_ref()
+        .map(|s| s.buses.iter().map(|b| b.name.clone()).collect())
+        .unwrap_or_default();
+    if !buses.is_empty() {
+        let mut selected_bus = cue.bus.clone();
+        egui::ComboBox::from_label("Bus")
+            .selected_text(&selected_bus)
+            .show_ui(ui, |ui| {
+                for name in &buses {
+                    ui.selectable_value(&mut selected_bus, name.clone(), name);
+                }
+            });
+        if selected_bus != cue.bus {
+            edits.set_bus(selected_bus);
+        }
+        ui.separator();
+    }
 
     let mut leave = cue.leave.clone();
     if leave_editor(ui, &mut leave, session_fade) {
@@ -599,12 +633,120 @@ fn cue_section(ui: &mut egui::Ui, ctx: &mut CueCtx<'_>, cue: &runtime::CueInfo) 
         edits.set_stinger(stinger);
     }
     ui.separator();
+    let mut sfx = cue.sfx.clone();
+    let (sfx_changed, audition) = sfx_editor(ui, &mut sfx);
+    if sfx_changed {
+        edits.set_sfx(sfx);
+    }
+    if audition {
+        edits.audition_sfx();
+    }
+    ui.separator();
     rules_section(ui, ctx, cue, this_cue, session_fade);
+}
+
+/// Per-cue SFX playback settings (`max_instances`, voice stealing, cooldown, pitch/gain
+/// scatter) plus a live "Audition SFX" button.
+fn sfx_editor(ui: &mut egui::Ui, sfx: &mut opentone_runtime::SfxSettings) -> (bool, bool) {
+    let mut changed = false;
+    let mut audition = false;
+    ui.horizontal(|ui| {
+        ui.strong("As SFX");
+        if ui
+            .button("Audition SFX")
+            .on_hover_text("Trigger this cue via play_sfx to hear scatter, takes, and voice limits")
+            .clicked()
+        {
+            audition = true;
+        }
+    });
+    ui.horizontal(|ui| {
+        let label = ui.label("Max instances");
+        changed |= ui
+            .add(egui::DragValue::new(&mut sfx.max_instances).range(0..=48))
+            .labelled_by(label.id)
+            .on_hover_text("0 = unlimited")
+            .changed();
+        let steal_text = |s: opentone_runtime::VoiceSteal| match s {
+            opentone_runtime::VoiceSteal::Oldest => "Oldest",
+            opentone_runtime::VoiceSteal::Quietest => "Quietest",
+            opentone_runtime::VoiceSteal::Reject => "Reject",
+        };
+        egui::ComboBox::from_label("Steal")
+            .selected_text(steal_text(sfx.steal))
+            .show_ui(ui, |ui| {
+                for option in [
+                    opentone_runtime::VoiceSteal::Oldest,
+                    opentone_runtime::VoiceSteal::Quietest,
+                    opentone_runtime::VoiceSteal::Reject,
+                ] {
+                    if ui
+                        .selectable_label(sfx.steal == option, steal_text(option))
+                        .clicked()
+                    {
+                        sfx.steal = option;
+                        changed = true;
+                    }
+                }
+            });
+    });
+    ui.horizontal(|ui| {
+        let label = ui.label("Cooldown");
+        changed |= ui
+            .add(
+                egui::DragValue::new(&mut sfx.cooldown_ms)
+                    .range(0..=60_000)
+                    .suffix(" ms"),
+            )
+            .labelled_by(label.id)
+            .changed();
+    });
+    ui.horizontal(|ui| {
+        ui.label("Pitch scatter");
+        changed |= ui
+            .add(
+                egui::DragValue::new(&mut sfx.pitch_range_semitones.0)
+                    .range(-24.0..=24.0)
+                    .speed(0.1)
+                    .suffix(" st"),
+            )
+            .changed();
+        ui.label("to");
+        changed |= ui
+            .add(
+                egui::DragValue::new(&mut sfx.pitch_range_semitones.1)
+                    .range(-24.0..=24.0)
+                    .speed(0.1)
+                    .suffix(" st"),
+            )
+            .changed();
+    });
+    ui.horizontal(|ui| {
+        ui.label("Gain scatter");
+        changed |= ui
+            .add(
+                egui::DragValue::new(&mut sfx.gain_range_db.0)
+                    .range(-24.0..=12.0)
+                    .speed(0.1)
+                    .suffix(" dB"),
+            )
+            .changed();
+        ui.label("to");
+        changed |= ui
+            .add(
+                egui::DragValue::new(&mut sfx.gain_range_db.1)
+                    .range(-24.0..=12.0)
+                    .speed(0.1)
+                    .suffix(" dB"),
+            )
+            .changed();
+    });
+    (changed, audition)
 }
 
 /// How the cue plays as a stinger: when it starts over the music, and how soon it may
 /// play again.
-fn stinger_editor(ui: &mut egui::Ui, stinger: &mut runtime::StingerSettings) -> bool {
+fn stinger_editor(ui: &mut egui::Ui, stinger: &mut opentone_runtime::StingerSettings) -> bool {
     ui.strong("As a stinger");
     let mut changed = false;
     let start_text = |at: &StingerAt| match at {
@@ -649,7 +791,7 @@ fn stinger_editor(ui: &mut egui::Ui, stinger: &mut runtime::StingerSettings) -> 
 fn rules_section(
     ui: &mut egui::Ui,
     ctx: &mut CueCtx<'_>,
-    cue: &runtime::CueInfo,
+    cue: &opentone_runtime::CueInfo,
     this_cue: (u64, u64),
     session_fade: u32,
 ) {
@@ -697,12 +839,12 @@ fn rules_section(
 fn rule_editor(
     ui: &mut egui::Ui,
     state: &DawState,
-    cue: &runtime::CueInfo,
-    rule: &runtime::CueRule,
+    cue: &opentone_runtime::CueInfo,
+    rule: &opentone_runtime::CueRule,
     targets: &[(u64, u64)],
     others: &[(u64, u64)],
     session_fade: u32,
-) -> (Option<runtime::CueRule>, bool) {
+) -> (Option<opentone_runtime::CueRule>, bool) {
     let mut edited = rule.clone();
     let mut changed = false;
     let mut removed = false;
@@ -1086,7 +1228,7 @@ fn clip_section(
         let drag = ui.add_enabled(
             !silent,
             egui::DragValue::new(&mut gain_db)
-                .range(MIN_CLIP_GAIN_DB..=runtime::handle::MAX_CLIP_GAIN_DB)
+                .range(MIN_CLIP_GAIN_DB..=opentone_runtime::handle::MAX_CLIP_GAIN_DB)
                 .speed(0.1)
                 .fixed_decimals(1)
                 .suffix(" dB"),
@@ -1195,13 +1337,15 @@ fn clip_trim_fields(
         );
     });
     let mut curve = match clip.fade_curve {
-        runtime::CrossfadeCurve::Linear => None,
-        runtime::CrossfadeCurve::EqualPower => Some("EqualPower".to_string()),
+        opentone_runtime::CrossfadeCurve::Linear => None,
+        opentone_runtime::CrossfadeCurve::EqualPower => Some("EqualPower".to_string()),
     };
     faded |= curve_combo(ui, "Fade curve", &mut curve, false);
     if faded {
-        let curve =
-            runtime::CrossfadeCurve::from_name(curve.as_deref(), runtime::CrossfadeCurve::Linear);
+        let curve = opentone_runtime::CrossfadeCurve::from_name(
+            curve.as_deref(),
+            opentone_runtime::CrossfadeCurve::Linear,
+        );
         let dragging = crate::ui::drag::drag_under_way(ui);
         clip_edit::set_fades_seconds(
             engine,

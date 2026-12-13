@@ -106,7 +106,7 @@ pub fn pixels_to_samples(pixels: f32, zoom: f32, sample_rate: u32) -> i64 {
 /// including, its end.
 pub fn find_element_at_position(
     timeline_position_samples: u64,
-    track: &runtime::LayerInfo,
+    track: &opentone_runtime::LayerInfo,
 ) -> Option<u64> {
     for element in &track.elements {
         let element_start = element.start_time_samples;

@@ -3,10 +3,13 @@
 //! (clamps, defaults, conversions, names). Nothing here draws or depends on egui; a host
 //! (the desktop app in `daw_ui`, or a game's own editor) draws the panels and calls in here.
 
-pub use runtime::{AudioEngineHandle, ElementType, EngineMessage, LayerInfo};
+pub use host::{EditorHost, session_catalog, tick};
+pub use opentone_format::{BankCatalog, SessionCatalog, StateGroupCatalog};
+pub use opentone_runtime::{AudioEngineHandle, ElementType, EngineMessage, LayerInfo};
 
 pub mod config;
 pub mod dialogs;
+pub mod host;
 pub mod state;
 pub mod waveform;
 

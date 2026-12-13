@@ -1,5 +1,5 @@
 //! The file dialogs the editor's handlers need, asked of whatever hosts the editor: the
-//! desktop app answers with the system's dialogs (`daw_ui::dialogs::SystemDialogs`); a game's
+//! desktop app answers with the system's dialogs (`opentone_ui::dialogs::SystemDialogs`); a game's
 //! own editor may answer with its own, and tests with fixed paths.
 
 use std::path::PathBuf;

@@ -1,5 +1,7 @@
 use crate::{
-    cue::{Cue, CueId, CueRule, Enter, Jump, Leave, Marker, StingerSettings, TempoMarker},
+    cue::{
+        Cue, CueId, CueRule, Enter, Jump, Leave, Marker, SfxSettings, StingerSettings, TempoMarker,
+    },
     layer::LayerInfo,
 };
 
@@ -19,7 +21,9 @@ pub struct CueInfo {
     pub leave: Leave,
     pub enter: Enter,
     pub stinger: StingerSettings,
+    pub sfx: SfxSettings,
     pub rules: Vec<CueRule>,
+    pub bus: String,
 }
 
 impl From<&Cue> for CueInfo {
@@ -38,7 +42,9 @@ impl From<&Cue> for CueInfo {
             leave: cue.leave.clone(),
             enter: cue.enter.clone(),
             stinger: cue.stinger.clone(),
+            sfx: cue.sfx.clone(),
             rules: cue.rules.clone(),
+            bus: cue.bus.clone(),
         }
     }
 }

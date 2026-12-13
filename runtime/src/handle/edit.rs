@@ -165,6 +165,22 @@ impl AudioEngineHandle {
                 cue_id,
                 stinger,
             } => self.edit_cue(bank_id, cue_id, |c| c.stinger = stinger),
+            M::SetCueSfx {
+                bank_id,
+                cue_id,
+                sfx,
+            } => self.edit_cue(bank_id, cue_id, |c| c.sfx = sfx),
+            M::SetCueBus {
+                bank_id,
+                cue_id,
+                bus,
+            } => self.edit_cue(bank_id, cue_id, |c| {
+                c.bus = if bus.is_empty() {
+                    crate::DEFAULT_MUSIC_BUS.to_string()
+                } else {
+                    bus
+                };
+            }),
             M::AddCueRule {
                 bank_id,
                 cue_id,
@@ -405,6 +421,80 @@ impl AudioEngineHandle {
                 };
                 self.session.global_settings.duck = duck;
             }
+            M::AddBus { name } => {
+                if self.session.buses.len() < crate::MAX_BUSES {
+                    let wanted = if name.trim().is_empty() {
+                        "Bus"
+                    } else {
+                        name.trim()
+                    };
+                    let name =
+                        unique_name(wanted, |n| self.session.buses.iter().any(|b| b.name == n));
+                    let id = self.session.allocate_bus_id();
+                    self.session.buses.push(crate::Bus::new(id, name, true));
+                    self.sync_buses(false);
+                }
+            }
+            M::DeleteBus { bus_id } => {
+                if self.session.buses.len() > 1
+                    && let Some(pos) = self.session.buses.iter().position(|b| b.id == bus_id)
+                {
+                    let removed = self.session.buses.remove(pos);
+                    let fallback = self.session.buses[0].name.clone();
+                    for bank in self.session.banks.values_mut() {
+                        for cue in bank.cues.values_mut() {
+                            if cue.bus == removed.name {
+                                cue.bus = fallback.clone();
+                            }
+                        }
+                    }
+                    self.sync_buses(false);
+                }
+            }
+            M::RenameBus { bus_id, name } => {
+                let trimmed = name.trim();
+                if !trimmed.is_empty()
+                    && let Some(old_name) = self.session.get_bus(bus_id).map(|b| b.name.clone())
+                {
+                    let new_name = unique_name(trimmed, |n| {
+                        self.session
+                            .buses
+                            .iter()
+                            .any(|b| b.id != bus_id && b.name == n)
+                    });
+                    if let Some(bus) = self.session.get_bus_mut(bus_id) {
+                        bus.name = new_name.clone();
+                    }
+                    if old_name != new_name {
+                        for bank in self.session.banks.values_mut() {
+                            for cue in bank.cues.values_mut() {
+                                if cue.bus == old_name {
+                                    cue.bus = new_name.clone();
+                                }
+                            }
+                        }
+                    }
+                    self.sync_buses(false);
+                }
+            }
+            M::SetBusVolume { bus_id, volume } => {
+                if let Some(bus) = self.session.get_bus_mut(bus_id) {
+                    bus.volume = crate::layer::volume_or(volume, bus.volume);
+                    self.sync_buses(false);
+                }
+            }
+            M::SetBusMute { bus_id, mute } => {
+                if let Some(bus) = self.session.get_bus_mut(bus_id) {
+                    bus.mute = mute;
+                    self.sync_buses(false);
+                }
+            }
+            M::SetBusDucks { bus_id, ducks } => {
+                if let Some(bus) = self.session.get_bus_mut(bus_id) {
+                    bus.ducks = ducks;
+                    self.sync_buses(false);
+                }
+            }
             M::AddStateGroup { name } => {
                 let groups = &self.session.state_groups;
                 let name = unique_name(&name, |n| groups.iter().any(|g| g.name == n));
@@ -457,6 +547,8 @@ impl AudioEngineHandle {
             | M::PlayAlongside { .. }
             | M::PlayStinger { .. }
             | M::StopVoice { .. }
+            | M::StopVoiceImmediate { .. }
+            | M::ClearResumePosition { .. }
             | M::SetState { .. }
             | M::SetParameterLabel { .. }
             | M::Duck(_)
@@ -882,6 +974,7 @@ impl AudioEngineHandle {
         self.unset_parameters();
         self.new_version();
         self.saved_version = self.version;
+        self.sync_buses(true);
         self.restart()
     }
 }

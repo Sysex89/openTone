@@ -282,7 +282,7 @@ impl Default for RandomSettings {
 }
 
 impl RandomSettings {
-    /// The settings in behavior parameter JSON (see `file_format::behavior::random_params`).
+    /// The settings in behavior parameter JSON (see `opentone_format::behavior::random_params`).
     pub fn from_params(params: Option<&Value>) -> Self {
         let defaults = Self::default();
         let Some(p) = params else {
@@ -535,7 +535,7 @@ pub struct ConditionalSwitch {
 impl Default for ConditionalSwitch {
     fn default() -> Self {
         Self {
-            fade_ms: file_format::behavior::DEFAULT_SWITCH_FADE_MS,
+            fade_ms: opentone_format::behavior::DEFAULT_SWITCH_FADE_MS,
             curve: CrossfadeCurve::EqualPower,
             at_next_pass: false,
         }

@@ -1,7 +1,7 @@
 //! Edits to the session's parameter definitions and labelled values. (Values set to try
 //! the rules with go straight to the engine: `set_parameter` and the like.)
 
-use runtime::{AudioEngineHandle, EngineMessage, ParameterDef, ParameterInfo};
+use opentone_runtime::{AudioEngineHandle, EngineMessage, ParameterDef, ParameterInfo};
 
 /// Give `name` a definition, or take it away (it then starts at 0 and takes any value);
 /// with `continues`, as part of a drag's undo step.

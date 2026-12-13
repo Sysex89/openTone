@@ -1,5 +1,5 @@
 //! Points, offsets and rectangles in window points, for the editor's state and handlers.
-//! The method names follow egui's, whose types the UI draws with; `daw_ui::ui::geometry`
+//! The method names follow egui's, whose types the UI draws with; `opentone_ui::ui::geometry`
 //! converts between the two at the drawing edge, so nothing in `daw_core` needs egui.
 
 use std::ops::{Add, Sub};
@@ -10,6 +10,9 @@ pub struct Pos {
     pub x: f32,
     pub y: f32,
 }
+
+/// Alias for [`Pos`].
+pub type Point = Pos;
 
 /// A distance between two positions.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]

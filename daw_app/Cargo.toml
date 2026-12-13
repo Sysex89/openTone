@@ -1,17 +1,19 @@
 [package]
-name = "daw_app"
-version = "0.1.0"
-edition = "2024"
-description = "The desktop host for the openTone editor: the eframe window, system file dialogs and platform workarounds over daw_ui."
+name = "opentone_app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "The desktop host for the openTone editor: the eframe window, system file dialogs and platform workarounds over opentone_ui."
 
 [[bin]]
 name = "daw"
 path = "src/main.rs"
 
 [dependencies]
-daw_core = { path = "../daw_core" }
-daw_ui = { path = "../daw_ui" }
-runtime = { path = "../runtime" }
+opentone_core = { path = "../daw_core" }
+opentone_ui = { path = "../daw_ui" }
+opentone_runtime = { path = "../runtime" }
 egui = "0.37.0"
 eframe = "0.37.0"
 rfd = "0.18"

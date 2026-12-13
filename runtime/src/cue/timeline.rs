@@ -221,6 +221,9 @@ pub enum EnterAt {
     Marker(String),
     /// Where the cue being left had got to.
     SamePosition,
+    /// Where this cue itself last exited (remembered on the audio thread until `Stop` or
+    /// `clear_resume_position`).
+    ResumePosition,
 }
 
 /// How a change to another cue leaves a cue.
@@ -268,6 +271,59 @@ pub struct StingerSettings {
     pub not_within_ms: u32,
 }
 
+pub use opentone_format::project::model::VoiceSteal;
+
+/// How a cue plays when triggered via [`crate::AudioEngineHandle::play_sfx`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct SfxSettings {
+    /// Maximum concurrent instances of this cue (`0` = unlimited).
+    pub max_instances: u8,
+    /// Policy when `max_instances` (or the SFX voice pool) is reached.
+    pub steal: VoiceSteal,
+    /// Minimum re-trigger interval in milliseconds (`0` = no cooldown).
+    pub cooldown_ms: u32,
+    /// Random pitch scatter range in semitones `(min, max)` rolled on each trigger.
+    pub pitch_range_semitones: (f32, f32),
+    /// Random gain scatter range in decibels `(min, max)` rolled on each trigger.
+    pub gain_range_db: (f32, f32),
+}
+
+impl Default for SfxSettings {
+    fn default() -> Self {
+        Self {
+            max_instances: 0,
+            steal: VoiceSteal::Oldest,
+            cooldown_ms: 0,
+            pitch_range_semitones: (0.0, 0.0),
+            gain_range_db: (0.0, 0.0),
+        }
+    }
+}
+
+impl From<&file::CueSfx> for SfxSettings {
+    fn from(s: &file::CueSfx) -> Self {
+        Self {
+            max_instances: s.max_instances,
+            steal: s.steal,
+            cooldown_ms: s.cooldown_ms,
+            pitch_range_semitones: s.pitch_range_semitones,
+            gain_range_db: s.gain_range_db,
+        }
+    }
+}
+
+impl From<&SfxSettings> for file::CueSfx {
+    fn from(s: &SfxSettings) -> Self {
+        Self {
+            max_instances: s.max_instances,
+            steal: s.steal,
+            cooldown_ms: s.cooldown_ms,
+            pitch_range_semitones: s.pitch_range_semitones,
+            gain_range_db: s.gain_range_db,
+        }
+    }
+}
+
 /// How a change from one cue to a particular other cue goes, overriding the two cues' own
 /// settings.
 #[derive(Debug, Clone, PartialEq)]
@@ -284,7 +340,7 @@ pub struct CueRule {
 
 // ------- Conversion to and from the file formats -------
 
-use file_format::project::model as file;
+use opentone_format::project::model as file;
 
 impl From<file::CmpOp> for CmpOp {
     fn from(op: file::CmpOp) -> Self {
@@ -348,6 +404,7 @@ impl From<&file::EnterAt> for EnterAt {
             file::EnterAt::Start => EnterAt::Start,
             file::EnterAt::Marker(name) => EnterAt::Marker(name.clone()),
             file::EnterAt::SamePosition => EnterAt::SamePosition,
+            file::EnterAt::ResumePosition => EnterAt::ResumePosition,
         }
     }
 }
@@ -358,6 +415,7 @@ impl From<&EnterAt> for file::EnterAt {
             EnterAt::Start => file::EnterAt::Start,
             EnterAt::Marker(name) => file::EnterAt::Marker(name.clone()),
             EnterAt::SamePosition => file::EnterAt::SamePosition,
+            EnterAt::ResumePosition => file::EnterAt::ResumePosition,
         }
     }
 }

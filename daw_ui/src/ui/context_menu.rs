@@ -4,10 +4,10 @@
 use crate::ui::geometry::{ToCore, ToEgui};
 use crate::ui::icons::Icon;
 use crate::{AudioEngineHandle, ElementType};
-use daw_core::dialogs::FileDialogs;
-use daw_core::handlers::commands::{self, LoopEnd};
-use daw_core::handlers::{clip_edit, cue_edits::CueEdits};
-use daw_core::state::{ContextMenuState, DawState, MenuTarget};
+use opentone_core::dialogs::FileDialogs;
+use opentone_core::handlers::commands::{self, LoopEnd};
+use opentone_core::handlers::{clip_edit, cue_edits::CueEdits};
+use opentone_core::state::{ContextMenuState, DawState, MenuTarget};
 
 pub struct ContextMenu;
 
@@ -273,7 +273,7 @@ fn element_menu(
         return true;
     }
     let can_quantize = state.snap_enabled
-        && (state.snap_interval_samples > 0 || state.snap_to != daw_core::state::SnapTo::Grid);
+        && (state.snap_interval_samples > 0 || state.snap_to != opentone_core::state::SnapTo::Grid);
     if ui
         .add_enabled(can_quantize, egui::Button::new("Quantize to Grid"))
         .on_disabled_hover_text("Turn Snap on to quantize")
@@ -330,7 +330,7 @@ fn clip_menu(
         .clicked()
     {
         // This clip, whatever else was selected since the menu opened.
-        daw_core::handlers::selection::SelectionHandler::select_clip(state, clip_id);
+        opentone_core::handlers::selection::SelectionHandler::select_clip(state, clip_id);
         commands::delete_selection(state, engine);
         return true;
     }
@@ -352,7 +352,7 @@ fn clip_menu(
     }
     ui.separator();
     if ui.button("Select Its Element").clicked() {
-        daw_core::handlers::selection::SelectionHandler::select_element_with_modifiers(
+        opentone_core::handlers::selection::SelectionHandler::select_element_with_modifiers(
             state, element_id, false,
         );
         return true;

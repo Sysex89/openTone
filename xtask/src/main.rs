@@ -85,7 +85,7 @@ fn ci() -> ExitCode {
     let started = Instant::now();
     let total = CI_STEPS.len() + 1;
     println!(
-        "\n==> [1/{total}] layers: the editor's daw_core / daw_ui / daw_app split (see README)"
+        "\n==> [1/{total}] layers: the editor's opentone_core / opentone_ui / opentone_app split (see README)"
     );
     let broken = check_layers(&workspace_root());
     if !broken.is_empty() {
@@ -143,8 +143,8 @@ fn workspace_root() -> PathBuf {
         .to_path_buf()
 }
 
-/// Crates that draw or open windows, which `daw_core` must not depend on: it is the editor
-/// without its window, for any host to draw.
+/// Crates that draw or open windows, which `opentone_core` (`daw_core/`) must not depend on:
+/// it is the editor without its window, for any host to draw.
 const UI_CRATES: &[&str] = &[
     "egui",
     "eframe",
@@ -152,10 +152,13 @@ const UI_CRATES: &[&str] = &[
     "egui_kittest",
     "winit",
     "rfd",
+    "opentone_ui",
+    "opentone_app",
 ];
 
-/// Desktop-host crates that `daw_ui` must not depend on: `daw_ui` holds pure embeddable
-/// `egui` panels, while `daw_app` owns the desktop window, dialogs and platform workarounds.
+/// Desktop-host crates that `opentone_ui` (`daw_ui/`) must not depend on: `opentone_ui` holds
+/// pure embeddable `egui` panels, while `opentone_app` owns the desktop window, dialogs and
+/// platform workarounds.
 const DESKTOP_CRATES: &[&str] = &[
     "eframe",
     "winit",
@@ -166,13 +169,14 @@ const DESKTOP_CRATES: &[&str] = &[
     "objc2",
     "objc2-foundation",
     "objc2-app-kit",
+    "opentone_app",
 ];
 
 /// What the editor's crates under the workspace `root` do against their rules:
-/// - `daw_core` depends on none of [`UI_CRATES`] (so the compiler keeps egui out of its code),
-/// - `daw_ui` depends on none of [`DESKTOP_CRATES`] (so any egui host can embed its panels),
-/// - nothing in `daw_ui`'s `ui/` builds an engine message, joins undo steps
-///   (`daw_core::handlers` does), or opens system dialogs directly (the host supplies
+/// - `opentone_core` (`daw_core/`) depends on none of [`UI_CRATES`] (so the compiler keeps egui out of its code),
+/// - `opentone_ui` (`daw_ui/`) depends on none of [`DESKTOP_CRATES`] (so any egui host can embed its panels),
+/// - nothing in `opentone_ui`'s `ui/` builds an engine message, joins undo steps
+///   (`opentone_core::handlers` does), or opens system dialogs directly (the host supplies
 ///   `FileDialogs`).
 ///
 /// One line per offence, as `path:line: why`.
@@ -183,7 +187,7 @@ fn check_layers(root: &Path) -> Vec<String> {
             for (line, why) in manifest_offences(
                 &manifest,
                 UI_CRATES,
-                "daw_core depends on a UI crate; draw in daw_ui, or ask the host",
+                "opentone_core depends on a UI crate; draw in opentone_ui, or ask the host",
             ) {
                 broken.push(format!("daw_core/Cargo.toml:{line}: {why}"));
             }
@@ -195,7 +199,7 @@ fn check_layers(root: &Path) -> Vec<String> {
             for (line, why) in manifest_offences(
                 &manifest,
                 DESKTOP_CRATES,
-                "daw_ui depends on a desktop-host crate; keep windowing and dialogs in daw_app",
+                "opentone_ui depends on a desktop-host crate; keep windowing and dialogs in opentone_app",
             ) {
                 broken.push(format!("daw_ui/Cargo.toml:{line}: {why}"));
             }
@@ -258,16 +262,19 @@ fn ui_offences(text: &str) -> Vec<(usize, &'static str)> {
         if code.contains("EngineMessage") {
             found.push((
                 i + 1,
-                "ui/ builds an EngineMessage; make the edit in daw_core::handlers",
+                "ui/ builds an EngineMessage; make the edit in opentone_core::handlers",
             ));
         }
         if code.contains("continue_undo_step") {
-            found.push((i + 1, "ui/ joins undo steps; do it in daw_core::handlers"));
+            found.push((
+                i + 1,
+                "ui/ joins undo steps; do it in opentone_core::handlers",
+            ));
         }
         if code.contains("rfd::") || code.contains("SystemDialogs") {
             found.push((
                 i + 1,
-                "ui/ opens a system dialog directly; ask through daw_core::dialogs::FileDialogs",
+                "ui/ opens a system dialog directly; ask through opentone_core::dialogs::FileDialogs",
             ));
         }
         if code.contains("ViewportCommand") {
@@ -301,7 +308,7 @@ mod tests {
 
     #[test]
     fn the_layer_rules_skip_comments() {
-        let ui = "use runtime::EngineMessage;\n\
+        let ui = "use opentone_runtime::EngineMessage;\n\
                   // EngineMessage in a comment\n\
                   engine.continue_undo_step();\n\
                   // rfd::FileDialog in a comment\n\
@@ -310,7 +317,7 @@ mod tests {
                   ctx.send_viewport_cmd(egui::ViewportCommand::Close);";
         let lines: Vec<usize> = ui_offences(ui).iter().map(|o| o.0).collect();
         assert_eq!(lines, [1, 3, 5, 6, 7]);
-        let manifest = "[dependencies]\nruntime = { path = \"../runtime\" }\n# egui = \"0.37\"\negui = \"0.37\"\neframe.workspace = true";
+        let manifest = "[dependencies]\nopentone_runtime = { path = \"../runtime\" }\n# egui = \"0.37\"\negui = \"0.37\"\neframe.workspace = true";
         let lines: Vec<usize> = manifest_offences(manifest, UI_CRATES, "ui")
             .iter()
             .map(|o| o.0)

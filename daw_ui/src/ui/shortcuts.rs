@@ -1,6 +1,6 @@
 //! The list of keyboard and mouse shortcuts, shown with `?`.
 
-use daw_core::state::DawState;
+use opentone_core::state::DawState;
 
 /// Every shortcut, by section: (keys or gesture, what it does). Keep in step with
 /// `app::handle_shortcuts` and the timeline's mouse handling.

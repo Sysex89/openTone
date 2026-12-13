@@ -2,13 +2,13 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use crate::state::DawState;
-use file_format::behavior::{
+use opentone_format::behavior::{
     behavior_from_params, behavior_params, random_params, random_spec, rescale_params,
 };
-use file_format::project::model::*;
-use runtime::element::Element;
-use runtime::layer::Layer;
-use runtime::{Bank, BankId, Clip, Cue, CueId, ElementType, ParameterDef, Session};
+use opentone_format::project::model::*;
+use opentone_runtime::element::Element;
+use opentone_runtime::layer::Layer;
+use opentone_runtime::{Bank, BankId, Clip, Cue, CueId, ElementType, ParameterDef, Session};
 
 fn element_type_name(t: ElementType) -> &'static str {
     match t {
@@ -21,10 +21,10 @@ fn element_type_name(t: ElementType) -> &'static str {
 }
 
 /// The engine's curve for a clip fade shape in a file.
-pub fn fade_curve(curve: FadeCurve) -> runtime::CrossfadeCurve {
+pub fn fade_curve(curve: FadeCurve) -> opentone_runtime::CrossfadeCurve {
     match curve {
-        FadeCurve::Linear => runtime::CrossfadeCurve::Linear,
-        FadeCurve::EqualPower => runtime::CrossfadeCurve::EqualPower,
+        FadeCurve::Linear => opentone_runtime::CrossfadeCurve::Linear,
+        FadeCurve::EqualPower => opentone_runtime::CrossfadeCurve::EqualPower,
     }
 }
 
@@ -40,7 +40,7 @@ fn element_type_for(mode: &ElementPlaybackMode) -> ElementType {
 
 /// Build a Project object snapshot from current DawState / SessionInfo.
 /// Cue `key` named by its bank and its own name, as files name cues.
-fn cue_ref(session: &runtime::SessionInfo, key: (BankId, CueId)) -> Option<CueRef> {
+fn cue_ref(session: &opentone_runtime::SessionInfo, key: (BankId, CueId)) -> Option<CueRef> {
     let bank = session.banks.iter().find(|b| b.id == key.0)?;
     let cue = bank.cue_infos.iter().find(|c| c.id == key.1)?;
     Some(CueRef {
@@ -86,8 +86,10 @@ pub fn build_project_from_state(state: &DawState) -> Option<Project> {
                             fade_in_samples: clip.fade_in_samples,
                             fade_out_samples: clip.fade_out_samples,
                             fade_curve: match clip.fade_curve {
-                                runtime::CrossfadeCurve::Linear => None,
-                                runtime::CrossfadeCurve::EqualPower => Some(FadeCurve::EqualPower),
+                                opentone_runtime::CrossfadeCurve::Linear => None,
+                                opentone_runtime::CrossfadeCurve::EqualPower => {
+                                    Some(FadeCurve::EqualPower)
+                                }
                             },
                         })
                         .collect();
@@ -116,7 +118,11 @@ pub fn build_project_from_state(state: &DawState) -> Option<Project> {
                     volume_curve: l.volume_curve.as_ref().map(|c| {
                         ProjectVolumeCurve::new(c.parameter.clone(), c.points().iter().copied())
                     }),
-                    effects: l.effects.iter().map(runtime::Effect::to_file).collect(),
+                    effects: l
+                        .effects
+                        .iter()
+                        .map(opentone_runtime::Effect::to_file)
+                        .collect(),
                 });
             }
             cues.push(ProjectCue {
@@ -125,9 +131,23 @@ pub fn build_project_from_state(state: &DawState) -> Option<Project> {
                 loop_enabled: Some(c.loop_enabled),
                 loop_start: Some(c.loop_start),
                 loop_end: Some(c.loop_end),
-                markers: c.markers.iter().map(runtime::Marker::to_file).collect(),
-                jumps: c.jumps.iter().map(runtime::Jump::to_file).collect(),
-                tempo: c.tempo.iter().map(runtime::TempoMarker::to_file).collect(),
+                markers: c
+                    .markers
+                    .iter()
+                    .map(opentone_runtime::Marker::to_file)
+                    .collect(),
+                jumps: c
+                    .jumps
+                    .iter()
+                    .map(opentone_runtime::Jump::to_file)
+                    .collect(),
+                tempo: c
+                    .tempo
+                    .iter()
+                    .map(opentone_runtime::TempoMarker::to_file)
+                    .collect(),
+                bus: c.bus.clone(),
+                sfx: (&c.sfx).into(),
                 exit: Default::default(),
                 entry: Default::default(),
                 leave: (&c.leave).into(),
@@ -174,7 +194,7 @@ pub fn build_project_from_state(state: &DawState) -> Option<Project> {
         tags: None,
     });
     let project = Project {
-        version: file_format::CURRENT_PROJECT_VERSION,
+        version: opentone_format::CURRENT_PROJECT_VERSION,
         session: ProjectSession {
             sample_rate: state.sample_rate,
             banks,
@@ -221,6 +241,16 @@ pub fn build_project_from_state(state: &DawState) -> Option<Project> {
                         .collect(),
                 })
                 .collect(),
+            buses: session_info
+                .buses
+                .iter()
+                .map(|b| ProjectBus {
+                    name: b.name.clone(),
+                    volume: b.volume,
+                    mute: b.mute,
+                    ducks: b.ducks,
+                })
+                .collect(),
         },
         ui_state: Some(ui_state),
         metadata,
@@ -236,7 +266,7 @@ pub fn build_project_from_state(state: &DawState) -> Option<Project> {
 }
 
 /// The parameter values set in the editor, as saved with the project.
-pub fn parameter_values(session: &runtime::SessionInfo) -> BTreeMap<String, f32> {
+pub fn parameter_values(session: &opentone_runtime::SessionInfo) -> BTreeMap<String, f32> {
     session
         .parameters
         .iter()
@@ -371,6 +401,10 @@ pub fn build_session_from_project(
         for (cue_index, pcue) in pbank.cues.iter().enumerate() {
             let cue_id = cue_index as CueId;
             let mut cue = Cue::new(cue_id, pcue.name.clone(), engine_rate);
+            if !pcue.bus.is_empty() {
+                cue.bus = pcue.bus.clone();
+            }
+            cue.sfx = (&pcue.sfx).into();
             cue.loop_enabled = pcue.loop_enabled.unwrap_or(false);
             cue.loop_start = rates.scale(pcue.loop_start.unwrap_or(0));
             cue.loop_end = rates.scale(pcue.loop_end.unwrap_or(0));
@@ -458,9 +492,24 @@ fn session_settings(project: &Project, engine_rate: u32, path: Option<PathBuf>) 
         .unwrap_or_else(|| "Untitled".to_string());
     let mut session = Session::new(title);
     session.global_settings.sample_rate = engine_rate;
-    session.global_settings.master_volume = runtime::volume_or(project.session.master_volume, 1.0);
+    session.global_settings.master_volume =
+        opentone_runtime::volume_or(project.session.master_volume, 1.0);
     session.global_settings.fade_ms = project.session.fade_ms;
     session.global_settings.duck = project.session.duck.into();
+    let buses: Vec<opentone_runtime::Bus> = project
+        .session
+        .buses
+        .iter()
+        .enumerate()
+        .map(|(i, b)| opentone_runtime::Bus {
+            id: i as opentone_runtime::BusId,
+            name: b.name.clone(),
+            volume: opentone_runtime::volume_or(b.volume, 1.0),
+            mute: b.mute,
+            ducks: b.ducks,
+        })
+        .collect();
+    session.set_buses(buses);
     session.parameter_labels = project
         .session
         .parameter_labels
@@ -496,18 +545,18 @@ fn layer_from_file<F: FnMut(&str, u64) -> anyhow::Result<Clip>>(
         .clone()
         .unwrap_or_else(|| format!("Layer {layer_index}"));
     let mut layer = Layer::new(layer_id, name);
-    layer.volume = runtime::volume_or(player.volume.unwrap_or(1.0), 1.0);
+    layer.volume = opentone_runtime::volume_or(player.volume.unwrap_or(1.0), 1.0);
     layer.pan = player.pan.unwrap_or(0.0);
     layer.mute = player.mute.unwrap_or(false);
     layer.solo = player.solo.unwrap_or(false);
     layer.volume_curve = player
         .volume_curve
         .as_ref()
-        .map(|c| runtime::VolumeCurve::new(c.parameter.clone(), c.points_db()));
+        .map(|c| opentone_runtime::VolumeCurve::new(c.parameter.clone(), c.points_db()));
     layer.effects = player
         .effects
         .iter()
-        .map(runtime::Effect::from_file)
+        .map(opentone_runtime::Effect::from_file)
         .collect();
     for pel in &player.elements {
         let element = element_from_file(cue, layer_id, pel, rates, place);
@@ -605,11 +654,11 @@ fn resolve_cue_references(project: &Project, session: &mut Session) {
     let mut rules = Vec::new();
     for (bank_index, pbank) in project.session.banks.iter().enumerate() {
         for (cue_index, pcue) in pbank.cues.iter().enumerate() {
-            let found: Vec<runtime::CueRule> = pcue
+            let found: Vec<opentone_runtime::CueRule> = pcue
                 .rules
                 .iter()
                 .filter_map(|r| {
-                    runtime::CueRule::from_file(
+                    opentone_runtime::CueRule::from_file(
                         &r.to,
                         r.leave.as_ref(),
                         r.enter.as_ref(),
@@ -627,13 +676,13 @@ fn resolve_cue_references(project: &Project, session: &mut Session) {
         .session
         .state_groups
         .iter()
-        .map(|group| runtime::StateGroup {
+        .map(|group| opentone_runtime::StateGroup {
             name: group.name.clone(),
             voice: (&group.voice).into(),
             states: group
                 .states
                 .iter()
-                .map(|state| runtime::NamedState {
+                .map(|state| opentone_runtime::NamedState {
                     name: state.name.clone(),
                     cue: state.cue.as_ref().and_then(|c| find(session, c)),
                 })
@@ -724,7 +773,7 @@ pub fn resolve_project_paths(project: &mut Project, root: &std::path::Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use runtime::SessionInfo;
+    use opentone_runtime::SessionInfo;
 
     const ENGINE_RATE: u32 = 48_000;
 
@@ -748,7 +797,7 @@ mod tests {
     }
 
     fn clip_builder(engine_rate: u32) -> impl FnMut(&str, u64) -> anyhow::Result<Clip> {
-        let loader = runtime::AssetLoader::new(engine_rate);
+        let loader = opentone_runtime::AssetLoader::new(engine_rate);
         move |path, offset| loader.clip(path, offset)
     }
 
@@ -816,17 +865,20 @@ mod tests {
             })
             .collect();
         Project {
-            version: file_format::CURRENT_PROJECT_VERSION,
+            version: opentone_format::CURRENT_PROJECT_VERSION,
             session: ProjectSession {
                 sample_rate: ENGINE_RATE,
                 master_volume: 1.0,
                 fade_ms: 100,
+                buses: default_project_buses(),
                 banks: vec![
                     ProjectBank {
                         name: "Music".into(),
-                        load_priority: file_format::LoadPriority::Essential,
+                        load_priority: opentone_format::LoadPriority::Essential,
                         cues: vec![ProjectCue {
                             tempo: Vec::new(),
+                            bus: default_bus_name(),
+                            sfx: Default::default(),
                             name: "Intro".into(),
                             layers: vec![ProjectLayer {
                                 effects: Vec::new(),
@@ -888,9 +940,11 @@ mod tests {
                     },
                     ProjectBank {
                         name: "SFX".into(),
-                        load_priority: file_format::LoadPriority::Essential,
+                        load_priority: opentone_format::LoadPriority::Essential,
                         cues: vec![ProjectCue {
                             tempo: Vec::new(),
+                            bus: "SFX".into(),
+                            sfx: Default::default(),
                             name: "Hit".into(),
                             layers: vec![],
                             loop_enabled: Some(false),
@@ -981,7 +1035,7 @@ mod tests {
         info.parameters = session
             .parameters
             .iter()
-            .map(|(name, def)| runtime::ParameterInfo {
+            .map(|(name, def)| opentone_runtime::ParameterInfo {
                 name: name.clone(),
                 value: def.default,
                 is_set: false,
@@ -1023,10 +1077,11 @@ mod tests {
         let state = state_from_session(&loaded.session, loaded.active_cue);
         let saved = build_project_from_state(&state).unwrap();
         let mut bytes = Vec::new();
-        file_format::project::save::save_project_to_writer(&mut bytes, &saved).unwrap();
+        opentone_format::project::save::save_project_to_writer(&mut bytes, &saved).unwrap();
         let text = String::from_utf8(bytes).unwrap();
         assert!(text.contains("\"silent\": true"), "{text}");
-        let reread = file_format::project::load::load_project_from_reader(text.as_bytes()).unwrap();
+        let reread =
+            opentone_format::project::load::load_project_from_reader(text.as_bytes()).unwrap();
         let clips: Vec<bool> = reread.session.banks[0].cues[0].layers[0]
             .elements
             .iter()
@@ -1198,8 +1253,8 @@ mod tests {
 
         // The file loads back as a session with that one bank.
         let mut bytes = Vec::new();
-        file_format::project::save::save_project_to_writer(&mut bytes, &music).unwrap();
-        let reread = file_format::project::load::load_project_from_reader(&bytes[..]).unwrap();
+        opentone_format::project::save::save_project_to_writer(&mut bytes, &music).unwrap();
+        let reread = opentone_format::project::load::load_project_from_reader(&bytes[..]).unwrap();
         let back =
             build_session_from_project(&reread, ENGINE_RATE, None, clip_builder(ENGINE_RATE));
         assert!(back.warnings.is_empty(), "{:?}", back.warnings);
@@ -1319,73 +1374,73 @@ mod tests {
     #[test]
     fn bank_export_keeps_curve_effect_and_jump_params_and_drops_foreign_states_and_labels() {
         let mut state = DawState::new(ENGINE_RATE);
-        let (mut engine, _audio) = runtime::create_engine(ENGINE_RATE, 2);
-        engine.send(runtime::EngineMessage::AddLayerToCue {
+        let (mut engine, _audio) = opentone_runtime::create_engine(ENGINE_RATE, 2);
+        engine.send(opentone_runtime::EngineMessage::AddLayerToCue {
             bank_id: 0,
             cue_id: 0,
         });
         // Bank 0 reads `vol_p` (volume curve), `fx_p` (effect follow), `jump_p` (jump condition).
-        engine.send(runtime::EngineMessage::SetLayerVolumeCurve {
+        engine.send(opentone_runtime::EngineMessage::SetLayerVolumeCurve {
             bank_id: 0,
             cue_id: 0,
             layer_id: 0,
-            curve: Some(runtime::VolumeCurve::new(
+            curve: Some(opentone_runtime::VolumeCurve::new(
                 "vol_p",
                 [(0.0, -20.0), (1.0, 0.0)],
             )),
         });
-        let mut lp = runtime::Effect::new(runtime::EffectKind::LowPass {
+        let mut lp = opentone_runtime::Effect::new(opentone_runtime::EffectKind::LowPass {
             cutoff_hz: 1000.0,
             q: 0.707,
         });
-        lp.follow.push(runtime::Follow {
+        lp.follow.push(opentone_runtime::Follow {
             setting: "cutoff_hz".into(),
             parameter: "fx_p".into(),
             points: vec![(0.0, 200.0), (1.0, 8000.0)],
         });
-        engine.send(runtime::EngineMessage::SetLayerEffects {
+        engine.send(opentone_runtime::EngineMessage::SetLayerEffects {
             bank_id: 0,
             cue_id: 0,
             layer_id: 0,
             effects: vec![lp],
         });
-        engine.send(runtime::EngineMessage::AddJump {
+        engine.send(opentone_runtime::EngineMessage::AddJump {
             bank_id: 0,
             cue_id: 0,
             start: 0,
             end: 48_000,
         });
-        engine.send(runtime::EngineMessage::SetJump {
+        engine.send(opentone_runtime::EngineMessage::SetJump {
             bank_id: 0,
             cue_id: 0,
-            jump: runtime::Jump {
+            jump: opentone_runtime::Jump {
                 id: 0,
                 start: 0,
                 end: 48_000,
-                condition: Some(runtime::ParamCondition {
+                condition: Some(opentone_runtime::ParamCondition {
                     key: "jump_p".into(),
-                    op: runtime::CmpOp::Gt,
+                    op: opentone_runtime::CmpOp::Gt,
                     value: 0.5,
                 }),
-                at: runtime::JumpAt::End,
-                to: runtime::JumpTo::Start,
+                at: opentone_runtime::JumpAt::End,
+                to: opentone_runtime::JumpTo::Start,
             },
         });
         for name in ["vol_p", "fx_p", "jump_p", "unrelated_p"] {
-            engine.send(runtime::EngineMessage::DefineParameter {
+            engine.send(opentone_runtime::EngineMessage::DefineParameter {
                 name: name.into(),
-                definition: Some(runtime::ParameterDef::new(0.5, 0.0, 1.0)),
+                definition: Some(opentone_runtime::ParameterDef::new(0.5, 0.0, 1.0)),
             });
-            engine.send(runtime::EngineMessage::SetParameterLabels {
+            engine.send(opentone_runtime::EngineMessage::SetParameterLabels {
                 name: name.into(),
                 labels: vec![("low".into(), 0.0)],
             });
         }
-        engine.send(runtime::EngineMessage::AddStateGroup {
+        engine.send(opentone_runtime::EngineMessage::AddStateGroup {
             name: "ForeignStates".into(),
         });
         for event in engine.poll_events() {
-            if let runtime::UIEvent::SessionUpdated(info) = event {
+            if let opentone_runtime::UIEvent::SessionUpdated(info) = event {
                 state.update_session(info);
             }
         }

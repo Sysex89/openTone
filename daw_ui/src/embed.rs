@@ -9,16 +9,18 @@
 
 use std::path::{Path, PathBuf};
 
-use daw_core::dialogs::FileDialogs;
-use daw_core::handlers::project;
-use daw_core::state::DawState;
-use file_format::project::model::Project;
-use runtime::AudioEngineHandle;
+use opentone_core::dialogs::FileDialogs;
+use opentone_core::host::EditorHost;
+use opentone_core::state::DawState;
+use opentone_format::SessionCatalog;
+use opentone_format::project::model::Project;
+use opentone_runtime::AudioEngineHandle;
 
 use crate::app::{self, OverlayOutcome, ShortcutOptions};
 use crate::ui::asset_browser::AssetBrowser;
 use crate::ui::bank_browser::BankBrowser;
 use crate::ui::game_panel;
+use crate::ui::geometry::ToCore;
 use crate::ui::inspector::Inspector;
 use crate::ui::status_panel::{StatusOptions, StatusPanel};
 use crate::ui::theme::{self, Theme};
@@ -53,10 +55,10 @@ impl Default for EmbedConfig {
     }
 }
 
-/// Embeddable openTone editor holding [`DawState`] and [`EmbedConfig`], borrowing the host's
+/// Embeddable openTone editor holding [`EditorHost`] and [`EmbedConfig`], borrowing the host's
 /// [`AudioEngineHandle`] and [`FileDialogs`] on each call.
 pub struct AudioEditor {
-    state: DawState,
+    host: EditorHost,
     config: EmbedConfig,
     /// Whether [`Self::tick`] installed `config.theme` on the context, so that it takes the
     /// theme away again once the host sets `theme` back to `None` (and leaves alone one the
@@ -73,21 +75,32 @@ impl AudioEditor {
 
     /// Create a new embedded editor with explicit [`EmbedConfig`].
     pub fn with_config(sample_rate: u32, config: EmbedConfig) -> Self {
+        let host = EditorHost::with_asset_root(sample_rate, config.asset_root.clone());
         Self {
-            state: DawState::new(sample_rate),
+            host,
             config,
             theme_installed: false,
         }
     }
 
+    /// Direct read access to the UI-agnostic host facade.
+    pub fn host(&self) -> &EditorHost {
+        &self.host
+    }
+
+    /// Direct mutable access to the UI-agnostic host facade.
+    pub fn host_mut(&mut self) -> &mut EditorHost {
+        &mut self.host
+    }
+
     /// Direct read access to the underlying editor state.
     pub fn state(&self) -> &DawState {
-        &self.state
+        self.host.state()
     }
 
     /// Direct mutable access to the underlying editor state.
     pub fn state_mut(&mut self) -> &mut DawState {
-        &mut self.state
+        self.host.state_mut()
     }
 
     /// Current embedding configuration.
@@ -103,30 +116,33 @@ impl AudioEditor {
 
     /// Whether the audio session, asset list, or test parameter values have unsaved edits.
     pub fn is_modified(&self, engine: &AudioEngineHandle) -> bool {
-        project::is_modified(&self.state, engine)
+        self.host.is_modified(engine)
     }
 
     /// The current project name (`"Untitled"` before a path is set), suffixed with `"*"`
     /// while [`Self::is_modified`] is true — suited for a host tab label.
     pub fn tab_title(&self, engine: &AudioEngineHandle) -> String {
-        format!(
-            "{}{}",
-            project::project_name(&self.state),
-            if self.is_modified(engine) { "*" } else { "" }
-        )
+        self.host.tab_title(engine)
+    }
+
+    /// Lightweight read-only catalog of banks, cues, buses, state groups, and parameters in
+    /// the current session.
+    pub fn catalog(&self) -> Option<SessionCatalog> {
+        self.host.catalog()
     }
 
     // ---------- Host-managed project lifecycle ----------
 
     /// Reset to an empty project.
     pub fn new_project(&mut self, engine: &mut AudioEngineHandle) {
-        project::new_project(&mut self.state, engine);
+        self.host.new_project(engine);
     }
 
     /// Build a [`Project`] snapshot of the current session. If [`EmbedConfig::asset_root`] is
     /// set, asset and clip paths inside it are rewritten to portable relative paths.
     pub fn snapshot_project(&self) -> Option<Project> {
-        project::snapshot_project(&self.state, self.config.asset_root.as_deref())
+        self.host
+            .snapshot_project_with_root(self.config.asset_root.as_deref())
     }
 
     /// Load an in-memory [`Project`] synchronously into the editor and engine, resolving
@@ -137,13 +153,8 @@ impl AudioEditor {
         engine: &mut AudioEngineHandle,
         project: Project,
     ) -> Vec<String> {
-        project::load_project_from_model(
-            &mut self.state,
-            engine,
-            project,
-            self.config.asset_root.as_deref(),
-            None,
-        )
+        self.host.set_asset_root(self.config.asset_root.clone());
+        self.host.load_project(engine, project)
     }
 
     /// Start loading an in-memory [`Project`] on a background thread; [`Self::tick`] installs
@@ -154,26 +165,20 @@ impl AudioEditor {
         project: Project,
         label: impl Into<String>,
     ) -> Result<(), String> {
-        project::start_project_load_from_model(
-            &mut self.state,
-            engine,
-            project,
-            self.config.asset_root.as_deref(),
-            label,
-        )
-        .map_err(|e| format!("{e:#}"))
+        self.host.set_asset_root(self.config.asset_root.clone());
+        self.host.start_load_project(engine, project, label)
     }
 
     /// Mark the current state as saved (clears [`Self::is_modified`]). Call after the host
     /// persists [`Self::snapshot_project`].
     pub fn mark_saved(&mut self, engine: &mut AudioEngineHandle) {
-        project::mark_saved(&mut self.state, engine);
+        self.host.mark_saved(engine);
     }
 
     /// Build and write a runtime `.otex` export bundle (plus sidecar audio and diagnostics
     /// JSON) directly to `path`, without opening a file dialog.
     pub fn export_runtime(&self, path: &Path) -> Result<Option<String>, String> {
-        project::export_runtime_to_path(&self.state, path).map_err(|e| format!("{e:#}"))
+        self.host.export_runtime(path)
     }
 
     /// Route files dropped onto the host window into the audio editor (adding them to Assets
@@ -184,7 +189,8 @@ impl AudioEditor {
         paths: impl IntoIterator<Item = PathBuf>,
         pointer: Option<egui::Pos2>,
     ) {
-        AssetBrowser::import_dropped_files(&mut self.state, engine, paths, pointer);
+        self.host
+            .import_dropped_files(engine, paths, pointer.map(ToCore::to_core));
     }
 
     // ---------- Per-frame egui hooks ----------
@@ -199,7 +205,7 @@ impl AudioEditor {
         } else if std::mem::take(&mut self.theme_installed) {
             theme::clear(ctx);
         }
-        app::tick(&mut self.state, engine, ctx);
+        app::tick(self.host.state_mut(), engine, ctx);
     }
 
     /// Consume editor keyboard shortcuts according to [`EmbedConfig::shortcuts`]. Call only
@@ -210,21 +216,16 @@ impl AudioEditor {
         dialogs: &dyn FileDialogs,
         ctx: &egui::Context,
     ) {
-        app::toggle_shortcut_sheet(&mut self.state, ctx);
-        if self.state.unsaved_prompt.is_none() && !self.state.shortcuts_open {
-            app::handle_shortcuts_with(
-                &mut self.state,
-                engine,
-                dialogs,
-                self.config.shortcuts,
-                ctx,
-            );
+        let state = self.host.state_mut();
+        app::toggle_shortcut_sheet(state, ctx);
+        if state.unsaved_prompt.is_none() && !state.shortcuts_open {
+            app::handle_shortcuts_with(state, engine, dialogs, self.config.shortcuts, ctx);
         }
     }
 
     /// Draw the transport bar and timeline into any host `Ui`.
     pub fn show_timeline(&mut self, engine: &mut AudioEngineHandle, ui: &mut egui::Ui) {
-        app::show_timeline_pane(&mut self.state, engine, ui);
+        app::show_timeline_pane(self.host.state_mut(), engine, ui);
     }
 
     /// Draw the Banks & Cues browser into any host `Ui`.
@@ -234,7 +235,7 @@ impl AudioEditor {
         dialogs: &dyn FileDialogs,
         ui: &mut egui::Ui,
     ) {
-        BankBrowser::show_contents(&mut self.state, engine, dialogs, ui);
+        BankBrowser::show_contents(self.host.state_mut(), engine, dialogs, ui);
     }
 
     /// Draw the Assets browser into any host `Ui`.
@@ -244,12 +245,12 @@ impl AudioEditor {
         dialogs: &dyn FileDialogs,
         ui: &mut egui::Ui,
     ) {
-        AssetBrowser::show_contents(&mut self.state, engine, dialogs, None, ui);
+        AssetBrowser::show_contents(self.host.state_mut(), engine, dialogs, None, ui);
     }
 
     /// Draw the Inspector into any host `Ui`.
     pub fn show_inspector(&mut self, engine: &mut AudioEngineHandle, ui: &mut egui::Ui) {
-        Inspector::show_contents(&mut self.state, engine, ui);
+        Inspector::show_contents(self.host.state_mut(), engine, ui);
     }
 
     /// Draw the status/toolbar strip into any host `Ui` using [`EmbedConfig::status`].
@@ -259,12 +260,18 @@ impl AudioEditor {
         dialogs: &dyn FileDialogs,
         ui: &mut egui::Ui,
     ) {
-        StatusPanel::show_contents_with(&mut self.state, engine, dialogs, self.config.status, ui);
+        StatusPanel::show_contents_with(
+            self.host.state_mut(),
+            engine,
+            dialogs,
+            self.config.status,
+            ui,
+        );
     }
 
     /// Draw the live-link game monitor into any host `Ui`.
     pub fn show_game_panel(&mut self, ui: &mut egui::Ui) {
-        game_panel::show_contents(&mut self.state, ui);
+        game_panel::show_contents(self.host.state_mut(), ui);
     }
 
     /// Draw floating overlays (context menus, unsaved prompt modal, shortcut sheet, and the
@@ -275,7 +282,8 @@ impl AudioEditor {
         dialogs: &dyn FileDialogs,
         ctx: &egui::Context,
     ) -> OverlayOutcome {
-        game_panel::show_connect_dialog(&mut self.state, ctx);
-        app::show_overlays(&mut self.state, engine, dialogs, ctx)
+        let state = self.host.state_mut();
+        game_panel::show_connect_dialog(state, ctx);
+        app::show_overlays(state, engine, dialogs, ctx)
     }
 }

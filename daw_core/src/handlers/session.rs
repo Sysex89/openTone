@@ -1,7 +1,9 @@
 //! Edits to settings of the whole session: its fades, master volume, ducking and state
 //! groups.
 
-use runtime::{AudioEngineHandle, Ducking, EngineMessage, NamedState, StateGroup};
+use opentone_runtime::{
+    AudioEngineHandle, Bus, BusId, Ducking, EngineMessage, NamedState, StateGroup,
+};
 
 use crate::handlers::banks::free_name;
 
@@ -15,9 +17,44 @@ pub fn set_master_volume(engine: &mut AudioEngineHandle, volume: f32, continues:
     send(engine, EngineMessage::SetMasterVolume { volume }, continues);
 }
 
-/// How far, and how fast, the music and beds dip while a game ducks them.
+/// How far, and how fast, ducked buses dip while a game ducks them.
 pub fn set_ducking(engine: &mut AudioEngineHandle, duck: Ducking, continues: bool) {
     send(engine, EngineMessage::SetDucking { duck }, continues);
+}
+
+/// Add a mixer bus named `"Bus n"` (see [`free_name`]).
+pub fn add_bus(engine: &mut AudioEngineHandle, buses: &[Bus]) {
+    let name = free_name("Bus", buses.iter().map(|b| b.name.as_str()));
+    engine.send(EngineMessage::AddBus { name });
+}
+
+/// Delete mixer bus `bus_id` (the engine keeps at least one bus).
+pub fn delete_bus(engine: &mut AudioEngineHandle, bus_id: BusId) {
+    engine.send(EngineMessage::DeleteBus { bus_id });
+}
+
+/// Rename mixer bus `bus_id` (also updates cues routed to it).
+pub fn rename_bus(engine: &mut AudioEngineHandle, bus_id: BusId, name: String) {
+    engine.send(EngineMessage::RenameBus { bus_id, name });
+}
+
+/// Set mixer bus `bus_id`'s authoring volume (linear gain `>= 0.0`).
+pub fn set_bus_volume(engine: &mut AudioEngineHandle, bus_id: BusId, volume: f32, continues: bool) {
+    send(
+        engine,
+        EngineMessage::SetBusVolume { bus_id, volume },
+        continues,
+    );
+}
+
+/// Mute or unmute mixer bus `bus_id`.
+pub fn set_bus_mute(engine: &mut AudioEngineHandle, bus_id: BusId, mute: bool) {
+    engine.send(EngineMessage::SetBusMute { bus_id, mute });
+}
+
+/// Set whether mixer bus `bus_id` ducks when [`AudioEngineHandle::duck`] is active.
+pub fn set_bus_ducks(engine: &mut AudioEngineHandle, bus_id: BusId, ducks: bool) {
+    engine.send(EngineMessage::SetBusDucks { bus_id, ducks });
 }
 
 fn send(engine: &mut AudioEngineHandle, message: EngineMessage, continues: bool) {

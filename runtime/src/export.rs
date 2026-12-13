@@ -1,11 +1,11 @@
 //! Loading runtime exports (`.otex` files written by the editor) into a playable [`Session`].
 //!
 //! ```no_run
-//! let mut engine = runtime::start_audio_engine();
-//! let export = runtime::load_export("music.otex".as_ref(), &engine.loader()).unwrap();
+//! let mut engine = opentone_runtime::start_audio_engine();
+//! let export = opentone_runtime::load_export("music.otex".as_ref(), &engine.loader()).unwrap();
 //! let cue = export.cue("Level 1", "Theme").or(export.first_cue);
 //! engine.replace_session(export.session, cue);
-//! engine.send(runtime::EngineMessage::Play);
+//! engine.send(opentone_runtime::EngineMessage::Play);
 //! ```
 //!
 //! Loading reads and decodes the audio of every bank whose [`LoadPriority`] is `Essential`,
@@ -19,8 +19,8 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use anyhow::{Context, Result};
-use file_format::export::model::{RuntimePlaybackMode, RuntimeSession};
-use file_format::export::serialize::deserialize_runtime;
+use opentone_format::export::model::{RuntimePlaybackMode, RuntimeSession};
+use opentone_format::export::serialize::deserialize_runtime;
 
 use crate::assets::AssetLoader;
 use crate::element::{Clip, Element, ElementType};
@@ -94,6 +94,19 @@ pub fn session_from_export(
     session.global_settings.master_volume = crate::layer::volume_or(export.master_volume, 1.0);
     session.global_settings.fade_ms = export.fade_ms;
     session.global_settings.duck = export.duck.into();
+    let buses: Vec<crate::Bus> = export
+        .buses
+        .iter()
+        .enumerate()
+        .map(|(i, b)| crate::Bus {
+            id: i as crate::BusId,
+            name: b.name.clone(),
+            volume: crate::layer::volume_or(b.volume, 1.0),
+            mute: b.mute,
+            ducks: b.ducks,
+        })
+        .collect();
+    session.set_buses(buses);
     session.parameter_labels = export
         .parameter_labels
         .iter()
@@ -126,6 +139,10 @@ pub fn session_from_export(
                 .clone()
                 .unwrap_or_else(|| format!("{:016x}", cue_key.0));
             let mut cue = Cue::new(cue_id, cue_name.clone(), engine_rate);
+            if !export_cue.bus.is_empty() {
+                cue.bus = export_cue.bus.clone();
+            }
+            cue.sfx = (&export_cue.sfx).into();
             cue.loop_enabled = export_cue.loop_enabled;
             cue.loop_start = scale(export_cue.loop_start);
             cue.loop_end = scale(export_cue.loop_end);
@@ -172,7 +189,7 @@ pub fn session_from_export(
                     );
                     let mut params = export_element.params.clone();
                     if let Some(params) = &mut params {
-                        file_format::behavior::rescale_params(params, export_rate, engine_rate);
+                        opentone_format::behavior::rescale_params(params, export_rate, engine_rate);
                     }
                     element.set_behavior_params(params);
                     for export_clip in &export_element.clips {
@@ -230,10 +247,10 @@ pub fn session_from_export(
                             scale(export_clip.fade_out_samples),
                         );
                         clip.fade_curve = match export_clip.fade_curve {
-                            file_format::project::model::FadeCurve::Linear => {
+                            opentone_format::project::model::FadeCurve::Linear => {
                                 crate::CrossfadeCurve::Linear
                             }
-                            file_format::project::model::FadeCurve::EqualPower => {
+                            opentone_format::project::model::FadeCurve::EqualPower => {
                                 crate::CrossfadeCurve::EqualPower
                             }
                         };

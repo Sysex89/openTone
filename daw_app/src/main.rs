@@ -1,7 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")] // hide console window on Windows in release
 
-use daw_app::app::DawApp;
 use egui::IconData;
+use opentone_app::app::DawApp;
 
 fn load_app_icon() -> Option<IconData> {
     // Embed the PNG at compile time so we don't depend on runtime relative paths.
@@ -25,7 +25,7 @@ fn load_app_icon() -> Option<IconData> {
 }
 
 fn main() -> eframe::Result<()> {
-    let engine_handle = runtime::start_audio_engine();
+    let engine_handle = opentone_runtime::start_audio_engine();
 
     // Maximized, and restored to a size that fits the side panels and the full width of the
     // transport row and timeline between them.
@@ -44,7 +44,7 @@ fn main() -> eframe::Result<()> {
 
     // Files dropped from the file manager only arrive through X11 (see `platform::X11_ENV`).
     #[cfg(target_os = "linux")]
-    if daw_app::platform::x11_requested() {
+    if opentone_app::platform::x11_requested() {
         native_options.event_loop_builder = Some(Box::new(|builder| {
             use winit::platform::x11::EventLoopBuilderExtX11;
             builder.with_x11();

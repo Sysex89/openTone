@@ -11,12 +11,12 @@ use crate::{
         PendingDropStage,
     },
 };
-use runtime::EngineMessage;
+use opentone_runtime::EngineMessage;
 use std::path::Path;
 
-/// Length of a WAV file in samples at `target_sample_rate`, read from its header.
-fn probe_wav_duration_samples(path: &str, target_sample_rate: u32) -> Option<u64> {
-    let info = runtime::assets::probe_wav(Path::new(path)).ok()?;
+/// Length of an audio file in samples at `target_sample_rate`, read from its header.
+fn probe_audio_duration_samples(path: &str, target_sample_rate: u32) -> Option<u64> {
+    let info = opentone_runtime::assets::probe_audio(Path::new(path)).ok()?;
     let seconds = info.frames as f64 / info.sample_rate.max(1) as f64;
     Some((seconds * target_sample_rate as f64).round() as u64)
 }
@@ -56,7 +56,7 @@ pub fn place_dropped_files(
     let at = crate::utils::time_format::format_time(time, state.sample_rate);
 
     let length_of = |file: &str| {
-        probe_wav_duration_samples(file, state.sample_rate)
+        probe_audio_duration_samples(file, state.sample_rate)
             .unwrap_or(state.sample_rate as u64)
             .max(1)
     };
@@ -68,7 +68,7 @@ pub fn place_dropped_files(
             bank_id,
             cue_id,
             element_id,
-            clip: runtime::Clip::missing(file, name, offset, length_of(file)),
+            clip: opentone_runtime::Clip::missing(file, name, offset, length_of(file)),
         });
     };
     // Into the element dropped on: all the files, as clips where they were dropped.
@@ -109,7 +109,7 @@ pub fn place_dropped_files(
             bank_id,
             cue_id,
             layer_id,
-            element_type: runtime::ElementType::Sequential,
+            element_type: opentone_runtime::ElementType::Sequential,
             name: format!("{file_name} Element"),
             start_time_samples: start,
             duration_samples: length,
@@ -135,8 +135,8 @@ pub fn place_dropped_files(
 /// The IDs of the elements on a layer, as the engine has them now.
 fn element_ids(
     engine: &AudioEngineHandle,
-    bank_id: runtime::BankId,
-    cue_id: runtime::CueId,
+    bank_id: opentone_runtime::BankId,
+    cue_id: opentone_runtime::CueId,
     layer_id: u64,
 ) -> std::collections::HashSet<u64> {
     engine
@@ -286,7 +286,7 @@ impl DragDropHandler {
             element_name: format!("{file_name} Element"),
             start_samples,
             // Size the element to the audio so the whole clip is audible.
-            duration_samples: probe_wav_duration_samples(asset_id, state.sample_rate)
+            duration_samples: probe_audio_duration_samples(asset_id, state.sample_rate)
                 .unwrap_or(state.sample_rate as u64)
                 .max(1),
             stage: PendingDropStage::AwaitLayer {
@@ -651,7 +651,7 @@ pub fn plan_clip_drop(
 }
 
 /// End of an element on the timeline (an auto-sized one ends with its last clip).
-fn element_end(element: &runtime::ElementInfo) -> u64 {
+fn element_end(element: &opentone_runtime::ElementInfo) -> u64 {
     if element.duration_samples > 0 {
         return element.start_time_samples + element.duration_samples;
     }

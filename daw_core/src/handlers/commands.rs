@@ -1,7 +1,7 @@
 //! Editor actions reached both from buttons and menus and from keyboard shortcuts.
 
 use crate::{AudioEngineHandle, ElementType, state::DawState};
-use runtime::{BankId, CueId, EngineMessage};
+use opentone_runtime::{BankId, CueId, EngineMessage};
 
 /// Undo the last edit (`back`) or redo the last undone one. A clip brought back keeps its
 /// file in Assets, even if the file was removed from the list meanwhile.
@@ -59,7 +59,7 @@ pub fn selected_elements(state: &DawState) -> Vec<u64> {
 pub struct CopiedElement {
     pub track_offset: usize,
     pub start_offset: u64,
-    pub element: runtime::Element,
+    pub element: opentone_runtime::Element,
     /// Where it was copied from, for a linked paste: (bank, cue, element). `None` once the
     /// project it was copied from is closed: its IDs could name anything in another.
     pub source: Option<(BankId, CueId, u64)>,
@@ -71,7 +71,7 @@ pub fn copy_selection(state: &mut DawState, engine: &AudioEngineHandle) -> Optio
     let (bank_id, cue_id) = (state.current_bank_id?, state.current_cue_id?);
     let selected = selected_elements(state);
     let cue = engine.session().get_bank(bank_id)?.get_cue(cue_id)?;
-    let found: Vec<(usize, &runtime::Element)> = cue
+    let found: Vec<(usize, &opentone_runtime::Element)> = cue
         .layers
         .iter()
         .enumerate()
@@ -196,7 +196,7 @@ pub fn paste(
     let elements = state
         .clipboard
         .iter()
-        .map(|c| runtime::PastedElement {
+        .map(|c| opentone_runtime::PastedElement {
             track: first_track + c.track_offset,
             start_time_samples: at + c.start_offset,
             element: c.element.clone(),
@@ -765,8 +765,11 @@ pub fn locate_missing(
     from: &str,
 ) {
     let path = std::path::Path::new(from);
-    let mut request = crate::dialogs::FileRequest::new("WAV audio", &["wav", "WAV"])
-        .title(format!("Locate {}", path.display()));
+    let mut request = crate::dialogs::FileRequest::new(
+        "Audio files (WAV, Ogg)",
+        opentone_runtime::assets::SUPPORTED_AUDIO_EXTENSIONS,
+    )
+    .title(format!("Locate {}", path.display()));
     if let Some(name) = path.file_name() {
         request = request.file_name(name.to_string_lossy());
     }
@@ -900,7 +903,7 @@ pub fn quantize_selection(state: &mut DawState, engine: &mut AudioEngineHandle) 
 pub fn set_selection_type(
     state: &DawState,
     engine: &mut AudioEngineHandle,
-    element_type: runtime::ElementType,
+    element_type: opentone_runtime::ElementType,
 ) {
     let (Some(bank_id), Some(cue_id)) = (state.current_bank_id, state.current_cue_id) else {
         return;
@@ -940,7 +943,7 @@ mod tests {
 
     #[test]
     fn relinking_onto_a_listed_file_lists_it_once() {
-        let (mut engine, _audio) = runtime::create_engine(48_000, 2);
+        let (mut engine, _audio) = opentone_runtime::create_engine(48_000, 2);
         let mut state = crate::state::DawState::new(48_000);
         state.imported_assets = vec!["/old/a.wav".into(), "/new/a.wav".into()];
         super::relink(

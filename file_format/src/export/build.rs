@@ -2,12 +2,15 @@ use crate::{
     behavior::{behavior_params, random_params, rescale_params},
     diagnostics::ExportDiagnostic,
     export::model::{
-        RuntimeAssetRef, RuntimeBank, RuntimeClip, RuntimeCue, RuntimeCueRule, RuntimeEffect,
-        RuntimeElement, RuntimeLayer, RuntimeParameter, RuntimePlaybackMode, RuntimeSession,
-        RuntimeStateGroup, RuntimeVolumeCurve,
+        RuntimeAssetRef, RuntimeBank, RuntimeBus, RuntimeClip, RuntimeCue, RuntimeCueRule,
+        RuntimeEffect, RuntimeElement, RuntimeLayer, RuntimeParameter, RuntimePlaybackMode,
+        RuntimeSession, RuntimeStateGroup, RuntimeVolumeCurve,
     },
     keys::{AssetKey, ClipKey, CueKey, ElementKey, hash_str},
-    project::model::{CueJump, CueMarker, CueTempo, ElementPlaybackMode, Project},
+    project::model::{
+        CueJump, CueMarker, CueTempo, DEFAULT_BUS_NAME, ElementPlaybackMode, Project,
+        default_project_buses,
+    },
     version::CURRENT_EXPORT_VERSION,
 };
 use anyhow::{Result, anyhow};
@@ -72,6 +75,23 @@ pub fn build_export(project: &Project, opts: &ExportOptions) -> Result<ExportArt
     // Deterministic ordering
     asset_refs.sort_by_key(|a| a.key.0);
 
+    // Mixer buses (seed defaults if an older project had none).
+    let source_buses = if project.session.buses.is_empty() {
+        default_project_buses()
+    } else {
+        project.session.buses.clone()
+    };
+    let buses: Vec<RuntimeBus> = source_buses
+        .iter()
+        .map(|b| RuntimeBus {
+            name: b.name.clone(),
+            volume: volume_or_unity(b.volume),
+            mute: b.mute,
+            ducks: b.ducks,
+        })
+        .collect();
+    let bus_names: HashSet<&str> = buses.iter().map(|b| b.name.as_str()).collect();
+
     // 2. Banks & cues pass (assign keys & flatten cues)
     let mut runtime_banks: Vec<RuntimeBank> = Vec::new();
     let mut runtime_cues: Vec<RuntimeCue> = Vec::new();
@@ -113,6 +133,20 @@ pub fn build_export(project: &Project, opts: &ExportOptions) -> Result<ExportArt
                 .max(loop_start);
             // A loop with nothing in it (an empty cue, an end before the start) is no loop.
             let loop_enabled = cue.loop_enabled.unwrap_or(false) && loop_end > loop_start;
+            let bus = if cue.bus.is_empty() {
+                DEFAULT_BUS_NAME.to_string()
+            } else {
+                cue.bus.clone()
+            };
+            if !bus_names.contains(bus.as_str()) {
+                diagnostics.push(ExportDiagnostic::warning(
+                    "UNKNOWN_BUS",
+                    format!(
+                        "Cue '{} / {}' routes to unknown bus '{}'; playback will fall back to the first bus",
+                        bank.name, cue.name, bus
+                    ),
+                ));
+            }
             runtime_cues.push(RuntimeCue {
                 key: cue_key,
                 name: opts.include_debug_names.then(|| cue.name.clone()),
@@ -188,6 +222,8 @@ pub fn build_export(project: &Project, opts: &ExportOptions) -> Result<ExportArt
                         })
                     })
                     .collect(),
+                bus,
+                sfx: cue.sfx.clone(),
             });
             cue_keys.push(cue_key);
         }
@@ -270,6 +306,7 @@ pub fn build_export(project: &Project, opts: &ExportOptions) -> Result<ExportArt
         duck: project.session.duck,
         parameter_labels: project.session.parameter_labels.clone(),
         state_groups,
+        buses,
     };
 
     Ok(ExportArtifact {

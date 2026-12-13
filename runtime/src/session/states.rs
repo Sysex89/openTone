@@ -61,7 +61,7 @@ impl Default for Ducking {
 
 // ------- Conversion to and from the file formats -------
 
-use file_format::project::model as file;
+use opentone_format::project::model as file;
 
 impl From<file::DuckingSettings> for Ducking {
     fn from(duck: file::DuckingSettings) -> Self {

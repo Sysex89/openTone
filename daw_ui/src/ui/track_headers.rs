@@ -1,12 +1,12 @@
 use crate::ui::context_menu::ContextMenu;
 use crate::ui::icons::Icon;
 use crate::{AudioEngineHandle, ui::name_field::name_field};
-use daw_core::{
+use opentone_core::{
     handlers::commands,
     handlers::cue_edits::{CueEdits, LayerMix},
     state::{DawState, MenuTarget},
 };
-use runtime::LayerInfo;
+use opentone_runtime::LayerInfo;
 
 /// The column left of the timeline's lanes: the master fader beside the ruler, then a header
 /// beside each track with its name and mix controls (mute / solo / volume / pan), and
@@ -171,7 +171,7 @@ impl TrackHeaders {
             .label("Master")
             .on_hover_text("Level of everything the session plays");
         if mix_slider(&mut row, &mut volume, 0.0..=2.0, Label::Of(label.id)).changed() {
-            daw_core::handlers::session::set_master_volume(
+            opentone_core::handlers::session::set_master_volume(
                 engine_handle,
                 volume,
                 crate::ui::drag::drag_under_way(&row),
@@ -184,7 +184,7 @@ impl TrackHeaders {
     fn header(
         ui: &mut egui::Ui,
         engine_handle: &mut AudioEngineHandle,
-        (bank_id, cue_id): (runtime::BankId, runtime::CueId),
+        (bank_id, cue_id): (opentone_runtime::BankId, opentone_runtime::CueId),
         layer: &LayerInfo,
         (index, last): (usize, usize),
         compact: bool,

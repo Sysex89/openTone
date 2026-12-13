@@ -437,3 +437,16 @@ fn an_empty_loop_is_no_loop_and_past_end_clips_add_no_length() {
         "no one-sample loop made up"
     );
 }
+
+#[test]
+fn a_target_sample_rate_of_zero_is_refused() {
+    let opts = ExportOptions {
+        target_sample_rate: 0,
+        ..Default::default()
+    };
+    let refused = build_export(&demo_project(), &opts).err();
+    assert!(
+        refused.is_some_and(|e| e.to_string().contains("sample rate")),
+        "every timing would be zero"
+    );
+}

@@ -8,9 +8,6 @@ when it is fixed; add new ones as they are found.
 ### Medium
 
 - **file_format export & versioning bugs:**
-  - build_export accepts opts.target_sample_rate == 0
-    (file_format/src/export/build.rs:37-40, file_format/src/behavior.rs:166-187): Silently
-    zeroes every timing value in the export.
   - ExportDiagnostic derives Deserialize with pub code: &'static str
     (file_format/src/diagnostics.rs:10-16): Cannot be deserialized from String, readers, or
     serde_json::Value (breaks reading back .diagnostics.json).

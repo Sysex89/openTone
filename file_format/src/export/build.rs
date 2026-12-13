@@ -38,6 +38,10 @@ pub fn build_export(project: &Project, opts: &ExportOptions) -> Result<ExportArt
     if project.session.sample_rate == 0 {
         return Err(anyhow!("Project sample rate is zero"));
     }
+    // Every position would come out as zero.
+    if opts.target_sample_rate == 0 {
+        return Err(anyhow!("Export sample rate is zero"));
+    }
 
     let mut diagnostics: Vec<ExportDiagnostic> = Vec::new();
 

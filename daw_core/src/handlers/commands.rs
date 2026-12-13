@@ -9,6 +9,9 @@ pub fn step_history(state: &mut DawState, engine: &mut AudioEngineHandle, back: 
     // A drag under way ends: the undo takes back what it did, and a step after it would
     // join the step now last in the history, an edit of something else.
     state.cancel_interactions();
+    // So do drops waiting for the track or element they asked for: an undo may have taken
+    // it back, and they would take the next one made instead.
+    state.pending_drops.clear();
     engine.send(if back {
         EngineMessage::Undo
     } else {

@@ -7,12 +7,6 @@ when it is fixed; add new ones as they are found.
 
 ### Medium
 
-- **advance_pending_drops collides on queued drops, leaks on deleted layers, and survives
-  Undo**
-  - daw_core/src/handlers/engine_events.rs:69-115, daw_core/src/handlers/commands.rs:8-18
-  - Multiple PendingDrops in one batch match the same new layer/element; AwaitElement loops
-    forever if *layer_id is deleted; step_history doesn't clear pending_drops, letting a
-    cancelled drop hijack a later unrelated track/element creation.
 - **live_client::game_on_cue ignores LiveClient::is_connected(), keeping frozen game state
   after disconnect**
   - daw_core/src/live_client.rs:120-139

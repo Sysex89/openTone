@@ -754,6 +754,91 @@ fn files_dropped_on_a_track_are_placed_one_after_another_in_one_undo_step() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The track's elements from `from` on, each with the names of its clips.
+fn elements_with_clips(ed: &Editor, from: usize) -> Vec<(String, Vec<String>)> {
+    ed.engine
+        .session()
+        .get_bank(0)
+        .unwrap()
+        .get_cue(0)
+        .unwrap()
+        .layers[0]
+        .elements[from..]
+        .iter()
+        .map(|e| {
+            let clips = e.clips.iter().map(|c| c.name.clone()).collect();
+            (e.name.clone(), clips)
+        })
+        .collect()
+}
+
+#[test]
+fn assets_dropped_on_a_track_together_each_go_into_their_own_element() {
+    let dir = temp_dir("own_element");
+    let files = [
+        write_wav(&dir.join("a.wav"), 0.5),
+        write_wav(&dir.join("b.wav"), 0.5),
+    ];
+    let mut ed = editor();
+    // Both before the engine reports either element.
+    for (file, seconds) in files.iter().zip([3.0, 5.0]) {
+        let at = ed.at(seconds, 0, 40.0);
+        DragDropHandler::handle_asset_drop(&mut ed.state, &mut ed.engine, file, at, lanes());
+    }
+    ed.wait_for_load();
+    assert_eq!(
+        elements_with_clips(&ed, 2),
+        [
+            ("a.wav Element".to_string(), vec!["a.wav".to_string()]),
+            ("b.wav Element".to_string(), vec!["b.wav".to_string()]),
+        ]
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_drop_waiting_for_its_element_is_given_up_by_undo() {
+    let dir = temp_dir("drop_undone");
+    let file = write_wav(&dir.join("a.wav"), 0.5);
+    let mut ed = editor();
+    // Dropped on empty track space: its element comes first, then its clip.
+    let at = ed.at(3.0, 0, 40.0);
+    DragDropHandler::handle_asset_drop(&mut ed.state, &mut ed.engine, &file, at, lanes());
+    commands::step_history(&mut ed.state, &mut ed.engine, true);
+    ed.sync();
+    assert!(ed.state.pending_drops.is_empty(), "given up");
+    // An element made later is not taken for the drop's.
+    ed.send(EngineMessage::AddElementToCue {
+        bank_id: 0,
+        cue_id: 0,
+        layer_id: 0,
+        element_type: ElementType::Sequential,
+        name: "Later".into(),
+        start_time_samples: 5 * S,
+        duration_samples: S,
+    });
+    ed.wait_for_load();
+    assert_eq!(elements_with_clips(&ed, 2), [("Later".to_string(), vec![])]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_drop_whose_track_is_deleted_is_given_up() {
+    let dir = temp_dir("drop_track_gone");
+    let file = write_wav(&dir.join("a.wav"), 0.5);
+    let mut ed = editor();
+    let at = ed.at(3.0, 0, 40.0);
+    DragDropHandler::handle_asset_drop(&mut ed.state, &mut ed.engine, &file, at, lanes());
+    ed.send(EngineMessage::DeleteLayer {
+        bank_id: 0,
+        cue_id: 0,
+        layer_id: 0,
+    });
+    ed.sync();
+    assert!(ed.state.pending_drops.is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn files_dropped_on_an_element_become_its_clips_where_dropped() {
     let dir = temp_dir("on_element");

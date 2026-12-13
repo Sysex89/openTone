@@ -66,8 +66,12 @@ pub fn handle_engine_events(state: &mut DawState, engine_handle: &mut AudioEngin
 }
 
 /// Move queued asset drops forward now that the engine may have created their layer/element.
+/// Drops asked for their layers and elements in turn, and the engine numbers new ones in
+/// the order asked, so each drop takes the lowest new ID no earlier drop has taken.
 fn advance_pending_drops(state: &mut DawState, engine_handle: &mut AudioEngineHandle) {
     let pending = std::mem::take(&mut state.pending_drops);
+    let mut claimed_layers = Vec::new();
+    let mut claimed_elements = Vec::new();
     for mut drop in pending {
         let Some(cue) = state
             .banks
@@ -79,11 +83,17 @@ fn advance_pending_drops(state: &mut DawState, engine_handle: &mut AudioEngineHa
         };
         match &drop.stage {
             PendingDropStage::AwaitLayer { known_layers } => {
-                let Some(layer) = cue.layers.iter().find(|l| !known_layers.contains(&l.id)) else {
+                let Some(layer) = cue
+                    .layers
+                    .iter()
+                    .filter(|l| !known_layers.contains(&l.id) && !claimed_layers.contains(&l.id))
+                    .min_by_key(|l| l.id)
+                else {
                     state.pending_drops.push(drop);
                     continue;
                 };
                 let layer_id = layer.id;
+                claimed_layers.push(layer_id);
                 let known_elements = layer.elements.iter().map(|e| e.id).collect();
                 // Layer, element and clip of one drop undo together.
                 engine_handle.continue_undo_step();
@@ -98,17 +108,34 @@ fn advance_pending_drops(state: &mut DawState, engine_handle: &mut AudioEngineHa
                 layer_id,
                 known_elements,
             } => {
-                let new_element = cue
-                    .layers
+                let Some(layer) = cue.layers.iter().find(|l| l.id == *layer_id) else {
+                    continue; // layer deleted: abandon the drop
+                };
+                let new_element = layer
+                    .elements
                     .iter()
-                    .find(|l| l.id == *layer_id)
-                    .and_then(|l| l.elements.iter().find(|e| !known_elements.contains(&e.id)));
+                    .filter(|e| {
+                        !known_elements.contains(&e.id) && !claimed_elements.contains(&e.id)
+                    })
+                    .min_by_key(|e| e.id);
                 let Some(element) = new_element else {
                     state.pending_drops.push(drop);
                     continue;
                 };
+                claimed_elements.push(element.id);
                 engine_handle.continue_undo_step();
                 engine_handle.load_clip(drop.bank_id, drop.cue_id, element.id, &drop.asset_path, 0);
+            }
+        }
+    }
+    // What was taken here is no later drop's.
+    for drop in &mut state.pending_drops {
+        match &mut drop.stage {
+            PendingDropStage::AwaitLayer { known_layers } => {
+                known_layers.extend(&claimed_layers);
+            }
+            PendingDropStage::AwaitElement { known_elements, .. } => {
+                known_elements.extend(&claimed_elements);
             }
         }
     }

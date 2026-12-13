@@ -123,6 +123,10 @@ impl Timeline {
                 daw_core::live_client::game_on_cue(state, &bank, &cue, state.sample_rate)
             });
 
+        // A press on a loop end grabs it before the ruler (or anything else) takes the
+        // press for its own.
+        Self::handle_loop_interaction(state, engine_handle, ui, timeline_rect);
+
         // Draw time ruler
         Self::draw_time_ruler(state, engine_handle, ui, timeline_rect);
 
@@ -166,7 +170,6 @@ impl Timeline {
         Self::draw_playhead(state, ui, timeline_rect);
         // Draw loop range if enabled
         Self::draw_loop_region(state, ui, timeline_rect);
-        Self::handle_loop_interaction(state, engine_handle, ui, timeline_rect);
     }
 
     /// The ruler above the tracks: clicks and drags on it, the time ticks, the tempo map's
@@ -237,9 +240,11 @@ impl Timeline {
             let time = time_at_x(state, timeline_rect, pos.x);
             ContextMenu::open(state, pos, MenuTarget::Ruler { time });
         }
+        // Not while a loop end is dragged here, nor on Alt+click, which moves a loop end.
         if ruler_response.is_pointer_button_down_on()
             && state.interaction.loop_draw.is_none()
-            && !ui.input(|i| i.modifiers.shift)
+            && state.interaction.loop_drag.is_none()
+            && !ui.input(|i| i.modifiers.shift || i.modifiers.alt)
             && ui.input(|i| i.pointer.primary_down())
             && let Some(pos) = ruler_response.hover_pos()
         {
@@ -1274,7 +1279,9 @@ impl Timeline {
         let (start_x, end_x) = (x_of(state.loop_start), x_of(state.loop_end));
         let idle = state.interaction.is_idle();
         let shift = ui.input(|i| i.modifiers.shift);
-        let in_timeline = (timeline_rect.top()..=timeline_rect.bottom()).contains(&pos.y);
+        // On the timeline itself: not on the track headers beside it, nor on a window
+        // over it.
+        let in_timeline = ui.rect_contains_pointer(timeline_rect);
         if pointer.primary_pressed() && !shift && idle && in_timeline {
             // Within 6 px of an end; of both, the nearer.
             const GRAB: f32 = 6.0;
@@ -1291,8 +1298,11 @@ impl Timeline {
             let delta = pixels_to_samples(pos.x - origin.x, state.viewport.zoom, state.sample_rate);
             commands::drag_loop(state, engine_handle, delta);
         }
-        let on_ruler = (timeline_rect.top()..=timeline_rect.top() + state.config.ruler_height)
-            .contains(&pos.y);
+        let ruler = egui::Rect::from_min_size(
+            timeline_rect.min,
+            egui::vec2(timeline_rect.width(), state.config.ruler_height),
+        );
+        let on_ruler = ui.rect_contains_pointer(ruler);
         if pointer.primary_pressed() && ui.input(|i| i.modifiers.alt) && on_ruler {
             let time = state.viewport.view_offset_samples
                 + pixels_to_samples(

@@ -3897,6 +3897,79 @@ fn deleting_the_selected_track_drops_its_selection() {
     assert_eq!(harness.state().state.selection.selected_layer_id, None);
 }
 
+/// The editor with the loop on, from `start` to `end` seconds.
+fn looping_app(start: f32, end: f32) -> Harness<'static, App> {
+    let mut harness = harness(app());
+    let engine = &mut harness.state_mut().engine;
+    engine.send(EngineMessage::SetLoopEnabled { enabled: true });
+    engine.send(EngineMessage::SetLoopRange {
+        start: (start * SR as f32) as u64,
+        end: (end * SR as f32) as u64,
+    });
+    harness.run_steps(3);
+    harness
+}
+
+#[test]
+fn a_loop_end_scrolled_under_the_track_headers_is_not_grabbed_there() {
+    let mut harness = looping_app(0.0, 1.0);
+    // Scrolled so the loop's end lies 30 px left of the lanes, under the track headers.
+    let zoom = harness.state().state.viewport.zoom;
+    harness.state_mut().state.viewport.view_offset_samples =
+        ((1.0 + 30.0 / zoom) * SR as f32) as i64;
+    harness.run_steps(2);
+    let on_headers = timeline_pos(&harness, 1.0, 20.0);
+    assert!(on_headers.x < harness.state().state.viewport.timeline_rect.min.x);
+    drag(&mut harness, on_headers, 60.0, |_| {});
+    assert_eq!(harness.state().state.loop_end, SR as u64, "the end stays");
+}
+
+#[test]
+fn dragging_a_loop_end_on_the_ruler_leaves_the_playhead() {
+    let mut harness = looping_app(0.0, 1.0);
+    let from = ruler_pos(&harness, 1.0);
+    drag(&mut harness, from, 50.0, |_| {});
+    assert!(harness.state().state.loop_end > SR as u64, "the end moved");
+    assert_eq!(
+        harness.state().state.playhead_position,
+        0,
+        "the playhead stays"
+    );
+}
+
+#[test]
+fn alt_clicking_the_ruler_moves_a_loop_end_and_not_the_playhead() {
+    let mut harness = looping_app(0.0, 1.0);
+    let at = ruler_pos(&harness, 2.0);
+    let button = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::ALT,
+    };
+    harness.input_mut().events.extend([
+        egui::Event::ModifiersChanged(Modifiers::ALT),
+        egui::Event::PointerMoved(at),
+        button(true),
+    ]);
+    harness.run_steps(1);
+    harness.input_mut().events.extend([
+        button(false),
+        egui::Event::ModifiersChanged(Modifiers::NONE),
+    ]);
+    harness.run_steps(2);
+    assert_eq!(
+        harness.state().state.loop_end,
+        2 * SR as u64,
+        "the end moved"
+    );
+    assert_eq!(
+        harness.state().state.playhead_position,
+        0,
+        "the playhead stays"
+    );
+}
+
 #[test]
 fn an_element_grabbed_on_a_loop_edge_moves_the_edge_and_not_the_element() {
     let mut harness = drag_app(&[]);

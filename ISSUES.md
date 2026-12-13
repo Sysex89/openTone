@@ -7,12 +7,6 @@ when it is fixed; add new ones as they are found.
 
 ### Medium
 
-- **Loop handle interaction misses x-bounds/occlusion checks and conflicts with ruler
-  playhead scrubbing**
-  - daw_ui/src/ui/timeline.rs:226-238, daw_ui/src/ui/timeline.rs:1286-1315
-  - in_timeline and on_ruler only check pos.y (allowing clicks in sidebars/modals to drag
-    loop handles or Alt+click loop ends), and ruler_input doesn't check loop_drag.is_none()
-    or !alt, scrubbing the playhead simultaneously while dragging a loop handle.
 - **Single-frame click/right-click on clips fails to select the clip; Delete Clip deletes
   the wrong selection**
   - daw_ui/src/ui/timeline.rs:713-720, daw_ui/src/ui/context_menu.rs:328-334

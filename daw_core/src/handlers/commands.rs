@@ -90,7 +90,6 @@ pub fn copy_selection(state: &mut DawState, engine: &AudioEngineHandle) -> Optio
         })
         .collect();
     let names: Vec<&str> = found.iter().map(|(_, e)| e.name.as_str()).collect();
-    state.status_message = Some(format!("Copied {} element(s)", names.len()));
     Some(format!(
         "openTone: {} element(s): {}",
         names.len(),
@@ -103,7 +102,6 @@ pub fn cut_selection(state: &mut DawState, engine: &mut AudioEngineHandle) -> Op
     let line = copy_selection(state, engine)?;
     state.selection.selected_clip_id = None;
     delete_selection(state, engine);
-    state.status_message = Some(format!("Cut {} element(s)", state.clipboard.len()));
     Some(line)
 }
 
@@ -154,7 +152,6 @@ pub fn paste(
         return;
     };
     if state.clipboard.is_empty() {
-        state.status_message = Some("Nothing to paste: copy elements first".into());
         return;
     }
     let Some(cue) = engine
@@ -234,21 +231,6 @@ pub fn paste(
             state.imported_assets.push(clip.asset_id.clone());
         }
     }
-    let moved = if at == time {
-        ""
-    } else {
-        " (moved later to fit)"
-    };
-    let unlinked = if linked && state.clipboard.iter().any(|c| c.source.is_none()) {
-        ", unlinked: copied from another project"
-    } else {
-        ""
-    };
-    state.status_message = Some(format!(
-        "Pasted {} element(s) at {}{moved}{unlinked}",
-        pasted.len(),
-        crate::utils::time_format::format_time(at, state.sample_rate)
-    ));
 }
 
 /// Delete the selected clip, or else the selected elements. The deletions are sent in one
@@ -748,13 +730,7 @@ pub fn relink(
             to,
         });
     }
-    state.status_message = Some(match pairs.len() {
-        1 => format!("Relinked {}", to.display()),
-        n => format!(
-            "Relinked {n} files from {}",
-            to.parent().unwrap_or(to).display()
-        ),
-    });
+    state.status_message = None;
 }
 
 /// Ask where missing file `from` is now, and relink it (and others found beside it).

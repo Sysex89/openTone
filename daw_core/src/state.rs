@@ -87,9 +87,11 @@ pub struct DawState {
     pub window_title: String,
     /// A connection to a running game's live link, while there is one.
     pub live: Option<crate::live_client::LiveClient>,
-    /// The port the "Connect to Game" dialog offers, and whether the dialog is open.
+    /// The port the "Connect to Game" dialog offers, whether the dialog is open, and any
+    /// error from the last connection attempt (shown next to Connect and cleared on retry/close).
     pub live_port: u16,
     pub connect_open: bool,
+    pub live_error: Option<String>,
     /// The connected game's music, if it plays the cue on show: its playhead (at the
     /// editor's rate) and what its elements chose, by element name. Updated each frame.
     pub game_view: Option<crate::live_client::GameView>,
@@ -427,6 +429,7 @@ impl DawState {
             live: None,
             live_port: crate::live_client::DEFAULT_PORT,
             connect_open: false,
+            live_error: None,
             game_view: None,
         }
     }
@@ -583,7 +586,7 @@ impl DawState {
             .collect()
     }
 
-    /// Get the currently selected asset path for display
+    /// Get the currently selected asset path for display, or an empty string if none.
     pub fn get_selected_path(&self) -> String {
         if let Some(asset_id) = &self.selection.selected_asset_id {
             return asset_id.clone();
@@ -602,7 +605,7 @@ impl DawState {
             }
         }
 
-        "No clip selected".to_string()
+        String::new()
     }
 
     /// Call off every drag and close the context menu: what they act on is gone (another

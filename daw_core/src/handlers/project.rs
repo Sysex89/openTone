@@ -114,7 +114,7 @@ pub fn start_project_load_from_model(
             );
             let _ = tx.send(ProjectLoad { project, loaded });
         })?;
-    state.status_message = Some(format!("Loading {label}..."));
+    state.status_message = None;
     state.pending_project = Some(PendingProjectLoad {
         label,
         file: None,
@@ -220,7 +220,7 @@ pub fn save_project(
             state.saved_assets = state.imported_assets.clone();
             state.saved_parameter_values = engine_handle.parameters_set();
             remember_project(state, &path);
-            Some(format!("Saved {}", path.display()))
+            None
         }
         Ok(None) => return,
         Err(e) => Some(format!("Save failed: {e}")),
@@ -304,10 +304,10 @@ pub fn export_bank(
     let Some(path) = dialogs.save_file(&request) else {
         return;
     };
-    state.status_message = Some(match write_project(&path, &project) {
-        Ok(()) => format!("Exported bank to {}", path.display()),
-        Err(e) => format!("Bank export failed: {e}"),
-    });
+    state.status_message = match write_project(&path, &project) {
+        Ok(()) => None,
+        Err(e) => Some(format!("Bank export failed: {e}")),
+    };
 }
 
 /// Ask for a bank file and add its bank(s) to the session. A project file works too: all
@@ -350,7 +350,7 @@ pub fn start_project_load(
             );
             let _ = tx.send(ProjectLoad { project, loaded });
         })?;
-    state.status_message = Some(format!("Loading {}...", path.display()));
+    state.status_message = None;
     state.pending_project = Some(PendingProjectLoad {
         label: path.display().to_string(),
         file: Some(path),
@@ -379,28 +379,22 @@ pub fn finish_project_load(
             return;
         }
     };
-    let (label, file, import_banks) = (
-        pending.label.clone(),
-        pending.file.clone(),
-        pending.import_banks,
-    );
+    let (file, import_banks) = (pending.file.clone(), pending.import_banks);
     state.pending_project = None;
     for w in &done.loaded.warnings {
         eprintln!("Load warning: {w}");
     }
-    let problems = match done.loaded.warnings.first() {
-        None => String::new(),
-        Some(first) => format!(
-            " with {} problem(s), e.g. {first}",
-            done.loaded.warnings.len()
-        ),
-    };
+    let error = done
+        .loaded
+        .warnings
+        .first()
+        .map(|first| format!("Load warning: {first}"));
     if import_banks {
-        let count = import_loaded_banks(state, engine_handle, done);
-        state.status_message = Some(format!("Imported {count} bank(s) from {label}{problems}"));
+        let _ = import_loaded_banks(state, engine_handle, done);
+        state.status_message = error;
     } else {
         switch_to_loaded(state, engine_handle, done);
-        state.status_message = Some(format!("Loaded {label}{problems}"));
+        state.status_message = error;
         if let Some(file) = file {
             remember_project(state, &file);
         }

@@ -47,7 +47,6 @@ pub fn curve_editor(
             continues: false,
         });
     }
-    response.on_hover_text("Volume (up) by parameter value (across). Double-click to add a point.");
     edited
 }
 
@@ -196,9 +195,7 @@ fn point_handles(
                 id.with(("point", index)),
                 egui::Sense::click_and_drag(),
             )
-            .on_hover_text(format!(
-                "{value:.3}: {gain}. Drag to move, right-click to remove"
-            ));
+            .on_hover_text(format!("{value:.3}, {gain}"));
         let color = if point.hovered() || point.dragged() {
             hot
         } else {

@@ -94,15 +94,9 @@ impl TrackHeaders {
                 picked = Some(layer.id);
             }
             // A bar down the left edge: the volume follows a parameter.
-            if let Some(curve) = &layer.volume_curve {
+            if layer.volume_curve.is_some() {
                 let bar = egui::Rect::from_min_size(rect.min, egui::vec2(3.0, rect.height()));
                 ui.painter().rect_filled(bar, 0.0, accent);
-                background.on_hover_text(format!(
-                    "Volume follows {} (select the track to edit the curve)",
-                    curve.parameter
-                ));
-            } else {
-                background.on_hover_text("Click to select the track");
             }
             if selected == Some(layer.id) {
                 ui.painter().rect_stroke(
@@ -167,9 +161,7 @@ impl TrackHeaders {
                 .layout(egui::Layout::left_to_right(egui::Align::Center)),
         );
         row.set_clip_rect(cell.intersect(ui.clip_rect()));
-        let label = row
-            .label("Master")
-            .on_hover_text("Level of everything the session plays");
+        let label = row.label("Master");
         if mix_slider(&mut row, &mut volume, 0.0..=2.0, Label::Of(label.id)).changed() {
             opentone_core::handlers::session::set_master_volume(
                 engine_handle,
@@ -209,11 +201,7 @@ impl TrackHeaders {
             }
             let id = egui::Id::unique(("layer_name", bank_id, cue_id, layer_id));
             let (field, renamed) = name_field(ui, id, &layer.name, ui.available_width());
-            field.on_hover_text(if compact {
-                "Track name (right-click the header to move or delete the track)"
-            } else {
-                "Track name"
-            });
+            field.accessible_name("Track name");
             if let Some(new_name) = renamed {
                 CueEdits::new(engine_handle, bank_id, cue_id).rename_layer(layer_id, new_name);
             }
@@ -264,10 +252,7 @@ fn track_buttons(
     let mut edit = None;
     if ui
         .add(Icon::Delete.button(ui, "Delete track").small())
-        .on_hover_text(match layer.elements.len() {
-            0 => "Delete track".to_string(),
-            n => format!("Delete track and its {n} element(s)"),
-        })
+        .on_hover_text("Delete track")
         .clicked()
     {
         edit = Some(TrackEdit::Delete { layer_id });

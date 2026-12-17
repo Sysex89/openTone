@@ -13,7 +13,6 @@ pub fn ducking_section(ui: &mut egui::Ui, engine: &mut AudioEngineHandle, duck: 
     egui::CollapsingHeader::new("Ducking")
         .id_salt("ducking")
         .show(ui, |ui| {
-            ui.small("While the game asks (duck / unduck), buses with Duck enabled dip.");
             let mut edited = duck;
             let mut changed = false;
             ui.horizontal(|ui| {
@@ -44,11 +43,7 @@ pub fn ducking_section(ui: &mut egui::Ui, engine: &mut AudioEngineHandle, duck: 
                 session::set_ducking(engine, edited, crate::ui::drag::drag_under_way(ui));
             }
             let mut ducked = engine.is_ducked();
-            if ui
-                .checkbox(&mut ducked, "Duck")
-                .on_hover_text("Hear it, as a game ducks for a line of dialogue")
-                .changed()
-            {
+            if ui.checkbox(&mut ducked, "Duck").changed() {
                 if ducked {
                     engine.duck();
                 } else {
@@ -65,7 +60,6 @@ pub fn buses_section(ui: &mut egui::Ui, engine: &mut AudioEngineHandle, buses: &
     egui::CollapsingHeader::new("Buses")
         .id_salt("buses")
         .show(ui, |ui| {
-            ui.small("Cues route through a named bus. Games drive bus levels with set_bus_volume.");
             let can_delete = buses.len() > 1;
             for bus in buses {
                 ui.push_id(bus.id, |ui| {
@@ -83,22 +77,18 @@ pub fn buses_section(ui: &mut egui::Ui, engine: &mut AudioEngineHandle, buses: &
                         let mut muted = bus.mute;
                         if ui
                             .toggle_value(&mut muted, "M")
-                            .on_hover_text("Mute this bus")
+                            .on_hover_text("Mute")
                             .changed()
                         {
                             session::set_bus_mute(engine, bus.id, muted);
                         }
                         let mut ducks = bus.ducks;
-                        if ui
-                            .checkbox(&mut ducks, "Duck")
-                            .on_hover_text("Dip this bus while ducking is active")
-                            .changed()
-                        {
+                        if ui.checkbox(&mut ducks, "Duck").changed() {
                             session::set_bus_ducks(engine, bus.id, ducks);
                         }
                         if ui
                             .add_enabled(can_delete, Icon::Close.button(ui, "Delete bus").small())
-                            .on_hover_text("Delete this bus")
+                            .on_hover_text("Delete bus")
                             .clicked()
                         {
                             session::delete_bus(engine, bus.id);
@@ -159,10 +149,6 @@ pub fn states_section(ui: &mut egui::Ui, engine: &mut AudioEngineHandle, state: 
         .id_salt("states")
         .default_open(!groups.is_empty())
         .show(ui, |ui| {
-            ui.small(
-                "A game sets a group's state (set_state); its voice changes to the state's cue, \
-                 as the cues' settings say.",
-            );
             let mut remove = None;
             for (index, group) in groups.iter().enumerate() {
                 ui.push_id(("state_group", index), |ui| {
@@ -261,7 +247,6 @@ fn voice_choice(ui: &mut egui::Ui, group: &mut StateGroup) -> bool {
             changed |= ui
                 .add(egui::TextEdit::singleline(bed).desired_width(90.0))
                 .labelled_by(label.id)
-                .on_hover_text("Groups naming the same bed share it")
                 .changed();
         });
     }
@@ -288,13 +273,13 @@ fn state_row(
     let mut changed = false;
     let mut removed = false;
     ui.horizontal(|ui| {
-        let set = egui::Button::new(if current { "Set (now)" } else { "Set" });
-        if ui
-            .add_enabled(engine.is_playing(), set)
-            .on_hover_text("Set this state, as a game does")
-            .on_disabled_hover_text("While the music plays")
-            .clicked()
-        {
+        let set = if current {
+            egui::Button::new(egui::RichText::new("Set").color(egui::Color32::WHITE))
+                .fill(ui.visuals().selection.bg_fill)
+        } else {
+            egui::Button::new("Set")
+        };
+        if ui.add_enabled(engine.is_playing(), set).clicked() {
             engine.set_state(group_name, &named.name);
         }
         if let Some(name) = name_field(ui, ui.scope_id().with("name"), &named.name, 70.0).1 {

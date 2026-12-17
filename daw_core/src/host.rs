@@ -83,7 +83,7 @@ pub fn tab_title(state: &DawState, engine: &AudioEngineHandle) -> String {
 }
 
 /// Import `paths` dropped from a file manager, placing them onto the track at `pointer` (if
-/// any, in editor timeline coordinates), and write a summary to `state.status_message`.
+/// any, in editor timeline coordinates).
 pub fn import_dropped_files(
     state: &mut DawState,
     engine: &mut AudioEngineHandle,
@@ -91,13 +91,10 @@ pub fn import_dropped_files(
     pointer: Option<Pos>,
 ) {
     let report = import_paths(state, paths);
-    let mut message = report.message();
-    if let Some(pos) = pointer
-        && let Some(placed) = place_dropped_files(state, engine, pos, &report.files)
-    {
-        message = format!("{message}; {placed}");
+    if let Some(pos) = pointer {
+        let _ = place_dropped_files(state, engine, pos, &report.files);
     }
-    state.status_message = Some(message);
+    state.status_message = report.error_message();
 }
 
 /// Build a lightweight read-only [`SessionCatalog`] from a live [`SessionInfo`] snapshot.

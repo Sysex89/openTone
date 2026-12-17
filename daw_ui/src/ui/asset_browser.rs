@@ -54,7 +54,7 @@ impl AssetBrowser {
         state: &mut DawState,
         engine: &mut opentone_runtime::AudioEngineHandle,
         dialogs: &dyn FileDialogs,
-        drop_hint: Option<(&str, &str)>,
+        _drop_hint: Option<(&str, &str)>,
         ui: &mut egui::Ui,
     ) {
         ui.heading("Assets");
@@ -62,11 +62,6 @@ impl AssetBrowser {
         // Import File button (WAV and Ogg Vorbis)
         if ui.button("Import File").clicked() {
             pick_and_import(state, dialogs);
-        }
-        if let Some((label, hover)) = drop_hint {
-            ui.small(label).on_hover_text(hover);
-        } else {
-            ui.small("…or drop WAV/OGG files or folders onto the window");
         }
 
         let usage: HashMap<String, AssetUsage> = asset_usage(engine.session())
@@ -82,8 +77,6 @@ impl AssetBrowser {
         let mut remove: Option<Vec<String>> = None;
         if ui
             .add_enabled(!unused.is_empty(), egui::Button::new("Remove unused"))
-            .on_hover_text("Take the files no clip uses out of Assets")
-            .on_disabled_hover_text("Every file in Assets is used by a clip")
             .clicked()
         {
             remove = Some(unused);
@@ -126,10 +119,7 @@ impl AssetBrowser {
                             tile.widget_info(|| {
                                 egui::WidgetInfo::labeled(egui::Role::Button, true, label_text)
                             });
-                            tile.on_hover_text(match used {
-                                Some(usage) => in_use_text(Some(usage)),
-                                None => "No clip uses this file".to_string(),
-                            })
+                            tile
                         })
                         .inner
                     })
@@ -141,7 +131,6 @@ impl AssetBrowser {
                 response.context_menu(|ui| {
                     if ui
                         .add_enabled(used.is_none(), egui::Button::new("Remove from Assets"))
-                        .on_disabled_hover_text(in_use_text(used))
                         .clicked()
                     {
                         remove = Some(vec![asset_id.clone()]);
@@ -162,7 +151,6 @@ impl AssetBrowser {
             Icon::Close.button(ui, "Remove from Assets").small(),
         )
         .on_hover_text("Remove from Assets")
-        .on_disabled_hover_text(in_use_text(used))
     }
 
     /// Import `paths` dropped from a file manager, placing them onto the track at `pointer`
@@ -218,13 +206,12 @@ impl AssetBrowser {
                 egui::Id::unique("file_drop_overlay"),
             ));
             let screen = ctx.viewport_rect();
-            painter.rect_filled(screen, 0.0, egui::Color32::from_black_alpha(140));
-            painter.text(
-                screen.center(),
-                egui::Align2::CENTER_CENTER,
-                "Drop on a track to place the files there, anywhere else to add them to Assets",
-                egui::FontId::proportional(24.0),
-                egui::Color32::WHITE,
+            painter.rect_filled(screen, 0.0, egui::Color32::from_black_alpha(70));
+            painter.rect_stroke(
+                screen.shrink(4.0),
+                0.0,
+                egui::Stroke::new(2.0, egui::Color32::WHITE),
+                egui::StrokeKind::Inside,
             );
         }
     }
@@ -293,26 +280,7 @@ impl AssetBrowser {
             egui::FontId::proportional(14.0),
             egui::Color32::WHITE,
         );
-        if used.is_none() {
-            ui.painter().text(
-                rect.right_bottom() + egui::vec2(-6.0, -4.0),
-                egui::Align2::RIGHT_BOTTOM,
-                "unused",
-                egui::FontId::proportional(10.0),
-                egui::Color32::from_gray(200),
-            );
-        }
     }
 }
 /// Height of a row of the asset list.
 const ASSET_ROW_HEIGHT: f32 = 40.0;
-
-/// What a file is used by, for hover text.
-fn in_use_text(used: Option<AssetUsage>) -> String {
-    match used {
-        Some(AssetUsage { clips, cues }) => {
-            format!("Used by {clips} clip(s) in {cues} cue(s): delete those first to remove it")
-        }
-        None => String::new(),
-    }
-}

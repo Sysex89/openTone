@@ -166,16 +166,11 @@ fn jump_region(
         egui::FontId::proportional(8.0),
         egui::Color32::WHITE,
     );
-    let response = ui
-        .interact(
-            rect,
-            ui.scope_id().with(("jump", jump.id)),
-            egui::Sense::click_and_drag(),
-        )
-        .on_hover_text(format!(
-            "Jump region: {}. Click to edit it in the inspector; drag to move it or its edges",
-            jump_summary(jump)
-        ));
+    let response = ui.interact(
+        rect,
+        ui.scope_id().with(("jump", jump.id)),
+        egui::Sense::click_and_drag(),
+    );
     let part_at = |x: f32| mark_drag::jump_part(x, rect.left(), rect.right(), EDGE_GRAB);
     if response
         .hover_pos()
@@ -236,16 +231,11 @@ fn marker_flag(
         egui::pos2(x - 3.0, top),
         egui::pos2(label.right().max(x + 8.0), top + MARKER_ROW),
     );
-    let response = ui
-        .interact(
-            rect,
-            ui.scope_id().with(("marker", marker.id)),
-            egui::Sense::click_and_drag(),
-        )
-        .on_hover_text(format!(
-            "Marker \"{}\". Click to edit it in the inspector; drag to move it",
-            marker.name
-        ));
+    let response = ui.interact(
+        rect,
+        ui.scope_id().with(("marker", marker.id)),
+        egui::Sense::click_and_drag(),
+    );
     mark_input(
         state,
         ui,
@@ -299,16 +289,11 @@ fn tempo_flag(
         egui::pos2(x - 3.0, top),
         egui::pos2(label.right(), top + MARKER_ROW),
     );
-    let response = ui
-        .interact(
-            rect,
-            ui.scope_id().with(("tempo", marker.id)),
-            egui::Sense::click_and_drag(),
-        )
-        .on_hover_text(format!(
-            "Tempo marker: {text} from here on. Click to edit it in the inspector; drag to \
-             move it"
-        ));
+    let response = ui.interact(
+        rect,
+        ui.scope_id().with(("tempo", marker.id)),
+        egui::Sense::click_and_drag(),
+    );
     mark_input(
         state,
         ui,

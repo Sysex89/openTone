@@ -60,7 +60,6 @@ impl Inspector {
             ui.heading("Inspector");
             let (Some(bank_id), Some(cue_id)) = (state.current_bank_id, state.current_cue_id)
             else {
-                ui.label("No cue selected");
                 return;
             };
             let selected_clip = state.selection.selected_clip_id.and_then(|id| {
@@ -116,15 +115,8 @@ impl Inspector {
                     .cloned()
             }) {
                 tempo_section(ui, &mut ctx, &tempo);
-            } else {
-                ui.label(
-                    "Select an element, a clip or a track (by its header) to edit its \
-                     settings.",
-                );
-                if let Some(cue) = state.current_cue().cloned() {
-                    ui.separator();
-                    cue_section(ui, &mut ctx, &cue);
-                }
+            } else if let Some(cue) = state.current_cue().cloned() {
+                cue_section(ui, &mut ctx, &cue);
             }
             parameters_section(ui, engine, state);
         });
@@ -161,10 +153,7 @@ fn marker_section(ui: &mut egui::Ui, ctx: &mut CueCtx<'_>, marker: &Marker) {
         let label = ui.label("Name");
         let id = egui::Id::unique(("marker_name", edits.bank_id, edits.cue_id, marker.id));
         let (field, renamed) = name_field(ui, id, &marker.name, 160.0);
-        field.labelled_by(label.id).on_hover_text(
-            "Several markers may share a name: a change of cue or a jump can wait for the \
-             next marker of a name",
-        );
+        field.labelled_by(label.id);
         if let Some(name) = renamed {
             edits.set_marker(marker.id, name, marker.position);
         }
@@ -184,10 +173,6 @@ fn tempo_section(ui: &mut egui::Ui, ctx: &mut CueCtx<'_>, tempo: &TempoMarker) {
         "Tempo marker: {}",
         crate::ui::timeline_marks::tempo_text(tempo)
     ));
-    ui.small(
-        "From here to the next tempo marker, beats fall evenly at this tempo, in bars of this \
-         metre. The marker starts a bar.",
-    );
     let mut edited = tempo.clone();
     let mut changed = false;
     let mut continues = false;
@@ -204,8 +189,7 @@ fn tempo_section(ui: &mut egui::Ui, ctx: &mut CueCtx<'_>, tempo: &TempoMarker) {
                     .max_decimals(3)
                     .suffix(" BPM"),
             )
-            .labelled_by(label.id)
-            .on_hover_text("Beats a minute; any decimal tempo");
+            .labelled_by(label.id);
         if response.changed() {
             changed = true;
             continues |= response.dragged() && !response.drag_started();
@@ -217,7 +201,6 @@ fn tempo_section(ui: &mut egui::Ui, ctx: &mut CueCtx<'_>, tempo: &TempoMarker) {
         changed |= ui
             .add(egui::DragValue::new(&mut edited.beats_per_bar).range(1..=64))
             .labelled_by(label.id)
-            .on_hover_text("Beats in a bar")
             .changed();
         ui.label("/");
         egui::ComboBox::from_id_salt(("beat_unit", tempo.id))
@@ -231,8 +214,7 @@ fn tempo_section(ui: &mut egui::Ui, ctx: &mut CueCtx<'_>, tempo: &TempoMarker) {
                 }
             })
             .response
-            .labelled_by(metre.id)
-            .on_hover_text("The note value of a beat: 4 for crotchets, 8 for quavers");
+            .labelled_by(metre.id);
     });
     if changed {
         ctx.edits.set_tempo_marker(edited, continues);
@@ -259,7 +241,6 @@ fn marker_filter(ui: &mut egui::Ui, named: &mut Option<String>, label: &str) -> 
     let changed = ui
         .add(egui::TextEdit::singleline(&mut text).desired_width(90.0))
         .labelled_by(name.id)
-        .on_hover_text("Only markers of this name; empty for any marker")
         .changed();
     if changed {
         *named = (!text.is_empty()).then_some(text);
@@ -270,11 +251,21 @@ fn marker_filter(ui: &mut egui::Ui, named: &mut Option<String>, label: &str) -> 
 /// A jump region: where it is, when it jumps, where to.
 fn jump_section(ui: &mut egui::Ui, ctx: &mut CueCtx<'_>, jump: &Jump) {
     let state = ctx.state;
-    ui.strong("Jump region");
-    ui.small(
-        "While its condition holds, the playhead jumps when it reaches the region's end or \
-         the next marker inside it: to the region's start (a loop) or to a marker.",
-    );
+    let holds = jump
+        .condition
+        .as_ref()
+        .is_none_or(|c| c.holds(ctx.edits.engine().parameter_now(&c.key)));
+    ui.horizontal(|ui| {
+        status_dot(
+            ui,
+            if holds {
+                PLAYS_COLOR
+            } else {
+                ui.visuals().weak_text_color()
+            },
+        );
+        ui.strong("Jump region");
+    });
     let mut edited = jump.clone();
     let mut changed = false;
     ui.horizontal(|ui| {
@@ -380,19 +371,10 @@ fn jump_section(ui: &mut egui::Ui, ctx: &mut CueCtx<'_>, jump: &Jump) {
         && !markers.iter().any(|m| &m.name == name)
     {
         ui.colored_label(
-            ui.visuals().warn_fg_color,
-            format!("No marker \"{name}\": it never jumps"),
+            ui.visuals().error_fg_color,
+            format!("Missing marker: {name}"),
         );
     }
-    let holds = edited
-        .condition
-        .as_ref()
-        .is_none_or(|c| c.holds(ctx.edits.engine().parameter_now(&c.key)));
-    ui.small(if holds {
-        "With the parameters as they are, it jumps."
-    } else {
-        "With the parameters as they are, it does not jump."
-    });
     if changed {
         ctx.edits.set_jump(edited);
     }
@@ -419,7 +401,7 @@ fn all_cues(state: &DawState) -> Vec<(u64, u64)> {
 }
 
 /// A number of milliseconds, as a field.
-fn ms_field(ui: &mut egui::Ui, name: &str, ms: &mut u32, hover: &str) -> bool {
+fn ms_field(ui: &mut egui::Ui, name: &str, ms: &mut u32) -> bool {
     let label = ui.label(name);
     ui.add(
         egui::DragValue::new(ms)
@@ -428,7 +410,6 @@ fn ms_field(ui: &mut egui::Ui, name: &str, ms: &mut u32, hover: &str) -> bool {
             .suffix(" ms"),
     )
     .labelled_by(label.id)
-    .on_hover_text(hover)
     .changed()
 }
 
@@ -481,21 +462,13 @@ fn leave_editor(ui: &mut egui::Ui, leave: &mut Leave, session_fade_ms: u32) -> b
                     changed = true;
                 }
             }
-        })
-        .response
-        .on_hover_text("When a change to another cue leaves this one");
+        });
     if let ExitAt::NextMarker { named } = &mut leave.exit {
         ui.horizontal(|ui| changed |= marker_filter(ui, named, "named"));
     }
     ui.horizontal(|ui| {
         let mut own = leave.fade_out_ms.is_some();
-        if ui
-            .checkbox(&mut own, "Fade out over")
-            .on_hover_text(format!(
-                "Unticked: the session's fade time ({session_fade_ms} ms)"
-            ))
-            .changed()
-        {
+        if ui.checkbox(&mut own, "Fade out over").changed() {
             leave.fade_out_ms = own.then_some(session_fade_ms);
             changed = true;
         }
@@ -507,12 +480,7 @@ fn leave_editor(ui: &mut egui::Ui, leave: &mut Leave, session_fade_ms: u32) -> b
     });
     changed |= engine_curve_combo(ui, "Fade out curve", &mut leave.fade_out_curve);
     ui.horizontal(|ui| {
-        changed |= ms_field(
-            ui,
-            "Tail",
-            &mut leave.tail_ms,
-            "How long the cue rings on past its exit point; the fade out ends there",
-        );
+        changed |= ms_field(ui, "Tail", &mut leave.tail_ms);
     });
     changed
 }
@@ -541,9 +509,7 @@ fn enter_editor(ui: &mut egui::Ui, enter: &mut Enter, markers: &[Marker]) -> boo
                     .selectable_value(&mut enter.entry, option, text)
                     .changed();
             }
-        })
-        .response
-        .on_hover_text("Where a change to this cue starts playing it");
+        });
     let pickup_text = |pickup: &Option<String>| match pickup {
         None => "none".to_string(),
         Some(name) => format!("marker \"{name}\""),
@@ -561,19 +527,9 @@ fn enter_editor(ui: &mut egui::Ui, enter: &mut Enter, markers: &[Marker]) -> boo
                     .selectable_value(&mut enter.pickup_from, option, text)
                     .changed();
             }
-        })
-        .response
-        .on_hover_text(
-            "Where its pickup starts: from there to the entry plays ahead of the exit point, \
-             so that the entry lands on it",
-        );
+        });
     ui.horizontal(|ui| {
-        changed |= ms_field(
-            ui,
-            "Fade in",
-            &mut enter.fade_in_ms,
-            "How long it takes to fade in",
-        );
+        changed |= ms_field(ui, "Fade in", &mut enter.fade_in_ms);
     });
     changed |= engine_curve_combo(ui, "Fade in curve", &mut enter.fade_in_curve);
     changed
@@ -586,12 +542,6 @@ fn cue_section(ui: &mut egui::Ui, ctx: &mut CueCtx<'_>, cue: &opentone_runtime::
     let edits = &mut ctx.edits;
     let this_cue = (edits.bank_id, edits.cue_id);
     ui.strong(format!("Cue: {}", cue.name));
-    ui.small(
-        "When a game changes cue (transition_to), the cue playing carries on to its exit \
-         point, rings out for its tail and fades out, while the new cue comes in for its \
-         pickup and enters on the exit point. Try it while playing: right-click a cue in the \
-         bank list.",
-    );
     let session_fade = state
         .session
         .as_ref()
@@ -652,11 +602,7 @@ fn sfx_editor(ui: &mut egui::Ui, sfx: &mut opentone_runtime::SfxSettings) -> (bo
     let mut audition = false;
     ui.horizontal(|ui| {
         ui.strong("As SFX");
-        if ui
-            .button("Audition SFX")
-            .on_hover_text("Trigger this cue via play_sfx to hear scatter, takes, and voice limits")
-            .clicked()
-        {
+        if ui.button("Audition SFX").clicked() {
             audition = true;
         }
     });
@@ -665,7 +611,6 @@ fn sfx_editor(ui: &mut egui::Ui, sfx: &mut opentone_runtime::SfxSettings) -> (bo
         changed |= ui
             .add(egui::DragValue::new(&mut sfx.max_instances).range(0..=48))
             .labelled_by(label.id)
-            .on_hover_text("0 = unlimited")
             .changed();
         let steal_text = |s: opentone_runtime::VoiceSteal| match s {
             opentone_runtime::VoiceSteal::Oldest => "Oldest",
@@ -776,12 +721,7 @@ fn stinger_editor(ui: &mut egui::Ui, stinger: &mut opentone_runtime::StingerSett
         ui.horizontal(|ui| changed |= marker_filter(ui, named, "named"));
     }
     ui.horizontal(|ui| {
-        changed |= ms_field(
-            ui,
-            "Not again within",
-            &mut stinger.not_within_ms,
-            "A stinger of this cue asked for sooner after the last is not played",
-        );
+        changed |= ms_field(ui, "Not again within", &mut stinger.not_within_ms);
     });
     changed
 }
@@ -825,7 +765,6 @@ fn rules_section(
         .find(|key| !cue.rules.iter().any(|r| r.to == *key));
     if ui
         .add_enabled(free.is_some(), egui::Button::new("Add a rule"))
-        .on_hover_text("Settings for changes from this cue to a particular cue")
         .clicked()
         && let Some(to) = free
     {
@@ -892,11 +831,7 @@ fn rule_editor(
         ui.indent("enter", |ui| changed |= enter_editor(ui, enter, &markers));
     }
     let mut bridged = edited.bridge.is_some();
-    if ui
-        .checkbox(&mut bridged, "Through a bridge")
-        .on_hover_text("A cue played in between, from its entry to its end")
-        .changed()
-    {
+    if ui.checkbox(&mut bridged, "Through a bridge").changed() {
         edited.bridge = if bridged {
             others.iter().copied().find(|&k| k != edited.to)
         } else {
@@ -1035,18 +970,26 @@ fn effect_header(
     ui.horizontal(|ui| {
         edited.changed |= ui
             .checkbox(&mut effect.enabled, effect.kind.name())
-            .on_hover_text("Unticked, the sound passes through unchanged")
             .changed();
         let up = Icon::ArrowUp.button(ui, "Move effect up").small();
-        if ui.add_enabled(i > 0, up).clicked() {
+        if ui
+            .add_enabled(i > 0, up)
+            .on_hover_text("Move effect up")
+            .clicked()
+        {
             order = Some(EffectOrder::Up);
         }
         let down = Icon::ArrowDown.button(ui, "Move effect down").small();
-        if ui.add_enabled(i + 1 < count, down).clicked() {
+        if ui
+            .add_enabled(i + 1 < count, down)
+            .on_hover_text("Move effect down")
+            .clicked()
+        {
             order = Some(EffectOrder::Down);
         }
         if ui
             .add(Icon::Delete.button(ui, "Remove effect").small())
+            .on_hover_text("Remove effect")
             .clicked()
         {
             order = Some(EffectOrder::Remove);
@@ -1075,11 +1018,7 @@ fn effect_settings(ui: &mut egui::Ui, state: &DawState, effect: &mut Effect, edi
             values_changed |= response.changed();
             edited.field(&response);
             let mut follows = follow_at.is_some();
-            if ui
-                .checkbox(&mut follows, "follows")
-                .on_hover_text("Set this from a parameter instead")
-                .changed()
-            {
+            if ui.checkbox(&mut follows, "follows").changed() {
                 if follows {
                     let follow = cue_edits::new_follow(state, setting, values[k]);
                     effect.follow.push(follow);
@@ -1164,10 +1103,6 @@ fn track_volume(ui: &mut egui::Ui, ctx: &mut CueCtx<'_>, layer: &LayerInfo) {
     let mut follows = layer.volume_curve.is_some();
     if ui
         .checkbox(&mut follows, "Volume follows a parameter")
-        .on_hover_text(
-            "Fade the track in and out as a parameter moves: layers of intensity. The curve's \
-             gain applies on top of the track's volume.",
-        )
         .changed()
     {
         let curve = follows.then(|| cue_edits::new_volume_curve(state));
@@ -1218,9 +1153,6 @@ fn clip_section(
     sample_rate: u32,
 ) {
     ui.strong(format!("Clip: {}", clip.name));
-    if !clip.is_loaded {
-        ui.small("Audio not loaded (bank unloaded)");
-    }
     let silent = clip.gain_db == f32::NEG_INFINITY;
     let mut gain_db = clip.gain_db.max(MIN_CLIP_GAIN_DB);
     ui.horizontal(|ui| {
@@ -1238,19 +1170,11 @@ fn clip_section(
         if drag.changed() {
             send(gain_db);
         }
-        if ui
-            .small_button("0")
-            .on_hover_text("Reset to 0 dB")
-            .clicked()
-        {
+        if ui.small_button("0").on_hover_text("0 dB").clicked() {
             send(0.0);
         }
         let mut off = silent;
-        if ui
-            .checkbox(&mut off, "Silent")
-            .on_hover_text("Gain of minus infinity")
-            .changed()
-        {
+        if ui.checkbox(&mut off, "Silent").changed() {
             send(if off { f32::NEG_INFINITY } else { 0.0 });
         }
     });
@@ -1266,7 +1190,7 @@ fn clip_trim_fields(
 ) {
     let rate = sample_rate.max(1) as f64;
     let seconds = |samples: u64| samples as f64 / rate;
-    let field = |ui: &mut egui::Ui, name: &str, value: &mut f64, max: f64, hover: &str| {
+    let field = |ui: &mut egui::Ui, name: &str, value: &mut f64, max: f64| {
         let label = ui.label(name);
         ui.add(
             egui::DragValue::new(value)
@@ -1279,7 +1203,6 @@ fn clip_trim_fields(
                 .suffix(" s"),
         )
         .labelled_by(label.id)
-        .on_hover_text(hover)
         .changed()
     };
     let file = seconds(clip.source_length_samples);
@@ -1289,20 +1212,8 @@ fn clip_trim_fields(
     );
     let mut trimmed = false;
     ui.horizontal(|ui| {
-        trimmed |= field(
-            ui,
-            "Start in file",
-            &mut start,
-            file,
-            "Where in its file the clip starts",
-        );
-        trimmed |= field(
-            ui,
-            "Length",
-            &mut length,
-            file - start,
-            "How much of the file it plays",
-        );
+        trimmed |= field(ui, "Start in file", &mut start, file);
+        trimmed |= field(ui, "Length", &mut length, file - start);
     });
     if trimmed {
         clip_edit::set_trim_seconds(
@@ -1321,20 +1232,8 @@ fn clip_trim_fields(
     let mut faded = false;
     ui.horizontal(|ui| {
         let clip_length = seconds(clip.length_samples);
-        faded |= field(
-            ui,
-            "Fade in",
-            &mut fade_in,
-            clip_length,
-            "Fade from silence at its start",
-        );
-        faded |= field(
-            ui,
-            "Fade out",
-            &mut fade_out,
-            clip_length,
-            "Fade to silence at its end",
-        );
+        faded |= field(ui, "Fade in", &mut fade_in, clip_length);
+        faded |= field(ui, "Fade out", &mut fade_out, clip_length);
     });
     let mut curve = match clip.fade_curve {
         opentone_runtime::CrossfadeCurve::Linear => None,
@@ -1361,25 +1260,18 @@ fn clip_trim_fields(
 fn element_section(ui: &mut egui::Ui, ctx: &mut CueCtx<'_>, element: &ElementInfo) {
     let state = ctx.state;
     ui.strong(format!("Element: {}", element.name));
-    // What playback is doing with it: the pass and the clips chosen.
-    match state.element_activity.get(&element.id) {
-        Some(activity) => {
-            let chosen: Vec<&str> = element
-                .clips
-                .iter()
-                .enumerate()
-                .filter(|(i, _)| *i < 64 && activity.clips & (1 << i) != 0)
-                .map(|(_, c)| c.name.as_str())
-                .collect();
-            let playing = if chosen.is_empty() {
-                "playhead outside it".to_string()
-            } else {
-                format!("playing {}", chosen.join(", "))
-            };
-            ui.label(format!("Pass {}: {playing}", activity.pass));
-        }
-        None => {
-            ui.weak("Not played yet");
+    if let Some(activity) = state.element_activity.get(&element.id) {
+        let chosen: Vec<&str> = element
+            .clips
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i < 64 && activity.clips & (1 << i) != 0)
+            .map(|(_, c)| c.name.as_str())
+            .collect();
+        if chosen.is_empty() {
+            ui.label(format!("Pass {}", activity.pass));
+        } else {
+            ui.label(format!("Pass {}: {}", activity.pass, chosen.join(", ")));
         }
     }
     ui.horizontal(|ui| {
@@ -1416,13 +1308,7 @@ fn element_section(ui: &mut egui::Ui, ctx: &mut CueCtx<'_>, element: &ElementInf
             }
             return;
         }
-        _ => {
-            ui.small(match element.element_type {
-                ElementType::Sequential => "Plays the next clip on each pass and holds the last.",
-                _ => "Plays the next clip on each pass, wrapping around.",
-            });
-            return;
-        }
+        _ => return,
     };
     let mut mode = behavior_from_params(kind, element.behavior_params.as_ref());
     let changed = match &mut mode {
@@ -1463,20 +1349,8 @@ fn link_status(ui: &mut egui::Ui, ctx: &mut CueCtx<'_>, element: &ElementInfo) {
         .count()
         .saturating_sub(1);
     ui.horizontal(|ui| {
-        ui.label(if others == 1 {
-            "Linked with 1 other element".to_string()
-        } else {
-            format!("Linked with {others} other elements")
-        })
-        .on_hover_text(
-            "Linked elements share their clips, type and behavior settings: an edit to one \
-             changes all. Each keeps its own place, track and length.",
-        );
-        if ui
-            .button("Unlink")
-            .on_hover_text("Keep this element's contents as they are, edited on its own")
-            .clicked()
-        {
+        ui.label(format!("Linked ({})", others + 1));
+        if ui.button("Unlink").clicked() {
             ctx.edits.unlink_element(element.id);
         }
     });
@@ -1486,18 +1360,13 @@ fn link_status(ui: &mut egui::Ui, ctx: &mut CueCtx<'_>, element: &ElementInfo) {
 /// a weight per clip.
 fn random_editor(ui: &mut egui::Ui, spec: &mut RandomSpec, clips: &[ClipInfo]) -> bool {
     let mut changed = false;
-    ui.small("Plays a random clip on each pass.");
-    changed |= ui
-        .checkbox(&mut spec.shuffle, "Shuffle")
-        .on_hover_text("Every clip plays once before any plays again")
-        .changed();
+    changed |= ui.checkbox(&mut spec.shuffle, "Shuffle").changed();
     ui.horizontal(|ui| {
         let label = ui.label("Not the last");
         let mut n = spec.avoid_last.unwrap_or(1);
         if ui
             .add(egui::DragValue::new(&mut n).range(1..=8))
             .labelled_by(label.id)
-            .on_hover_text("None of the last this many clips played is chosen again")
             .changed()
         {
             spec.avoid_last = (n != 1).then_some(n);
@@ -1507,15 +1376,9 @@ fn random_editor(ui: &mut egui::Ui, spec: &mut RandomSpec, clips: &[ClipInfo]) -
     });
     changed |= ui
         .checkbox(&mut spec.remember, "Remember across plays")
-        .on_hover_text(
-            "The choice carries on from the last time the cue played (a stinger heard again, a \
-             cue changed back to), rather than starting afresh",
-        )
         .changed();
     if !clips.is_empty() {
-        ui.label("Weights").on_hover_text(
-            "How likely each clip is to be chosen, against the others: 2 is twice as likely as 1",
-        );
+        ui.label("Weights");
         let mut weights: Vec<f32> = (0..clips.len())
             .map(|i| spec.weights.get(i).copied().unwrap_or(1.0))
             .collect();
@@ -1568,10 +1431,8 @@ fn curve_combo(
     egui::ComboBox::from_label(label)
         .selected_text(if choice { "Equal power" } else { "Linear" })
         .show_ui(ui, |ui| {
-            ui.selectable_value(&mut choice, false, "Linear")
-                .on_hover_text("Gains sum to one: for takes of the same material");
-            ui.selectable_value(&mut choice, true, "Equal power")
-                .on_hover_text("Powers sum to one: no dip between unrelated material");
+            ui.selectable_value(&mut choice, false, "Linear");
+            ui.selectable_value(&mut choice, true, "Equal power");
         });
     if choice == equal_power {
         return false;
@@ -1593,13 +1454,8 @@ fn switch_editor(ui: &mut egui::Ui, switch: &mut SwitchSpec) -> bool {
             "heard at once"
         })
         .show_ui(ui, |ui| {
-            ui.selectable_value(&mut choice, false, "heard at once")
-                .on_hover_text("Crossfades to the clip the rules choose as soon as they change");
-            ui.selectable_value(&mut choice, true, "at the next pass")
-                .on_hover_text(
-                    "Rules read the parameters as each pass starts, so a change is heard \
-                     when the element next starts or loops",
-                );
+            ui.selectable_value(&mut choice, false, "heard at once");
+            ui.selectable_value(&mut choice, true, "at the next pass");
         });
     if choice != next_pass {
         switch.on = Some(if choice {
@@ -1620,7 +1476,6 @@ fn switch_editor(ui: &mut egui::Ui, switch: &mut SwitchSpec) -> bool {
                     .suffix(" ms"),
             )
             .labelled_by(label.id)
-            .on_hover_text("How long a change of clip within a pass takes to fade across (0 cuts)")
             .changed()
         {
             switch.fade_ms = Some(ms);
@@ -1671,7 +1526,6 @@ fn conditional_editor(
         clip_label: &clip_label,
         sample_rate,
         default_parameter,
-        param,
     };
     let mut remove = None;
     for (index, rule) in spec.rules.iter_mut().enumerate() {
@@ -1712,27 +1566,13 @@ fn strategy_choice(ui: &mut egui::Ui, strategy: &mut ConditionStrategy) -> bool 
     egui::ComboBox::from_label("Strategy")
         .selected_text(name(strategy))
         .show_ui(ui, |ui| {
-            for (option, hint) in [
-                (
-                    ConditionStrategy::FirstMatch,
-                    "The first rule that holds (lowest priority number first) picks the clip",
-                ),
-                (
-                    ConditionStrategy::Weighted,
-                    "The clips of all rules that hold play together, mixed by weight",
-                ),
-                (
-                    ConditionStrategy::AllPass,
-                    "The clips of all rules that hold play together at equal level",
-                ),
+            for option in [
+                ConditionStrategy::FirstMatch,
+                ConditionStrategy::Weighted,
+                ConditionStrategy::AllPass,
             ] {
                 let selected = name(strategy) == name(&option);
-                if ui
-                    .selectable_label(selected, name(&option))
-                    .on_hover_text(hint)
-                    .clicked()
-                    && !selected
-                {
+                if ui.selectable_label(selected, name(&option)).clicked() && !selected {
                     *strategy = option;
                     changed = true;
                 }
@@ -1750,35 +1590,22 @@ fn fallback_editor(
     clip_label: &dyn Fn(u32) -> String,
 ) -> bool {
     let mut chosen = *default_clip;
-    egui::ComboBox::from_label("Otherwise")
-        .selected_text(chosen.map_or("First clip".to_string(), clip_label))
-        .show_ui(ui, |ui| {
-            ui.selectable_value(&mut chosen, None, "First clip");
-            for index in 0..clip_count {
-                ui.selectable_value(&mut chosen, Some(index), clip_label(index));
-            }
-        })
-        .response
-        .on_hover_text("The clip played when no rule holds");
-    let (text, hover, color) = match fallback {
-        FallbackStanding::Plays => (
-            "Otherwise plays now",
-            "No rule holds with these values",
-            PLAYS_COLOR,
-        ),
-        FallbackStanding::Unused => (
-            "Otherwise: not now",
-            "A rule plays instead",
-            ui.visuals().weak_text_color(),
-        ),
-        FallbackStanding::DecidedInPlay => (
-            "Otherwise plays unless a rule decided in play holds",
-            "Rules that depend on the playhead, the pass or chance are decided as it plays",
-            IN_PLAY_COLOR,
-        ),
+    let dot_color = match fallback {
+        FallbackStanding::Plays => PLAYS_COLOR,
+        FallbackStanding::Unused => ui.visuals().weak_text_color(),
+        FallbackStanding::DecidedInPlay => IN_PLAY_COLOR,
     };
-    ui.label(egui::RichText::new(text).small().color(color))
-        .on_hover_text(hover);
+    ui.horizontal(|ui| {
+        status_dot(ui, dot_color);
+        egui::ComboBox::from_label("Otherwise")
+            .selected_text(chosen.map_or("First clip".to_string(), clip_label))
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut chosen, None, "First clip");
+                for index in 0..clip_count {
+                    ui.selectable_value(&mut chosen, Some(index), clip_label(index));
+                }
+            });
+    });
     let changed = chosen != *default_clip;
     *default_clip = chosen;
     changed
@@ -1792,7 +1619,6 @@ struct RuleContext<'a> {
     sample_rate: u32,
     /// The parameter a rule made to compare one reads until changed.
     default_parameter: &'a str,
-    param: &'a dyn Fn(&str) -> f32,
 }
 
 /// One rule: how it stands now, its condition, the clip it plays, and its priority (first
@@ -1807,9 +1633,12 @@ fn rule_row(
     let mut changed = false;
     let mut removed = false;
     ui.horizontal(|ui| {
-        ui.label(format!("Rule {}", index + 1));
         if let Some(standing) = standing {
-            standing_label(ui, standing, &rule.predicate, context.param);
+            standing_indicator(ui, standing);
+        }
+        ui.label(format!("Rule {}", index + 1));
+        if standing == Some(RuleStanding::NoClip) {
+            ui.colored_label(ui.visuals().error_fg_color, "Missing clip");
         }
         removed = ui
             .add(Icon::Close.button(ui, "Remove rule").small())
@@ -1835,7 +1664,6 @@ fn rule_row(
             ui.label("Priority");
             if ui
                 .add(egui::DragValue::new(&mut priority).speed(0.1))
-                .on_hover_text("Rules are tried from the lowest number up")
                 .changed()
             {
                 rule.priority = Some(priority);
@@ -1863,51 +1691,23 @@ const PLAYS_COLOR: egui::Color32 = egui::Color32::from_rgb(110, 200, 120);
 /// Colour of one decided as the element plays.
 const IN_PLAY_COLOR: egui::Color32 = egui::Color32::from_rgb(120, 170, 230);
 
-/// A rule's standing, in a word or two, with what it hangs on in its hover text.
-fn standing_label(
-    ui: &mut egui::Ui,
-    standing: RuleStanding,
-    predicate: &ConditionPredicate,
-    param: &dyn Fn(&str) -> f32,
-) {
-    let weak = ui.visuals().weak_text_color();
-    let (text, color, hover) = match standing {
-        RuleStanding::Plays => ("plays now", PLAYS_COLOR, "It holds, and its clip plays"),
-        RuleStanding::PlaysUnlessEarlier => (
-            "plays unless an earlier rule holds",
-            PLAYS_COLOR,
-            "It holds; a rule tried before it is decided as the element plays",
-        ),
-        RuleStanding::Outranked => (
-            "holds, not played",
-            weak,
-            "It holds, but a rule tried before it plays (or the mix is full)",
-        ),
-        RuleStanding::Unreached => (
-            "never reached",
-            weak,
-            "A rule tried before it always holds, so it is never tried",
-        ),
-        RuleStanding::Fails => ("does not hold", weak, "It does not hold with these values"),
-        RuleStanding::DecidedInPlay => (
-            "decided in play",
-            IN_PLAY_COLOR,
-            "It depends on the playhead, the pass or chance",
-        ),
-        RuleStanding::NoClip => (
-            "no such clip",
-            ui.visuals().error_fg_color,
-            "The clip it plays does not exist",
-        ),
-    };
-    let hover = match predicate {
-        ConditionPredicate::ExternalParamCmp { key, .. } if !key.is_empty() => {
-            format!("{hover}. {key} is {:.2} now.", param(key))
+/// Small painted status dot showing state without prose.
+fn status_dot(ui: &mut egui::Ui, color: egui::Color32) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
+    ui.painter().circle_filled(rect.center(), 3.5, color);
+}
+
+/// Visual indicator for a rule's standing.
+fn standing_indicator(ui: &mut egui::Ui, standing: RuleStanding) {
+    let color = match standing {
+        RuleStanding::Plays | RuleStanding::PlaysUnlessEarlier => PLAYS_COLOR,
+        RuleStanding::DecidedInPlay => IN_PLAY_COLOR,
+        RuleStanding::NoClip => ui.visuals().error_fg_color,
+        RuleStanding::Outranked | RuleStanding::Unreached | RuleStanding::Fails => {
+            ui.visuals().weak_text_color()
         }
-        _ => format!("{hover}."),
     };
-    ui.label(egui::RichText::new(text).small().color(color))
-        .on_hover_text(hover);
+    status_dot(ui, color);
 }
 
 fn predicate_kind(predicate: &ConditionPredicate) -> &'static str {
@@ -2024,7 +1824,6 @@ fn pass_fields(ui: &mut egui::Ui, modulo: &mut u32, equals: &mut u32) -> bool {
     *equals = (*equals).min(last);
     changed |= ui
         .add(egui::DragValue::new(equals).range(0..=last).speed(0.1))
-        .on_hover_text("Passes count from 0")
         .changed();
     changed
 }
@@ -2037,7 +1836,7 @@ fn chance_field(ui: &mut egui::Ui, probability: &mut f32) -> bool {
         .speed(0.5)
         .fixed_decimals(0)
         .suffix(" %");
-    let changed = ui.add(field).on_hover_text("Drawn once per pass").changed();
+    let changed = ui.add(field).changed();
     if changed {
         *probability = percent / 100.0;
     }
@@ -2048,7 +1847,7 @@ fn chance_field(ui: &mut egui::Ui, probability: &mut f32) -> bool {
 fn parameter_fields(ui: &mut egui::Ui, key: &mut String, op: &mut CmpOp, value: &mut f32) -> bool {
     let mut changed = ui
         .add(egui::TextEdit::singleline(key).desired_width(90.0))
-        .on_hover_text("Name of the engine parameter")
+        .accessible_name("Parameter")
         .changed();
     let text = |op: CmpOp| op_text(ParamOp::from(op));
     egui::ComboBox::from_id_salt("op")
@@ -2084,10 +1883,6 @@ fn parameters_section(ui: &mut egui::Ui, engine: &mut AudioEngineHandle, state: 
     }
     ui.separator();
     ui.strong("Parameters");
-    ui.small(
-        "Values to try the rules with, saved with the project. A game starts each parameter \
-         at its default and sets it within its range.",
-    );
     for parameter in &session.parameters {
         ui.push_id(&parameter.name, |ui| parameter_row(ui, engine, parameter));
     }
@@ -2099,7 +1894,11 @@ fn parameter_row(ui: &mut egui::Ui, engine: &mut AudioEngineHandle, parameter: &
     // Drag speed: a 200-point drag crosses the range.
     let speed = def.map_or(0.01, |d| ((d.max - d.min) / 200.0).max(0.001) as f64);
     ui.horizontal(|ui| {
-        let label = ui.label(egui::RichText::new(name).strong());
+        let mut name_text = egui::RichText::new(name).strong();
+        if !parameter.is_read {
+            name_text = name_text.color(ui.visuals().weak_text_color());
+        }
+        let label = ui.label(name_text);
         let mut value = parameter.value;
         // With a range, a slider across it; without one, a number field taking any value.
         let response = match def {
@@ -2116,58 +1915,38 @@ fn parameter_row(ui: &mut egui::Ui, engine: &mut AudioEngineHandle, parameter: &
                 ui.add(field)
             }
         };
-        if response
-            .labelled_by(label.id)
-            .on_hover_text("The value the rules read now")
-            .changed()
-        {
+        if response.labelled_by(label.id).changed() {
             engine.set_parameter(name, value);
         }
         // While it glides, where the music has got to on its way to the value set.
         let now = engine.parameter_now(name);
         if now != parameter.value {
-            ui.small(format!("now {now:.3}"))
-                .on_hover_text("The value the music reads, on its way to the one set");
+            ui.small(format!("{now:.3}"));
         }
-        if parameter.is_set
-            && ui
-                .small_button("Reset")
-                .on_hover_text("Back to the default, as in a game that never sets it")
-                .clicked()
-        {
+        if parameter.is_set && ui.small_button("Reset").clicked() {
             engine.reset_parameter(name);
         }
     });
     labels_editor(ui, engine, parameter);
     ui.indent("definition", |ui| {
-        if !parameter.is_read {
-            ui.small("Nothing reads it.");
-        }
         let Some(def) = def else {
-            ui.horizontal(|ui| {
-                ui.small("Starts at 0; any value.");
-                if ui
-                    .small_button("Define")
-                    .on_hover_text("Give it a default and a range")
-                    .clicked()
-                {
-                    let first = parameters::first_definition(parameter);
-                    parameters::define(engine, name, Some(first), false);
-                }
-            });
+            if ui.small_button("Define").clicked() {
+                let first = parameters::first_definition(parameter);
+                parameters::define(engine, name, Some(first), false);
+            }
             return;
         };
         let (mut default, mut min, mut max) = (def.default, def.min, def.max);
         let mut changed = false;
         ui.horizontal(|ui| {
-            ui.label("default");
+            let label = ui.label("default");
             changed |= ui
                 .add(
                     egui::DragValue::new(&mut default)
                         .range(def.min..=def.max)
                         .speed(speed),
                 )
-                .on_hover_text("The value until the game sets it")
+                .labelled_by(label.id)
                 .changed();
         });
         ui.horizontal(|ui| {
@@ -2175,7 +1954,7 @@ fn parameter_row(ui: &mut egui::Ui, engine: &mut AudioEngineHandle, parameter: &
             ui.label("range");
             if ui
                 .add(egui::DragValue::new(&mut min).speed(speed))
-                .on_hover_text("Lowest value")
+                .accessible_name("Min")
                 .changed()
             {
                 (min, max) = parameters::push_range(min, max, true);
@@ -2184,7 +1963,7 @@ fn parameter_row(ui: &mut egui::Ui, engine: &mut AudioEngineHandle, parameter: &
             ui.label("to");
             if ui
                 .add(egui::DragValue::new(&mut max).speed(speed))
-                .on_hover_text("Highest value")
+                .accessible_name("Max")
                 .changed()
             {
                 (min, max) = parameters::push_range(min, max, false);
@@ -2192,7 +1971,7 @@ fn parameter_row(ui: &mut egui::Ui, engine: &mut AudioEngineHandle, parameter: &
             }
             if ui
                 .add(Icon::Delete.button(ui, "Remove definition").small())
-                .on_hover_text("Remove the definition: it starts at 0 and takes any value")
+                .on_hover_text("Remove definition")
                 .clicked()
             {
                 parameters::define(engine, name, None, false);
@@ -2201,30 +1980,13 @@ fn parameter_row(ui: &mut egui::Ui, engine: &mut AudioEngineHandle, parameter: &
         let (mut rise, mut fall) = (def.rise, def.fall);
         ui.horizontal(|ui| {
             let up = ui.label("speed up");
-            changed |= ui
-                .add(speed_field(&mut rise))
-                .labelled_by(up.id)
-                .on_hover_text(
-                    "How fast the music follows a higher value set, in units per second \
-                     (0: at once)",
-                )
-                .changed();
+            changed |= ui.add(speed_field(&mut rise)).labelled_by(up.id).changed();
             let down = ui.label("down");
             changed |= ui
                 .add(speed_field(&mut fall))
                 .labelled_by(down.id)
-                .on_hover_text(
-                    "How fast the music follows a lower value set, in units per second \
-                     (0: at once)",
-                )
                 .changed();
         });
-        if def.glides() {
-            ui.small(
-                "On its way the music passes through every value in between, so rules on \
-                 those values hold for a moment.",
-            );
-        }
         if changed {
             let definition = ParameterDef::new(default, min, max).with_speed(rise, fall);
             parameters::define(
@@ -2250,12 +2012,12 @@ fn labels_editor(ui: &mut egui::Ui, engine: &mut AudioEngineHandle, parameter: &
                 ui.horizontal(|ui| {
                     changed |= ui
                         .add(egui::TextEdit::singleline(label).desired_width(70.0))
-                        .on_hover_text("A name a game may set the parameter by")
+                        .accessible_name("Label")
                         .changed();
                     ui.label("=");
                     changed |= ui
                         .add(egui::DragValue::new(value).speed(0.01))
-                        .on_hover_text("The value it stands for")
+                        .accessible_name("Value")
                         .changed();
                     if ui
                         .add(Icon::Close.button(ui, "Remove label").small())
@@ -2272,11 +2034,7 @@ fn labels_editor(ui: &mut egui::Ui, engine: &mut AudioEngineHandle, parameter: &
             changed = true;
         }
         ui.horizontal(|ui| {
-            if ui
-                .small_button("Add a label")
-                .on_hover_text("Name a value, for the game to set the parameter by name")
-                .clicked()
-            {
+            if ui.small_button("Add a label").clicked() {
                 let label = parameters::new_label(parameter, &labels);
                 labels.push(label);
                 changed = true;
@@ -2286,7 +2044,7 @@ fn labels_editor(ui: &mut egui::Ui, engine: &mut AudioEngineHandle, parameter: &
                     .labels
                     .iter()
                     .find(|(_, v)| *v == parameter.value)
-                    .map_or("(between labels)".to_string(), |(l, _)| l.clone());
+                    .map_or("—".to_string(), |(l, _)| l.clone());
                 egui::ComboBox::from_label("Set to")
                     .selected_text(current)
                     .show_ui(ui, |ui| {

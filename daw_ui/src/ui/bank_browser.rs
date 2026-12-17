@@ -76,11 +76,7 @@ impl BankBrowser {
         }
         if let Some(session) = &state.session {
             ui.separator();
-            ui.small(format!("Loaded banks: {}", session.loaded_bank_ids.len()));
-            ui.small(format!(
-                "Sample rate: {} Hz",
-                session.global_settings.sample_rate
-            ));
+            ui.small(format!("{} Hz", session.global_settings.sample_rate));
         }
     }
 }
@@ -118,10 +114,7 @@ fn session_settings(ui: &mut egui::Ui, state: &DawState, engine: &mut AudioEngin
         let field = egui::DragValue::new(&mut fade_ms)
             .range(0..=5000)
             .suffix(" ms");
-        let response = ui.add(field).labelled_by(label.id).on_hover_text(
-            "How long playback takes to fade out when it stops, pauses or switches cue, and \
-             to fade in when it resumes partway through a cue (0 cuts at once)",
-        );
+        let response = ui.add(field).labelled_by(label.id);
         if response.changed() {
             session::set_fade_time(engine, fade_ms, crate::ui::drag::drag_under_way(ui));
         }
@@ -149,7 +142,6 @@ fn toolbar(
         ui.separator();
         if ui
             .add(Icon::Import.button_with_text(ui, "Import").small())
-            .on_hover_text("Add the bank from a bank file (or all banks of a project)")
             .clicked()
         {
             project::import_bank(state, engine, dialogs);
@@ -159,7 +151,6 @@ fn toolbar(
                 state.current_bank_id.is_some(),
                 Icon::Export.button_with_text(ui, "Export").small(),
             )
-            .on_hover_text("Write the selected bank to a bank file")
             .clicked()
         {
             asked = state.current_bank_id.map(Asked::Export);
@@ -179,15 +170,13 @@ fn bank_row(
     let mut asked = None;
     ui.horizontal(|ui| {
         // Painted, not a "●" glyph: the bundled fonts have none.
-        let (dot, dot_response) =
-            ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
-        let (color, hover) = if bank.is_loaded {
-            (egui::Color32::GREEN, "Audio loaded")
+        let (dot, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+        let color = if bank.is_loaded {
+            egui::Color32::GREEN
         } else {
-            (egui::Color32::GRAY, "Audio not loaded")
+            egui::Color32::GRAY
         };
         ui.painter().circle_filled(dot.center(), 4.0, color);
-        dot_response.on_hover_text(hover);
 
         let mut text = egui::RichText::new(&bank.name);
         if is_current {
@@ -214,16 +203,10 @@ fn bank_row(
             } else {
                 (Icon::Load, "Load bank")
             };
-            let hover = match (bank.is_loaded, is_current) {
-                (true, true) => "The bank being edited stays loaded",
-                (true, false) => "Unload: free this bank's audio",
-                (false, _) => "Load this bank's audio",
-            };
             let button = icon.button(ui, name).small();
             if ui
                 .add_enabled(!(bank.is_loaded && is_current), button)
-                .on_hover_text(hover)
-                .on_disabled_hover_text(hover)
+                .on_hover_text(name)
                 .clicked()
             {
                 banks::toggle_loaded(engine, bank);
@@ -301,9 +284,9 @@ fn cue_rows(
                 });
             });
             ui.horizontal(|ui| {
-                ui.small(format!("Layers: {}", cue.layers.len()));
+                ui.small(format!("{} layers", cue.layers.len()));
                 let seconds = cue.duration_samples as f32 / state.sample_rate as f32;
-                ui.small(format!("Duration: {seconds:.2}s"));
+                ui.small(format!("{seconds:.2} s"));
             });
         }
         ui.separator();
@@ -327,11 +310,6 @@ fn cue_menu(
     let another_plays = music && engine.active_cue() != Some((bank_id, cue.id));
     if ui
         .add_enabled(another_plays, egui::Button::new("Change to This Cue"))
-        .on_disabled_hover_text("While another cue plays")
-        .on_hover_text(
-            "Change cue as a game does: the playing cue leaves at its exit point, and this \
-             one enters at its entry",
-        )
         .clicked()
     {
         engine.transition_to(bank_id, cue.id);
@@ -339,8 +317,6 @@ fn cue_menu(
     }
     if ui
         .add_enabled(music, egui::Button::new("Play Alongside"))
-        .on_disabled_hover_text("While the music plays")
-        .on_hover_text("Play this cue alongside the music, as a game plays an ambience bed")
         .clicked()
     {
         engine.play_alongside(bank_id, cue.id);
@@ -348,8 +324,6 @@ fn cue_menu(
     }
     if ui
         .add_enabled(music, egui::Button::new("Play as Stinger"))
-        .on_disabled_hover_text("While the music plays")
-        .on_hover_text("Play this cue once over the music, as its stinger settings say")
         .clicked()
     {
         engine.play_stinger(bank_id, cue.id);
@@ -393,23 +367,16 @@ fn load_row(ui: &mut egui::Ui, engine: &mut AudioEngineHandle, bank: &BankInfo) 
                 }
             })
             .response
-            .labelled_by(label.id)
-            .on_hover_text(
-                "When a game loads this bank's audio: Essential with the export, Background \
-                 straight after it, On demand when the game asks for the bank or plays one of \
-                 its cues. The editor loads every bank.",
-            );
+            .labelled_by(label.id);
         if priority != bank.load_priority {
             banks::set_load_priority(engine, bank.id, priority);
         }
-        ui.small(if bank.is_loaded {
-            format!(
-                "Audio: {:.1} MB",
+        if bank.is_loaded {
+            ui.small(format!(
+                "{:.1} MB",
                 bank.memory_usage as f64 / (1024.0 * 1024.0)
-            )
-        } else {
-            "Unloaded".to_string()
-        });
+            ));
+        }
     });
 }
 
@@ -417,49 +384,43 @@ fn load_row(ui: &mut egui::Ui, engine: &mut AudioEngineHandle, bank: &BankInfo) 
 fn rename_dialogs(state: &mut DawState, engine: &mut AudioEngineHandle, ctx: &egui::Context) {
     if let Some(bank_id) = state.bank_browser_state.show_rename_bank_dialog {
         let dialogs = &mut state.bank_browser_state;
-        let (done, note) =
-            rename_dialog(ctx, "Rename Bank", &mut dialogs.rename_bank_name, |name| {
-                banks::rename_bank(engine, bank_id, name)
-            });
+        let done = rename_dialog(ctx, "Rename Bank", &mut dialogs.rename_bank_name, |name| {
+            banks::rename_bank(engine, bank_id, name)
+        });
         if done {
             dialogs.show_rename_bank_dialog = None;
             dialogs.rename_bank_name.clear();
         }
-        state.status_message = note.or(state.status_message.take());
     }
     if let Some((bank_id, cue_id)) = state.bank_browser_state.show_rename_cue_dialog {
         let dialogs = &mut state.bank_browser_state;
-        let (done, note) = rename_dialog(ctx, "Rename Cue", &mut dialogs.rename_cue_name, |name| {
+        let done = rename_dialog(ctx, "Rename Cue", &mut dialogs.rename_cue_name, |name| {
             banks::rename_cue(engine, bank_id, cue_id, name)
         });
         if done {
             dialogs.show_rename_cue_dialog = None;
             dialogs.rename_cue_name.clear();
         }
-        state.status_message = note.or(state.status_message.take());
     }
 }
 
 /// A rename dialog titled `title` over `name`; `rename` makes the rename and returns the
 /// name it got (none if refused). Returns whether the dialog is done (renamed, cancelled or
-/// closed), and what the status bar says if the name was numbered for being taken.
+/// closed).
 fn rename_dialog(
     ctx: &egui::Context,
     title: &str,
     name: &mut String,
     rename: impl FnOnce(&str) -> Option<String>,
-) -> (bool, Option<String>) {
+) -> bool {
     let mut open = true;
-    let (mut done, mut note) = (false, None);
+    let mut done = false;
     egui::Window::new(title).open(&mut open).show(ctx, |ui| {
         let (confirmed, cancelled) = rename_fields(ui, name);
         let got = if confirmed { rename(name) } else { None };
-        note = got
-            .as_deref()
-            .and_then(|got| banks::numbered_note(name, got));
         done = cancelled || got.is_some();
     });
-    (done || !open, note)
+    done || !open
 }
 
 /// The name field and buttons of a rename dialog: whether the new name was confirmed (by

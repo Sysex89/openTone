@@ -113,8 +113,7 @@ fn every_panel_draws_for_every_kind_of_selection() {
     ] {
         harness.get_by_label(label);
     }
-    harness
-        .get_by_label("Select an element, a clip or a track (by its header) to edit its settings.");
+    harness.get_by_label("Cue: Default Cue");
     for element_id in [0, 1] {
         harness.state_mut().state.select_element(element_id);
         harness.run_steps(2);
@@ -556,7 +555,6 @@ fn only_banks_that_are_not_being_edited_can_be_unloaded() {
     harness.run_steps(3);
     assert!(loaded(&harness, 0), "the bank being edited stays loaded");
     assert!(!loaded(&harness, 1));
-    harness.get_by_label("Unloaded");
     click(&mut harness, "Load bank");
     assert!(loaded(&harness, 1));
 }
@@ -648,7 +646,7 @@ fn run_collecting_commands(
 fn unsaved_changes_are_marked_in_the_title_and_status_bar() {
     let mut harness = harness(app());
     assert_eq!(harness.state().state.window_title, "Untitled* - Regxis");
-    harness.get_by_label("Modified");
+    harness.get_by_label("Untitled*");
 
     let dir = temp_dir("marker");
     let path = dir.join("song.rgxproj");
@@ -658,7 +656,8 @@ fn unsaved_changes_are_marked_in_the_title_and_status_bar() {
         .send(EngineMessage::SaveProject { path });
     harness.run_steps(2);
     assert_eq!(harness.state().state.window_title, "song.rgxproj - Regxis");
-    assert!(harness.query_by_label("Modified").is_none());
+    harness.get_by_label("song.rgxproj");
+    assert!(harness.query_by_label("song.rgxproj*").is_none());
 
     harness.state_mut().state.select_element(0);
     press(&mut harness, Modifiers::NONE, Key::Delete);
@@ -903,8 +902,7 @@ fn tracks_are_renamed_reordered_and_deleted() {
     harness.run_steps(3);
     assert_eq!(tracks(&harness), ["Drums", "Layer 2"]);
     assert_eq!(harness.state().state.selection.selected_element_id, None);
-    harness
-        .get_by_label("Select an element, a clip or a track (by its header) to edit its settings.");
+    harness.get_by_label("Cue: Default Cue");
     press(&mut harness, Modifiers::COMMAND, Key::Z);
     assert_eq!(tracks(&harness), ["Layer 0", "Drums", "Layer 2"]);
     assert_eq!(element_names(&harness), ["Conditional", "Crossfade"]);
@@ -1172,7 +1170,7 @@ fn the_centre_panel_fits_between_the_side_panels_in_a_small_window() {
         "Add Track",
         "Delete Element",
         "Next Pass",
-        "Loop On",
+        "Loop",
         "Delete Clip",
     ] {
         let right = rightmost(label);
@@ -1564,15 +1562,12 @@ fn files_and_folders_dropped_on_the_window_are_imported() {
     );
     assert_eq!(
         harness.state().state.status_message.as_deref(),
-        Some("Imported 4 file(s); 1 not supported audio this can play: notes.mp3")
+        Some("Unsupported audio: notes.mp3")
     );
 
     drop(&mut harness, &[&loose]);
     assert_eq!(harness.state().state.imported_assets.len(), 4);
-    assert_eq!(
-        harness.state().state.status_message.as_deref(),
-        Some("1 already in Assets")
-    );
+    assert_eq!(harness.state().state.status_message, None);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1601,7 +1596,7 @@ fn imported_assets_are_an_unsaved_change() {
         "the session is as saved"
     );
     assert_eq!(harness.state().state.window_title, "song.rgxproj* - Regxis");
-    harness.get_by_label("Modified");
+    harness.get_by_label("song.rgxproj*");
     click(&mut harness, "New Project");
     harness.get_by_label("Save changes to song.rgxproj before starting a new project?");
     click(&mut harness, "Cancel");
@@ -1611,7 +1606,8 @@ fn imported_assets_are_an_unsaved_change() {
     let project = opentone_format::project::load::load_project_from_reader(saved).unwrap();
     assert_eq!(project.assets.len(), 1, "with the asset");
     assert_eq!(harness.state().state.window_title, "song.rgxproj - Regxis");
-    assert!(harness.query_by_label("Modified").is_none());
+    harness.get_by_label("song.rgxproj");
+    assert!(harness.query_by_label("song.rgxproj*").is_none());
     click(&mut harness, "New Project");
     assert!(
         harness.query_by_label("Unsaved changes").is_none(),
@@ -1642,7 +1638,6 @@ fn parameters_are_defined_in_the_inspector() {
         .engine
         .send(EngineMessage::SaveProject { path: path.clone() });
     harness.run_steps(3);
-    harness.get_by_label("Starts at 0; any value.");
 
     click(&mut harness, "Define");
     let defined = |harness: &Harness<'_, App>| {
@@ -1683,7 +1678,6 @@ fn parameters_are_defined_in_the_inspector() {
         defined(&harness),
         Some(ParameterDef::new(0.0, 0.0, 1.0).with_speed(0.5, 2.0))
     );
-    harness.get_by_label_contains("passes through every value");
     harness.state_mut().engine.set_parameter_now("tension", 0.0);
     harness.state_mut().engine.send(EngineMessage::Play);
     harness.state_mut().engine.set_parameter("tension", 1.0);
@@ -1694,7 +1688,7 @@ fn parameters_are_defined_in_the_inspector() {
         (0.2..0.3).contains(&now),
         "a quarter of the way after half a second: {now}"
     );
-    harness.get_by_label_contains("now 0.2");
+    harness.get_by_label_contains("0.2");
 
     harness.get_by_label("Remove definition").click();
     harness.run_steps(3);
@@ -2138,25 +2132,25 @@ fn the_editor_shows_what_each_element_chose_and_steps_through_passes() {
     });
     harness.state_mut().state.select_element(0);
     render(&mut harness, 0); // let the engine take the edits
-    harness.get_by_label("Not played yet");
+    assert!(harness.query_by_label("Pass 1: kick.wav").is_none());
     assert_eq!(outlined_clips(&harness), 0);
 
     click(&mut harness, "Play");
     render(&mut harness, 1024);
-    harness.get_by_label("Pass 1: playing kick.wav");
+    harness.get_by_label("Pass 1: kick.wav");
     assert_eq!(outlined_clips(&harness), 1);
     // Round the loop: the next pass plays the other clip.
     render(&mut harness, SR as usize);
-    harness.get_by_label("Pass 2: playing snare.wav");
+    harness.get_by_label("Pass 2: snare.wav");
 
     click(&mut harness, "Next Pass");
     render(&mut harness, 512);
-    harness.get_by_label("Pass 3: playing kick.wav");
+    harness.get_by_label("Pass 3: kick.wav");
 
     click(&mut harness, "Stop");
     // Past the default fade (100 ms), after which the transport stops.
     render(&mut harness, SR as usize / 10 + 512);
-    harness.get_by_label("Not played yet");
+    assert!(harness.query_by_label("Pass 3: kick.wav").is_none());
     assert_eq!(outlined_clips(&harness), 0);
 }
 
@@ -2343,7 +2337,7 @@ fn missing_files_are_shown_and_relinked_from_one_folder() {
         harness.run_steps(1);
     };
     wait_for(&mut harness, 2);
-    harness.get_by_label("2 file(s) missing");
+    harness.get_by_label("2 missing");
     assert_eq!(element(&harness, 1).clips.len(), 2, "the clips are kept");
 
     // The clip menu offers to find it.
@@ -2377,9 +2371,8 @@ fn missing_files_are_shown_and_relinked_from_one_folder() {
             .all(|c| c.asset_id.starts_with(&*dir.to_string_lossy())),
         "both point into the folder"
     );
-    let message = harness.state().state.status_message.clone().unwrap();
-    assert!(message.starts_with("Relinked 2 files"), "{message}");
-    assert!(harness.query_by_label("2 file(s) missing").is_none());
+    assert_eq!(harness.state().state.status_message, None);
+    assert!(harness.query_by_label("2 missing").is_none());
 
     press(&mut harness, Modifiers::COMMAND, Key::Z);
     wait_for(&mut harness, 2);
@@ -2481,7 +2474,6 @@ fn only_unused_assets_can_be_removed_and_undo_keeps_a_clip_s_file_listed() {
         assets(&harness),
         ["/audio/kick.wav", "/audio/snare.wav", "/audio/hat.wav"]
     );
-    harness.get_by_label("Removed pad.wav from Assets");
     assert!(
         harness.state().state.window_title.contains('*'),
         "an unsaved change"
@@ -2734,10 +2726,8 @@ fn copied_elements_paste_into_other_cues_and_banks() {
     SelectionHandler::select_element_with_modifiers(state, 1, true);
     harness.run_steps(2);
     press(&mut harness, Modifiers::COMMAND, Key::C);
-    assert_eq!(
-        harness.state().state.status_message.as_deref(),
-        Some("Copied 2 element(s)")
-    );
+    assert_eq!(harness.state().state.clipboard.len(), 2);
+    assert_eq!(harness.state().state.status_message, None);
 
     // A new, empty cue: the paste adds the track it needs.
     click(&mut harness, "New Cue");
@@ -2904,11 +2894,7 @@ fn files_dropped_on_a_track_are_placed_there() {
             ("b.wav Element".to_string(), 3.5, 1),
         ]
     );
-    let message = harness.state().state.status_message.clone().unwrap();
-    assert!(
-        message.ends_with("placed 2 files on Layer 0 from 00:03.00"),
-        "{message}"
-    );
+    assert_eq!(harness.state().state.status_message, None);
     assert_eq!(
         harness.state().state.imported_assets.len(),
         2,
@@ -2986,35 +2972,32 @@ fn rules_are_marked_with_how_they_stand_and_defined_parameters_have_sliders() {
     });
     harness.state_mut().state.select_element(0);
     harness.run_steps(3);
-    let marks = |harness: &Harness<'_, App>| -> Vec<String> {
-        [
-            "plays now",
-            "plays unless an earlier rule holds",
-            "holds, not played",
-            "does not hold",
-            "decided in play",
-            "never reached",
-        ]
-        .into_iter()
-        .flat_map(|mark| {
-            harness
-                .query_all_by_label(mark)
-                .map(move |_| mark.to_string())
-                .collect::<Vec<_>>()
-        })
-        .collect()
+    let standings = |harness: &Harness<'_, App>| {
+        let el = element(harness, 0);
+        let compiled = opentone_runtime::element::CompiledConditional::from_params(
+            el.behavior_params.as_ref().unwrap(),
+        );
+        compiled.standings(
+            |name: &str| harness.state().engine.parameter(name),
+            el.clips.len(),
+        )
     };
     // Tension 0.2: rule 1 fails, the coin toss is decided in play, rule 3 plays unless it
     // comes up.
     assert_eq!(
-        marks(&harness),
-        [
-            "plays unless an earlier rule holds",
-            "does not hold",
-            "decided in play"
-        ]
+        standings(&harness),
+        (
+            vec![
+                opentone_runtime::element::RuleStanding::Fails,
+                opentone_runtime::element::RuleStanding::DecidedInPlay,
+                opentone_runtime::element::RuleStanding::PlaysUnlessEarlier,
+            ],
+            opentone_runtime::element::FallbackStanding::Unused,
+        )
     );
-    harness.get_by_label("Otherwise: not now");
+    harness.get_by_label("Rule 1");
+    harness.get_by_label("Rule 2");
+    harness.get_by_label("Rule 3");
 
     // The defined parameter is a slider across its range; at 0.8, rule 1 plays.
     harness
@@ -3024,8 +3007,15 @@ fn rules_are_marked_with_how_they_stand_and_defined_parameters_have_sliders() {
     assert_eq!(harness.state().engine.parameter("tension"), 0.8);
     // Rule 1 sure to play, the coin toss after it is never tossed.
     assert_eq!(
-        marks(&harness),
-        ["plays now", "holds, not played", "never reached"]
+        standings(&harness),
+        (
+            vec![
+                opentone_runtime::element::RuleStanding::Plays,
+                opentone_runtime::element::RuleStanding::Unreached,
+                opentone_runtime::element::RuleStanding::Outranked,
+            ],
+            opentone_runtime::element::FallbackStanding::Unused,
+        )
     );
 
     // Without its definition it is a number field again, taking any value.
@@ -3410,7 +3400,6 @@ fn beds_and_stingers_are_tried_from_the_bank_list_and_stopped_from_the_status_ba
     play(&mut harness, 3);
     let voices: Vec<_> = harness.state().engine.voices().values().copied().collect();
     assert_eq!(voices, [(0, 1)]);
-    harness.get_by_label("Also playing:");
     harness.get_by_label("Stop Rain").click();
     play(&mut harness, 3);
     assert_eq!(harness.state().engine.voices().len(), 1, "fading out");
@@ -3585,7 +3574,7 @@ fn paste_linked_and_unlink_and_duplicate_linked() {
     // The inspector says so, and unlinks.
     harness.state_mut().state.select_element(2);
     harness.run_steps(3);
-    harness.get_by_label("Linked with 1 other element");
+    harness.get_by_label("Linked (2)");
     click(&mut harness, "Unlink");
     assert_eq!(element(&harness, 2).link, None);
     assert_eq!(element(&harness, 0).link, None, "the other is left alone");

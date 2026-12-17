@@ -102,12 +102,12 @@ impl StatusPanel {
         let ctx = &ui.ctx().clone();
         expire_status(state, ctx.input(|i| i.time));
         ui.horizontal(|ui| {
-            ui.label(state.get_selected_path());
-            ui.separator();
-            ui.label(format!(
-                "Playhead: {}",
-                format_time(state.playhead_position, state.sample_rate)
-            ));
+            let selected = state.get_selected_path();
+            if !selected.is_empty() {
+                ui.label(selected);
+                ui.separator();
+            }
+            ui.label(format_time(state.playhead_position, state.sample_rate));
             if options.project_controls {
                 ui.separator();
                 project_controls(ui, state, engine_handle, dialogs);
@@ -120,24 +120,31 @@ impl StatusPanel {
             other_voices(ui, state, engine_handle);
             if options.live_link {
                 ui.separator();
-                if state.live.is_some() {
-                    ui.label("Watching a game");
-                } else if ui
-                    .button("Connect to Game…")
-                    .on_hover_text("Watch what a running game plays, over its live link")
-                    .clicked()
-                {
+                if let Some(live) = &state.live {
+                    let (dot, _) =
+                        ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
+                    ui.painter()
+                        .circle_filled(dot.center(), 4.0, egui::Color32::GREEN);
+                    ui.label(format!(":{}", live.port));
+                } else if ui.button("Connect to Game…").clicked() {
+                    state.live_error = None;
                     state.connect_open = true;
                 }
             }
-            let loading = engine_handle.loads_in_progress();
-            if loading > 0 {
+            if engine_handle.loads_in_progress() > 0 || state.pending_project.is_some() {
                 ui.separator();
-                ui.label(format!("Loading {loading} audio file(s)..."));
+                ui.spinner();
             }
-            if let Some(msg) = &state.status_message {
+            if let Some(msg) = state.status_message.clone() {
                 ui.separator();
-                ui.label(msg);
+                ui.colored_label(ui.visuals().error_fg_color, &msg);
+                if ui
+                    .add(Icon::Close.button(ui, "Dismiss").small())
+                    .on_hover_text("Dismiss")
+                    .clicked()
+                {
+                    state.status_message = None;
+                }
             }
         });
     }
@@ -151,39 +158,28 @@ fn project_controls(
     engine: &mut opentone_runtime::AudioEngineHandle,
     dialogs: &dyn FileDialogs,
 ) {
-    ui.label(project_name(state))
-        .on_hover_text("The project file");
-    if opentone_core::handlers::project::is_modified(state, engine) {
-        ui.colored_label(ui.visuals().error_fg_color, "Modified")
-            .on_hover_text("There are changes since the project was last saved");
+    let modified = opentone_core::handlers::project::is_modified(state, engine);
+    let mut name = project_name(state);
+    if modified {
+        name.push('*');
     }
+    ui.label(name);
     if ui.button("New Project").clicked() {
         unsaved_prompt::request(state, engine, dialogs, GuardedAction::NewProject);
     }
-    if ui
-        .button("Save")
-        .on_hover_text("Save the project to its file (Ctrl+S)")
-        .clicked()
-    {
+    if ui.button("Save").clicked() {
         save_project(state, engine, dialogs, false);
     }
-    if ui
-        .button("Save As")
-        .on_hover_text("Save the project to a new file (Ctrl+Shift+S)")
-        .clicked()
-    {
+    if ui.button("Save As").clicked() {
         save_project(state, engine, dialogs, true);
     }
     if ui.button("Load Project").clicked() {
         unsaved_prompt::request(state, engine, dialogs, GuardedAction::LoadProject);
     }
-    ui.menu_button("Recent", |ui| recent_menu(state, engine, dialogs, ui))
-        .response
-        .on_hover_text("Projects opened or saved lately");
+    ui.menu_button("Recent", |ui| recent_menu(state, engine, dialogs, ui));
     if ui.button("Export Runtime").clicked() {
         match attempt_export(state, dialogs) {
-            Ok(Some(msg)) => state.status_message = Some(msg),
-            Ok(None) => {}
+            Ok(_) => state.status_message = None,
             Err(e) => state.status_message = Some(format!("Export failed: {e}")),
         }
     }
@@ -201,19 +197,17 @@ fn history_controls(
         .map_or((false, false), |s| (s.can_undo, s.can_redo));
     if ui
         .add_enabled(can_undo, egui::Button::new("Undo"))
-        .on_hover_text("Ctrl+Z")
         .clicked()
     {
         opentone_core::handlers::commands::step_history(state, engine, true);
     }
     if ui
         .add_enabled(can_redo, egui::Button::new("Redo"))
-        .on_hover_text("Ctrl+Shift+Z or Ctrl+Y")
         .clicked()
     {
         opentone_core::handlers::commands::step_history(state, engine, false);
     }
-    if ui.button("?").on_hover_text("Shortcuts (?)").clicked() {
+    if ui.button("?").on_hover_text("Shortcuts").clicked() {
         state.shortcuts_open = true;
     }
 }
@@ -222,7 +216,7 @@ fn history_controls(
 /// (chosen, or standing in for beats and bars in a cue with no tempo).
 fn snap_controls(ui: &mut egui::Ui, state: &mut DawState) {
     use opentone_core::state::SnapTo;
-    ui.checkbox(&mut state.snap_enabled, "Snap");
+    let snap_cb = ui.checkbox(&mut state.snap_enabled, "Snap");
     if !state.snap_enabled {
         return;
     }
@@ -240,12 +234,7 @@ fn snap_controls(ui: &mut egui::Ui, state: &mut DawState) {
             }
         })
         .response
-        .on_hover_text(if has_tempo {
-            "Snap to a grid in milliseconds, or to the cue's beats or bars"
-        } else {
-            "Beats and bars need a tempo marker in the cue (right-click the ruler); until \
-             then the grid is used"
-        });
+        .labelled_by(snap_cb.id);
     if state.snap_to == SnapTo::Grid || !has_tempo {
         let rate = state.sample_rate as f32;
         let mut interval_ms = state.snap_interval_samples as f32 / rate * 1000.0;
@@ -269,9 +258,8 @@ fn problems(
         ui.separator();
         ui.colored_label(
             ui.visuals().error_fg_color,
-            "No audio output: playback is silent",
-        )
-        .on_hover_text(reason);
+            format!("No audio output: {reason}"),
+        );
     }
     let missing = state
         .session
@@ -282,13 +270,8 @@ fn problems(
         ui.separator();
         let warning = ui.visuals().error_fg_color;
         ui.add(Icon::Warning.image(warning));
-        ui.colored_label(warning, format!("{} file(s) missing", missing.len()))
-            .on_hover_text(missing.join("\n"));
-        if ui
-            .button("Locate…")
-            .on_hover_text(format!("Find {first}; others in the same folder follow"))
-            .clicked()
-        {
+        ui.colored_label(warning, format!("{} missing", missing.len()));
+        if ui.button("Locate…").clicked() {
             opentone_core::handlers::commands::locate_missing(state, engine, dialogs, first);
         }
     }
@@ -316,10 +299,9 @@ fn other_voices(
         .collect();
     if !voices.is_empty() {
         ui.separator();
-        ui.label("Also playing:");
     }
     for (voice, key) in voices {
-        let name = cue_name(key).unwrap_or_else(|| "a cue".to_string());
+        let name = cue_name(key).unwrap_or_default();
         ui.label(&name);
         if ui
             .add(Icon::Close.button(ui, &format!("Stop {name}")).small())
@@ -330,9 +312,9 @@ fn other_voices(
         }
     }
     if let Some(key) = engine.pending_cue() {
-        let name = cue_name(key).unwrap_or_else(|| "another cue".to_string());
+        let name = cue_name(key).unwrap_or_default();
         ui.separator();
-        ui.label(format!("Changing to {name} at the exit point…"));
+        ui.colored_label(ui.visuals().selection.bg_fill, format!("-> {name}"));
     }
 }
 
@@ -345,14 +327,10 @@ fn recent_menu(
     ui: &mut egui::Ui,
 ) {
     let Some(recent) = &state.recent else {
-        ui.label("No place to keep a list (no configuration folder)");
         return;
     };
     let projects = recent.projects().to_vec();
     let mut reopen = recent.reopen_last();
-    if projects.is_empty() {
-        ui.label("No recent projects");
-    }
     let mut open = None;
     let mut missing = 0;
     for path in &projects {
@@ -362,16 +340,15 @@ fn recent_menu(
             || path.display().to_string(),
             |n| n.to_string_lossy().into_owned(),
         );
-        let button = ui
-            .add_enabled(exists, egui::Button::new(name))
-            .on_hover_text(path.display().to_string())
-            .on_disabled_hover_text(format!("Not found: {}", path.display()));
+        let button = ui.add_enabled(exists, egui::Button::new(name));
         if button.clicked() {
             open = Some(path.clone());
             ui.close();
         }
     }
-    ui.separator();
+    if !projects.is_empty() {
+        ui.separator();
+    }
     let mut result = Ok(());
     if missing > 0
         && ui.button(format!("Remove {missing} missing")).clicked()

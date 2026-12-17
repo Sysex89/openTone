@@ -604,8 +604,7 @@ fn a_paste_in_the_way_moves_later_and_a_cut_pastes_where_asked() {
     ed.sync();
     let starts: Vec<f64> = ed.track().iter().map(|e| e.1).collect();
     assert_eq!(starts, [0.0, 1.0, 2.0]);
-    let message = ed.state.status_message.clone().unwrap();
-    assert!(message.ends_with("(moved later to fit)"), "{message}");
+    assert_eq!(ed.state.status_message, None);
 
     // The copy pasted is selected: cut it and paste it at 4 s on the first track.
     commands::cut_selection(&mut ed.state, &mut ed.engine);
@@ -1218,8 +1217,7 @@ fn save_writes_the_known_project_file_and_leaves_no_temporary_one() {
     let saved = std::fs::File::open(&path).expect("Save wrote the project file");
     let project = opentone_format::project::load::load_project_from_reader(saved).unwrap();
     assert_eq!(project.session.banks[0].cues[0].layers[0].elements.len(), 2);
-    let message = ed.state.status_message.clone().unwrap();
-    assert!(message.starts_with("Saved "), "{message}");
+    assert_eq!(ed.state.status_message, None);
     assert!(!dir.join("song.rgxproj.saving").exists());
     assert!(!ed.is_modified());
     let _ = std::fs::remove_dir_all(&dir);

@@ -47,10 +47,27 @@ impl ImportReport {
         }
         parts.join("; ")
     }
+
+    /// One-line error text when one or more files could not be imported; `None` on success.
+    pub fn error_message(&self) -> Option<String> {
+        if self.refused.is_empty() {
+            return None;
+        }
+        let mut names = self
+            .refused
+            .iter()
+            .take(3)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(", ");
+        if self.refused.len() > 3 {
+            names.push_str(", ...");
+        }
+        Some(format!("Unsupported audio: {names}"))
+    }
 }
 
-/// Ask the host for WAV/OGG audio files and add them to the asset list, reporting what was
-/// added or refused in the status bar.
+/// Ask the host for WAV/OGG audio files and add them to the asset list.
 pub fn pick_and_import(state: &mut DawState, dialogs: &dyn FileDialogs) {
     let request = FileRequest::new(
         "Audio files (WAV, Ogg)",
@@ -58,7 +75,7 @@ pub fn pick_and_import(state: &mut DawState, dialogs: &dyn FileDialogs) {
     );
     if let Some(paths) = dialogs.pick_files(&request) {
         let report = import_paths(state, paths);
-        state.status_message = Some(report.message());
+        state.status_message = report.error_message();
     }
 }
 
@@ -181,10 +198,7 @@ pub fn remove_assets(
     {
         engine.stop_preview();
     }
-    state.status_message = Some(match paths {
-        [one] => format!("Removed {} from Assets", file_name(one)),
-        many => format!("Removed {} unused file(s) from Assets", many.len()),
-    });
+    state.status_message = None;
 }
 
 /// After an undo or redo: list again the files removed from the asset list that a clip

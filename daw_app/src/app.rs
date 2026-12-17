@@ -34,17 +34,9 @@ impl DawApp {
 
 impl eframe::App for DawApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        let file_drops_unavailable = platform::file_drops_unavailable().then(|| {
-            (
-                format!("Dropping files needs {}=1 under Wayland", platform::X11_ENV),
-                "The windowing library cannot receive drag and drop on Wayland; \
-                 with this set the editor runs through XWayland."
-                    .to_string(),
-            )
-        });
         let hints = HostHints {
             pointer_in_window: pointer_for_drops(ui.ctx(), platform::pointer_in_window),
-            file_drops_unavailable,
+            file_drops_unavailable: None,
         };
         draw_ui_with(
             &mut self.state,

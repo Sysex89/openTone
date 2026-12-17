@@ -24,7 +24,6 @@ pub fn show(state: &mut DawState, ui: &mut egui::Ui) {
 pub fn show_contents(state: &mut DawState, ui: &mut egui::Ui) {
     ui.push_id("game_panel", |ui| {
         if !poll_connection(state) {
-            ui.weak("No game connected.");
             return;
         }
         let Some(live) = &state.live else {
@@ -34,14 +33,14 @@ pub fn show_contents(state: &mut DawState, ui: &mut egui::Ui) {
         let port = live.port;
         let mut disconnect = false;
         ui.horizontal(|ui| {
-            ui.strong(format!("Game (port {port})"));
+            ui.strong(format!(":{port}"));
             if ui.button("Disconnect").clicked() {
                 disconnect = true;
             }
         });
         match &snapshot {
             None => {
-                ui.weak("Waiting for the game…");
+                ui.spinner();
             }
             Some(snapshot) => contents(ui, snapshot),
         }
@@ -63,7 +62,6 @@ fn poll_connection(state: &mut DawState) -> bool {
     };
     if !live.is_connected() {
         state.live = None;
-        state.status_message = Some("The game closed its live link".to_string());
         return false;
     }
     true
@@ -74,26 +72,27 @@ fn contents(ui: &mut egui::Ui, snapshot: &LiveSnapshot) {
     let seconds = |samples: u64| samples as f64 / snapshot.sample_rate.max(1) as f64;
     ui.horizontal_top(|ui| {
         ui.vertical(|ui| {
-            ui.strong("Playing");
-            if snapshot.voices.is_empty() {
-                ui.weak("nothing");
-            }
+            ui.strong("Voices");
             for voice in &snapshot.voices {
                 let who = if voice.voice == 0 {
                     "music".to_string()
                 } else {
                     format!("voice {}", voice.voice)
                 };
-                ui.label(format!(
-                    "{who}: {} / {} at {:.2} s{}",
+                let text = format!(
+                    "{who}: {} / {} {:.2} s",
                     voice.bank,
                     voice.cue,
                     seconds(voice.playhead),
-                    if voice.playing { "" } else { " (stopped)" }
-                ));
+                );
+                if voice.playing {
+                    ui.label(text);
+                } else {
+                    ui.weak(text);
+                }
             }
             if snapshot.ducked {
-                ui.label("ducked");
+                ui.colored_label(ui.visuals().warn_fg_color, "Duck");
             }
         });
         ui.separator();
@@ -103,16 +102,13 @@ fn contents(ui: &mut egui::Ui, snapshot: &LiveSnapshot) {
                 if p.now == p.value {
                     ui.label(format!("{}: {:.3}", p.name, p.value));
                 } else {
-                    ui.label(format!("{}: {:.3} (now {:.3})", p.name, p.value, p.now));
+                    ui.label(format!("{}: {:.3} -> {:.3}", p.name, p.now, p.value));
                 }
             }
         });
         ui.separator();
         ui.vertical(|ui| {
             ui.strong("States");
-            if snapshot.states.is_empty() {
-                ui.weak("none set");
-            }
             for (group, state) in &snapshot.states {
                 ui.label(format!("{group}: {state}"));
             }
@@ -132,31 +128,37 @@ fn connect_dialog(state: &mut DawState, ctx: &egui::Context) {
         .collapsible(false)
         .resizable(false)
         .show(ctx, |ui| {
-            ui.label(
-                "A game shares what it plays when it calls enable_live_link(port). Connect \
-                 to it on this machine:",
-            );
             ui.horizontal(|ui| {
                 let label = ui.label("Port");
-                ui.add(egui::DragValue::new(&mut state.live_port).range(1..=65535))
-                    .labelled_by(label.id);
+                if ui
+                    .add(egui::DragValue::new(&mut state.live_port).range(1..=65535))
+                    .labelled_by(label.id)
+                    .changed()
+                {
+                    state.live_error = None;
+                }
             });
             if ui.button("Connect").clicked() {
                 connect = true;
+            }
+            if let Some(err) = &state.live_error {
+                ui.colored_label(ui.visuals().error_fg_color, err);
             }
         });
     if connect {
         match LiveClient::connect(state.live_port) {
             Ok(client) => {
                 state.live = Some(client);
+                state.live_error = None;
                 state.connect_open = false;
             }
             Err(e) => {
-                state.status_message = Some(format!("No game on port {}: {e}", state.live_port));
+                state.live_error = Some(format!("Port {}: {e}", state.live_port));
             }
         }
     }
     if !open {
         state.connect_open = false;
+        state.live_error = None;
     }
 }

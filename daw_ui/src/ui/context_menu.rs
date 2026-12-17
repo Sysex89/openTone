@@ -93,9 +93,9 @@ fn track_menu(
     layer_id: u64,
     time: u64,
 ) -> bool {
-    let Some((index, count, elements)) = state.current_cue().and_then(|cue| {
+    let Some((index, count)) = state.current_cue().and_then(|cue| {
         let index = cue.layers.iter().position(|l| l.id == layer_id)?;
-        Some((index, cue.layers.len(), cue.layers[index].elements.len()))
+        Some((index, cue.layers.len()))
     }) else {
         return true; // the track is gone
     };
@@ -111,13 +111,10 @@ fn track_menu(
         egui::Modifiers::COMMAND,
         egui::Key::V,
     ));
-    let paste = ui
-        .add_enabled(
-            !state.clipboard.is_empty(),
-            egui::Button::new("Paste Here").shortcut_text(paste_keys),
-        )
-        .on_hover_text("The copied elements, the earliest here, or later if others are in the way")
-        .on_disabled_hover_text("Copy or cut elements first");
+    let paste = ui.add_enabled(
+        !state.clipboard.is_empty(),
+        egui::Button::new("Paste Here").shortcut_text(paste_keys),
+    );
     if paste.clicked() {
         let at = state.snapper().snap(time as i64) as u64;
         commands::paste(state, engine, Some(index), at, false);
@@ -127,16 +124,10 @@ fn track_menu(
         egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
         egui::Key::V,
     ));
-    let paste_linked = ui
-        .add_enabled(
-            !state.clipboard.is_empty(),
-            egui::Button::new("Paste Linked Here").shortcut_text(linked_keys),
-        )
-        .on_hover_text(
-            "Links of the copied elements: they share their clips and settings, \
-             each keeping its own place",
-        )
-        .on_disabled_hover_text("Copy elements first");
+    let paste_linked = ui.add_enabled(
+        !state.clipboard.is_empty(),
+        egui::Button::new("Paste Linked Here").shortcut_text(linked_keys),
+    );
     if paste_linked.clicked() {
         let at = state.snapper().snap(time as i64) as u64;
         commands::paste(state, engine, Some(index), at, true);
@@ -157,12 +148,7 @@ fn track_menu(
         commands::move_track(state, engine, layer_id, index + 1);
         return true;
     }
-    let delete = ui.button("Delete Track");
-    let delete = match elements {
-        0 => delete,
-        n => delete.on_hover_text(format!("Deletes its {n} element(s) too")),
-    };
-    if delete.clicked() {
+    if ui.button("Delete Track").clicked() {
         commands::delete_track(state, engine, layer_id);
         return true;
     }
@@ -229,7 +215,6 @@ fn element_menu(
     ));
     if ui
         .add(egui::Button::new("Duplicate Linked").shortcut_text(linked_keys))
-        .on_hover_text("Copies sharing their clips and settings with the originals")
         .clicked()
     {
         commands::duplicate_selection(state, engine, true);
@@ -276,7 +261,6 @@ fn element_menu(
         && (state.snap_interval_samples > 0 || state.snap_to != opentone_core::state::SnapTo::Grid);
     if ui
         .add_enabled(can_quantize, egui::Button::new("Quantize to Grid"))
-        .on_disabled_hover_text("Turn Snap on to quantize")
         .clicked()
     {
         commands::quantize_selection(state, engine);
@@ -315,11 +299,7 @@ fn clip_menu(
         .map(|c| c.asset_id.clone())
         .filter(|path| commands::is_missing(state, path))
     {
-        if ui
-            .button("Locate File…")
-            .on_hover_text(format!("{path} is missing"))
-            .clicked()
-        {
+        if ui.button("Locate File…").clicked() {
             commands::locate_missing(state, engine, dialogs, &path);
             return true;
         }
@@ -389,14 +369,7 @@ fn ruler_menu(
         commands::add_jump(state, engine, time);
         return true;
     }
-    if ui
-        .button("Add Tempo Marker Here")
-        .on_hover_text(
-            "From here on, beats and bars at a tempo and metre: for snapping, for changes of \
-             cue on the next beat or bar, and for beat events to the game",
-        )
-        .clicked()
-    {
+    if ui.button("Add Tempo Marker Here").clicked() {
         commands::add_tempo_marker(state, engine, time);
         return true;
     }

@@ -682,16 +682,11 @@ impl Timeline {
         place: &ClipPlace,
     ) -> egui::Response {
         let clip_rect = place.rect;
-        let response = ui
-            .interact(
-                clip_rect,
-                ui.scope_id().with(clip.id),
-                egui::Sense::click_and_drag(),
-            )
-            .on_hover_text(
-                "Drag to move · Alt+drag up or down to set the gain · drag an edge to \
-                 trim · drag a handle at a top corner to fade",
-            );
+        let response = ui.interact(
+            clip_rect,
+            ui.scope_id().with(clip.id),
+            egui::Sense::click_and_drag(),
+        );
         let part_at = |pos: egui::Pos2| {
             clip_edit::part_at(
                 clip_rect.to_core(),

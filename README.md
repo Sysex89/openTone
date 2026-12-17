@@ -174,8 +174,6 @@ git config core.hooksPath .githooks
 Skip once with `git push --no-verify`. The GitHub Actions workflow runs the
 same command via manual dispatch.
 
-Known issues and missing features are in [ISSUES.md](ISSUES.md).
-
 ## License
 
 MIT OR Apache-2.0.
